@@ -2211,3 +2211,52 @@ def test_stage4_viewer_image_metadata_pins():
     assert "Prompt from image ${data.prompt_source_file}" in meta
     assert "Part of this prompt comes from image ${data.prompt_source_file}" in meta
     assert "couldn't read metadata" in meta
+
+
+def test_studio_motley_random_proof_pins():
+    """Studio Motley proof (2026-11-28): a Prompt/Random toggle in the
+    prompt box parent section; Random replaces the box with the roll
+    controls, shows a brief one-line preview with the full roll on
+    hover, and never destroys the typed prompt — the toggle only
+    hides/shows, and generate() runs the rolled text in random mode.
+    The roll logic itself lives in the pure motley-random module (JS
+    tests cover determinism/distribution); the style-manager drawer
+    and the shared tag-input component are deliberately untouched."""
+    mods = HERE.parent / "frontend" / "js" / "modules"
+    studio = (mods / "studio.js").read_text()
+    motley = (mods / "motley-random.js").read_text()
+
+    # 1 — the roll module: pure exports, deterministic, ceiling 1–8
+    # (the ceiling decision is still open — NOT hard-coded to 4).
+    assert "export function rollMotleyCast" in motley
+    assert "export const MOTLEY_MAX_CAST = 8" in motley
+    assert "export const MOTLEY_DEFAULT_CAST = 5" in motley
+    assert "Math.random(" not in motley  # the roll path is seeded only
+
+    # 2 — the toggle: Prompt is the default, Random swaps the box out.
+    assert "import { rollMotleyCast" in studio
+    assert 'data-id="promptmode"' in studio
+    assert 'data-pm="prompt"' in studio and 'data-pm="random"' in studio
+    assert 'data-id="prompt-wrap"' in studio and 'data-id="motley-wrap"' in studio
+    # The toggle only hides/shows: the typed prompt is never cleared or
+    # overwritten by the toggle — the only prompt assignments are the
+    # user's own typing, the drawer sync, and applyState restores.
+    assert "el['prompt-wrap'].hidden = on" in studio
+    assert "el['motley-wrap'].hidden = !on" in studio
+    assert studio.count("el.prompt.value =") == 1  # applyState restore only
+
+    # 3 — the controls: mode, single genre, cast size 1–8 default 5,
+    # seed + reroll; the preview is one line with the full text on hover.
+    assert 'data-id="motley-mode"' in studio
+    assert 'data-id="motley-genre"' in studio
+    assert 'data-id="motley-count"' in studio and 'max="8"' in studio
+    assert 'data-id="motley-seed"' in studio and 'data-id="motley-reroll"' in studio
+    assert 'data-id="motley-preview"' in studio
+    assert ".st-motley-preview" in studio
+    assert "motleyRoll.brief" in studio and "motleyRoll.text" in studio
+
+    # 4 — generate() runs the rolled prompt in random mode, the typed
+    # prompt otherwise; the style drawer / tag component are untouched.
+    assert "motleyOn ? (motleyRoll ? motleyRoll.text : '') : el.prompt.value.trim()" in studio
+    assert "motley-random" not in (mods / "studio-state.js").read_text()
+    assert "tag-picker" in studio  # pre-existing import, unchanged by this work

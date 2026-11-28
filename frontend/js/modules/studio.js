@@ -29,6 +29,7 @@ import { normalizeState, presetState, debounce, cleanName, nextSeed, sizeFor, re
 import { createPins } from './foxden-loras.js';
 import { dist, pinchScale, clampPan, wheelScale } from './zoom-viewer.js';
 import { clampBatch, batchFromRockerDrag, BATCH_MAX } from './studio-pips.js';
+import { rollMotleyCast, clampCastSize, MOTLEY_GENRES } from './motley-random.js';
 
 const API = '/api/foxden';
 const esc = s => String(s).replace(/[&<>"']/g, c =>
@@ -186,6 +187,14 @@ function panelHTML() {
     .st-row2 > * { flex: 1; min-width: 0; }
     .st-hintline { font-size: 11px; color: #6c6c8e; margin-top: 4px; }
     .st-hintline b { color: #b39ae0; font-weight: 600; }
+    /* Motley random preview (2026-11-28): one brief line by default —
+       hover reveals the full rolled prompt so the panel stays
+       uncluttered. The title attribute carries the same text for
+       touch/long-press and screen readers. */
+    .st-motley-preview { font-size: 12px; color: #b39ae0; background: #161628;
+      border: 1px solid #4a4a6c; border-radius: 6px; padding: 8px 10px; margin-top: 6px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default; }
+    .st-motley-preview:hover { white-space: normal; overflow: visible; }
     .st-chips { display: flex; gap: 6px; flex-wrap: wrap; }
     .st-chip { font-size: 11px; padding: 6px 9px; border-radius: 12px; border: 1px solid #4a4a6c;
       color: #8a8aaa; cursor: pointer; background: #161628; min-height: 32px; }
@@ -400,7 +409,45 @@ function panelHTML() {
                 <button type="button" data-e="1">Edit</button>
               </span>
             </div>
-            <label>Prompt</label><textarea data-id="prompt" rows="6" placeholder="describe the image…"></textarea>
+            <div class="st-segrow" data-id="promptmode-row" style="margin:2px 0 0">
+              <span class="st-seglab">Prompt</span>
+              <span class="st-seg" data-id="promptmode" role="tablist" aria-label="Prompt source">
+                <button type="button" data-pm="prompt" class="on">Prompt</button>
+                <button type="button" data-pm="random">🎲 Random</button>
+              </span>
+            </div>
+            <div data-id="prompt-wrap">
+              <label>Prompt</label><textarea data-id="prompt" rows="6" placeholder="describe the image…"></textarea>
+            </div>
+            <div data-id="motley-wrap" hidden>
+              <label>Motley cast — random context</label>
+              <div class="st-row2">
+                <div><label>Mode</label>
+                  <select data-id="motley-mode">
+                    <option value="serious">Serious</option>
+                    <option value="satire">Satire</option>
+                    <option value="babe">Babe</option>
+                    <option value="random">🎲 Random</option>
+                  </select>
+                </div>
+                <div><label>Genre</label>
+                  <select data-id="motley-genre"></select>
+                </div>
+              </div>
+              <div class="st-row2">
+                <div><label>Cast size</label>
+                  <input type="number" data-id="motley-count" min="1" max="8" value="5" aria-label="Cast size, 1 to 8">
+                </div>
+                <div><label>Seed</label>
+                  <input type="number" data-id="motley-seed" placeholder="random" aria-label="Motley seed">
+                </div>
+                <div style="display:flex;align-items:end">
+                  <button data-id="motley-reroll" title="Roll a new cast with a fresh seed">🎲 Reroll</button>
+                </div>
+              </div>
+              <div class="st-motley-preview" data-id="motley-preview" title=""></div>
+              <span class="st-hintline">Hover the line above for the full rolled prompt. Switching back keeps your typed prompt.</span>
+            </div>
             <div class="st-row2">
               <div><label>Aspect</label>
                 <div class="st-chips" data-id="aspects">
@@ -557,7 +604,9 @@ export function mountStudio(panel, jobbar) {
   const el = Object.fromEntries(['chip', 'chip-name', 'chip-chain', 'clear', 'fit', 'imm',
     'history', 'paste', 'copy', 'historyoverlay', 'histbody', 'histback', 'histclose', 'historyline',
     'canvasarea', 'frame', 'img-a', 'wrap-b', 'img-b', 'maskview', 'cmpbar', 'cmpdiv',
-    'strip', 'cands', 'wf', 'segrow', 'seg-model', 'seg-model-lab', 'seg-edit', 'prompt', 'aspects', 'size', 'sizeval', 'seed', 'lock', 'dice',
+    'strip', 'cands', 'wf', 'segrow', 'seg-model', 'seg-model-lab', 'seg-edit', 'prompt', 'promptmode', 'prompt-wrap', 'motley-wrap',
+    'motley-mode', 'motley-genre', 'motley-count', 'motley-seed', 'motley-reroll', 'motley-preview',
+    'aspects', 'size', 'sizeval', 'seed', 'lock', 'dice',
     'denoise', 'dval', 'pips', 'batchval', 'lcount', 'loraui', 'lorapop',
     'preset-pick', 'preset-save', 'preset-del', 'reuse', 'save-all', 'saveall',
     'mmodel', 'mprompt', 'mdenoise', 'mdenoise-val', 'mseed', 'mrandom',
@@ -1516,8 +1565,11 @@ export function mountStudio(panel, jobbar) {
 
   async function generate() {
     if (busy) return;
-    const promptText = el.prompt.value.trim();
-    if (!promptText) { say('type a prompt first', true); return; }
+    // Random mode runs the rolled cast prompt, not the typed one — the
+    // typed prompt stays untouched in its (hidden) textarea.
+    if (motleyOn && !motleyRoll) motleyRollNow(false);
+    const promptText = motleyOn ? (motleyRoll ? motleyRoll.text : '') : el.prompt.value.trim();
+    if (!promptText) { say(motleyOn ? 'roll a cast first' : 'type a prompt first', true); return; }
     busy = true;
     el.runbtn.disabled = true; el.genfab.disabled = true;
     el.strip.classList.add('st-running');
@@ -2231,6 +2283,55 @@ export function mountStudio(panel, jobbar) {
     paintSize();
   });
   el.dice.addEventListener('click', () => { el.seed.value = Math.floor(Math.random() * 2 ** 31); });
+
+  // ── Motley random context (2026-11-28, Studio proof) ──
+  // Toggle in the prompt box parent section: basic prompt box is the
+  // default; Random replaces it with the roll controls. The toggle
+  // only hides/shows — the textarea keeps its value untouched, so
+  // flipping back restores the typed prompt exactly. The roll itself
+  // is session-only: presets / _last keep saving the typed prompt.
+  let motleyOn = false;
+  let motleyRoll = null;
+  for (const g of MOTLEY_GENRES) {
+    const o = document.createElement('option');
+    o.value = g; o.textContent = g.replace('_', ' ');
+    el['motley-genre'].appendChild(o);
+  }
+  el['motley-genre'].value = 'modern';
+  function motleyRead() {
+    return {
+      mode: el['motley-mode'].value,
+      genre: el['motley-genre'].value,
+      castSize: clampCastSize(el['motley-count'].value),
+      seed: el['motley-seed'].value === '' ? Math.floor(Math.random() * 2 ** 31) : parseInt(el['motley-seed'].value, 10),
+    };
+  }
+  function motleyPaint() {
+    if (!motleyRoll) { el['motley-preview'].textContent = 'No cast rolled yet — pick a mode and press 🎲 Reroll.'; el['motley-preview'].title = ''; return; }
+    el['motley-preview'].textContent = motleyRoll.brief;
+    el['motley-preview'].title = motleyRoll.text;
+  }
+  function motleyRollNow(freshSeed) {
+    const cfg = motleyRead();
+    if (freshSeed) { cfg.seed = Math.floor(Math.random() * 2 ** 31); el['motley-seed'].value = String(cfg.seed); }
+    motleyRoll = rollMotleyCast(cfg);
+    motleyPaint();
+  }
+  function setMotley(on) {
+    motleyOn = on;
+    el['prompt-wrap'].hidden = on;
+    el['motley-wrap'].hidden = !on;
+    el.promptmode.querySelectorAll('[data-pm]').forEach(b =>
+      b.classList.toggle('on', b.dataset.pm === (on ? 'random' : 'prompt')));
+    if (on && !motleyRoll) motleyRollNow(false);
+  }
+  el.promptmode.querySelectorAll('[data-pm]').forEach(b =>
+    b.addEventListener('click', () => setMotley(b.dataset.pm === 'random')));
+  for (const id of ['motley-mode', 'motley-genre', 'motley-count']) {
+    el[id].addEventListener('change', () => { if (motleyOn) motleyRollNow(false); });
+  }
+  el['motley-seed'].addEventListener('change', () => { if (motleyOn) motleyRollNow(false); });
+  el['motley-reroll'].addEventListener('click', () => motleyRollNow(true));
   function setDenoise(v) {
     const d = Math.min(1, Math.max(0.1, Number.isFinite(Number(v)) ? Number(v) : 1));
     el.denoise.value = String(d); el.dval.textContent = d.toFixed(2);
