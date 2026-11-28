@@ -497,6 +497,23 @@ def test_save_new_creates_unique_version(roots, client):
     assert (groot / new_path).is_file()
 
 
+def test_save_new_uses_render_suffix_not_source_suffix(roots, client):
+    """Pin (2026-11-28): the save-back borrows the RENDER's extension,
+    never the source's — a PNG render saved next to 2736.jpg must land
+    as 2736-update.png, not a PNG disguised as 2736-update.jpg."""
+    groot, _ = roots
+    make_png(groot / "ellieedit_tmp" / "update_00002_.png")
+    (groot / "photo.jpg").write_bytes(b"\xff\xd8\xff\xe0 fake jpeg")
+    r = client.post("/api/update/save-new", json={
+        "render_path": "ellieedit_tmp/update_00002_.png",
+        "source_path": "photo.jpg"})
+    assert r.status_code == 200, r.text
+    new_path = r.json()["new_path"]
+    assert new_path.endswith("-update.png"), new_path
+    assert not (groot / "photo-update.jpg").exists()
+    assert (groot / "photo-update.png").read_bytes() == (groot / "ellieedit_tmp" / "update_00002_.png").read_bytes()
+
+
 def test_save_new_dupe_member_root_returns_resolvable_path(tmp_path, monkeypatch):
     """PR #12 review fix: a dupe save next to a source under an
     allowlisted member root outside DUPE_ROOT must not return a bare

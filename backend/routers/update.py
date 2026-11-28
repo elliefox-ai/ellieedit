@@ -355,7 +355,11 @@ def save_new(render_rel: str, source_rel: str) -> dict:
         root_name = "gallery"
         source_dest = _gallery_mod.GALLERY_ROOT / Path(source_rel).name
     dest_dir = source_dest.parent if root_name != "library" else _gallery_mod.GALLERY_ROOT
-    dest = _unique_dest(dest_dir, f"{source_dest.stem}-update{source_dest.suffix}")
+    # The render is always PNG bytes (ComfyUI output); naming the save
+    # with the SOURCE's suffix produced files like 2736-update.jpg that
+    # were actually PNG data (found 2026-11-28). Use the render's own
+    # suffix — adjacency by stem is what matters, not extension mimicry.
+    dest = _unique_dest(dest_dir, f"{source_dest.stem}-update{render_src.suffix}")
     shutil.copyfile(render_src, dest)
     if root_name in ("gallery", "library"):
         new_rel = dest.relative_to(_gallery_mod.GALLERY_ROOT).as_posix()
