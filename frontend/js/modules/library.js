@@ -16,6 +16,7 @@ import { buildListParams, countLine, sortParam } from './library-core.js';
 import { libraryDetails } from './viewer-details.js';
 import { bindViewerZoom } from './zoom-viewer.js';
 import { openReplaceSheet, refreshReplacedImage, isReplaceSheetOpen } from './image-replace.js';
+import { loadImageMetadata, renderPromptSection } from './image-metadata.js';
 
 const PAGE_SIZE = 40; // must match backend PAGE_SIZE for cursor math
 
@@ -275,6 +276,7 @@ function panelHTML() {
         <button class="ee-btn" id="libv-close">✕</button>
       </div>
       <div class="details" id="libv-details"></div>
+      <div id="libv-prompt"></div>
       <div class="stage"><img id="libv-img" alt=""></div>
       <div class="gone-note" id="libv-note">already queued — › for next</div>
       <div class="navzone left" id="libv-prev">‹</div>
@@ -295,6 +297,7 @@ class LibraryView {
       viewer: panel.querySelector('#lib-viewer'),
       vName: panel.querySelector('#libv-name'),
       vDetails: panel.querySelector('#libv-details'),
+      vPrompt: panel.querySelector('#libv-prompt'),
       vImg: panel.querySelector('#libv-img'),
       vNote: panel.querySelector('#libv-note'),
       vRetag: panel.querySelector('#libv-retag'),
@@ -1139,6 +1142,7 @@ class LibraryView {
     // dupe file, which the Gallery viewer replaces directly.
     this.el.vReplace.disabled = false;
     this.el.vReplace.title = 'Replace this image in place — paste or browse a new version (asks first, overwrites the same file)';
+    this.loadViewerPrompt(it);
     // Family toggle (Phase 0): finals with an original offer it directly.
     const hasFam = !!(it.family_id && it.original);
     this.el.vFamily.style.display = hasFam ? '' : 'none';
@@ -1166,6 +1170,31 @@ class LibraryView {
       (this.viewingOriginal ? ' · original' : '');
     this.el.vDetails.textContent = libraryDetails(it, this.viewIdx, this.items.length) +
       (this.viewingOriginal ? ' · original' : '');
+    this.loadViewerPrompt(it);
+  }
+
+  // Prompt section (2026-11-28): lazy metadata fetch per viewed image,
+  // cached per path+mtime in image-metadata.js — never for grid
+  // thumbnails. A fetch failure shows a quiet line and never blocks
+  // the lightbox; a stale response (navigated on) is ignored. The
+  // original/final toggle re-loads: the two files carry different
+  // metadata.
+  async loadViewerPrompt(item) {
+    const el = this.el.vPrompt;
+    if (!el) return;
+    el.innerHTML = '';
+    if (!item) return;
+    const path = this.viewingOriginal && item.original ? item.original : item.path;
+    const url = `/api/library/metadata?path=${encodeURIComponent(path)}`;
+    const token = (this._promptToken = (this._promptToken || 0) + 1);
+    try {
+      const data = await loadImageMetadata(url, item.mtime);
+      if (token !== this._promptToken || this.items[this.viewIdx] !== item) return;
+      renderPromptSection(el, data);
+    } catch {
+      if (token !== this._promptToken || this.items[this.viewIdx] !== item) return;
+      renderPromptSection(el, null);
+    }
   }
 
   closeViewer() {

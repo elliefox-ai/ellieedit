@@ -19,6 +19,8 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, Response as FRe
 from fastapi.responses import FileResponse, Response
 from PIL import Image
 
+from ..image_metadata import extract_metadata
+
 Image.MAX_IMAGE_PIXELS = None  # local tool; images may be large
 
 log = __import__("logging").getLogger("ellieedit.gallery")
@@ -676,6 +678,18 @@ async def replace(file: UploadFile = File(...), path: str = Form(...),
         GALLERY_ROOT.resolve()).as_posix()
     log.info("gallery replace %s (%d bytes)", rel, len(data))
     return {"ok": True, "path": rel, "bytes": len(data), "bank": bank or "primary"}
+@router.get("/metadata")
+def metadata(path: str = Query(...), bank: str = "primary"):
+    """Embedded prompt metadata for one image (the viewer Prompt
+    section, 2026-11-28). Read-only: parses the file's PNG `prompt` /
+    `parameters` chunks or JPEG EXIF/XMP/COM via
+    backend.image_metadata — the small extracted summary, never the
+    raw graph, never a write. Missing file 404s; a file with no prompt
+    metadata returns has_metadata False."""
+    src = bank_jailed(bank, path) if bank != "primary" else resolve_flex(path)
+    if not src.is_file() or src.suffix.lower() not in EXTS:
+        raise HTTPException(404, "not an image")
+    return extract_metadata(src)
 
 
 @router.get("/file")

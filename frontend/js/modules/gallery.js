@@ -22,6 +22,7 @@ import { diffManifest, planManifestChange, pickSurvivor, scrollDeltaFor } from '
 import { galleryDetails } from './viewer-details.js';
 import { copyImageToClipboard } from './image-clipboard.js';
 import { openReplaceSheet, refreshReplacedImage, isReplaceSheetOpen } from './image-replace.js';
+import { loadImageMetadata, renderPromptSection } from './image-metadata.js';
 
 function panelHTML() {
   return `
@@ -230,6 +231,7 @@ function panelHTML() {
       <button class="ee-btn" data-act="close">✕</button>
     </div>
     <div class="details" data-id="viewer-details"></div>
+    <div data-id="viewer-prompt"></div>
     <div class="stage"><img data-id="viewer-img" alt=""></div>
     <div class="moved-note" data-id="viewer-note">already moved — › for next</div>
     <div class="navzone left" data-act="prev">‹</div>
@@ -264,6 +266,7 @@ export class Gallery {
       viewer: panel.querySelector('[data-id="viewer"]'),
       viewerName: panel.querySelector('[data-id="viewer-name"]'),
       viewerDetails: panel.querySelector('[data-id="viewer-details"]'),
+      viewerPrompt: panel.querySelector('[data-id="viewer-prompt"]'),
       viewerImg: panel.querySelector('[data-id="viewer-img"]'),
       viewerNote: panel.querySelector('[data-id="viewer-note"]'),
       pendingBar: panel.querySelector('[data-id="pending-bar"]'),
@@ -1294,6 +1297,7 @@ export class Gallery {
     this.el.viewerImg.src = this.fileUrl(it);
     this.updateViewerName(it);
     this.el.viewerDetails.textContent = galleryDetails(it, idx, this.items.length);
+    this.loadViewerPrompt(it);
     // Read-only banks: the destructive/move buttons go inert in the viewer.
     const w = it.writable !== false;
     const delBtn = this.panel.querySelector('[data-act="viewer-delete"]');
@@ -1347,6 +1351,28 @@ export class Gallery {
         this.toast(`Replaced ${item.name}`);
       },
     });
+  }
+
+  // Prompt section (2026-11-28): lazy metadata fetch per viewed image,
+  // cached per path+mtime in image-metadata.js — never for grid
+  // thumbnails. A fetch failure shows a quiet line and never blocks
+  // the viewer; a stale response (navigated on) is ignored.
+  async loadViewerPrompt(item) {
+    const el = this.el.viewerPrompt;
+    if (!el) return;
+    el.innerHTML = '';
+    if (!item || !item.path) return;
+    const url = `/api/gallery/metadata?path=${encodeURIComponent(relOf(item))}` +
+      (item.bank && item.bank !== 'primary' ? `&bank=${encodeURIComponent(item.bank)}` : '');
+    const token = (this._promptToken = (this._promptToken || 0) + 1);
+    try {
+      const data = await loadImageMetadata(url, item.mtime);
+      if (token !== this._promptToken || this.items[this.viewIdx] !== item) return;
+      renderPromptSection(el, data);
+    } catch {
+      if (token !== this._promptToken || this.items[this.viewIdx] !== item) return;
+      renderPromptSection(el, null);
+    }
   }
 
   closeViewer() {

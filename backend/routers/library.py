@@ -42,6 +42,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
 from .. import provenance as _prov
+from ..image_metadata import extract_metadata
 from . import dupe as _dupe_mod
 from . import gallery as _gallery_mod
 from .gallery import EXTS, get_thumbnail
@@ -1125,6 +1126,16 @@ def thumb(path: str = Query(...)):
     # day of caching cannot serve a stale image.
     return FileResponse(tp, media_type="image/webp",
                         headers={"Cache-Control": "public, max-age=86400"})
+
+
+@router.get("/metadata")
+def metadata(path: str = Query(...)):
+    """Embedded prompt metadata for one library file (the lightbox
+    Prompt section, 2026-11-28). Read-only; see gallery.metadata."""
+    p = library_jailed(path)
+    if not p.is_file() or p.suffix.lower() not in EXTS:
+        raise HTTPException(404, "not an image")
+    return extract_metadata(p)
 
 
 @router.get("/file")
