@@ -99,9 +99,14 @@ def data_dir() -> Path:
 
 
 def delivery_dir() -> Path:
-    """Copy target so couch renders show up on the Windows/TV side."""
+    """Render staging (2026-11-28): outputs land here for the Studio
+    session and are garbage-collected after 7 days (see _gc_delivery) —
+    nothing auto-copies to the network share anymore. The share copy
+    accumulated 5,533 files / 7 GB of unsorted renders before the rule
+    died. ELLIEEDIT_FOXDEN_DELIVERY_DIR overrides (kept opt-in for the
+    TV-side workflow)."""
     return Path(os.environ.get("ELLIEEDIT_FOXDEN_DELIVERY_DIR",
-                               "/mnt/shared/_FoxDen"))
+                               str(data_dir() / "temp")))
 
 
 # ------------------------------------------------------------------- HTTP
@@ -560,7 +565,7 @@ def save_outputs(body: SaveOutputsBody):
     /provenance is keyed by); the delivered copy under the delivery dir is
     preferred, with a ComfyUI /view fetch as fallback. Records carry the
     generation recipe via provenance carry with source_module "studio"."""
-    from .gallery import GALLERY_ROOT
+    from .gallery import GALLERY_ROOT, jailed
     saved: list[str] = []
     for p in body.paths[:50]:
         parts = str(p).replace("\\", "/").split("/")
@@ -587,18 +592,50 @@ def save_outputs(body: SaveOutputsBody):
                             exc_info=True)
         if not data:
             continue
-        dest_dir = GALLERY_ROOT
+        # Destination rule (2026-11-28, Alexander's same-directory rule):
+        # an edit's output lands in the SOURCE's own directory, filename-
+        # adjacent (`src_stem_edit1.png` — sorted by filename, it sits
+        # right beside the source). The parent comes from the output's
+        # provenance record; an unresolvable or missing parent means a
+        # fresh generation, which lands in the common `studio/`
+        # subfolder. Fresh-generation files used to pile up flat in the
+        # gallery root.
+        dest_dir = GALLERY_ROOT / "studio"
+        src_stem = None
+        src_suffix = Path(name).suffix
+        try:
+            rec = _prov.latest_for_path(str(p))
+            par = (rec or {}).get("parent_image")
+            if par:
+                par_f = jailed(str(par))
+                if par_f.is_file():
+                    dest_dir = par_f.parent
+                    src_stem = par_f.stem
+                    src_suffix = par_f.suffix or src_suffix
+        except HTTPException:
+            pass                      # parent escaped the root: fresh gen
+        except OSError:
+            pass
         try:
             dest_dir.mkdir(parents=True, exist_ok=True)
         except OSError:
-            raise HTTPException(500, "gallery root unavailable")
-        dest = dest_dir / name
-        i = 1
-        while dest.exists():       # never overwrite a gallery image
-            dest = dest_dir / f"{Path(name).stem}-{i}{Path(name).suffix}"
-            i += 1
-            if i > 1000:
-                raise HTTPException(409, "could not find unique destination")
+            raise HTTPException(500, "gallery destination unavailable")
+        if src_stem:
+            dest = dest_dir / f"{src_stem}_edit{src_suffix}"
+            i = 1
+            while dest.exists():   # never overwrite anything
+                i += 1
+                dest = dest_dir / f"{src_stem}_edit{i}{src_suffix}"
+                if i > 1000:
+                    raise HTTPException(409, "could not find unique destination")
+        else:
+            dest = dest_dir / name
+            i = 1
+            while dest.exists():       # never overwrite a gallery image
+                dest = dest_dir / f"{Path(name).stem}-{i}{Path(name).suffix}"
+                i += 1
+                if i > 1000:
+                    raise HTTPException(409, "could not find unique destination")
         try:
             dest.write_bytes(data)
         except OSError:
@@ -860,19 +897,49 @@ def recent(limit: int = 12):
 
 # ------------------------------------------------------------- delivery
 
+_DELIVERY_GC_DAYS = 7
+
+
+def _gc_delivery(d: Path) -> None:
+    """Delete staged renders older than _DELIVERY_GC_DAYS (2026-11-28):
+    the temp dir is a session cache, not an archive — saved outputs live
+    in the gallery/library, everything else ages out. Best-effort, never
+    raises."""
+    cutoff = time.time() - _DELIVERY_GC_DAYS * 86400
+    try:
+        for f in d.iterdir():
+            try:
+                if f.is_file() and f.stat().st_mtime < cutoff:
+                    f.unlink()
+            except OSError:
+                continue
+    except OSError:
+        pass
+
+
 def deliver_images(images: list[dict]) -> int:
-    """COPY output images (fetched via ComfyUI /view) into the delivery
-    folder. Copy, never move — ComfyUI's output dir stays authoritative.
-    Idempotent: an existing file of the same name is left alone. Only the
-    `_FoxDen` leaf is created (its parent share must already exist, so a
-    missing mount can't silently fill the local disk). Never raises: delivery
-    is a convenience and must not break generation. Returns files written."""
+    """COPY output images (fetched via ComfyUI /view) into the staging
+    dir (EllieEdit temp since 2026-11-28 — was the network share).
+    Copy, never move — ComfyUI's output dir stays authoritative.
+    Idempotent: an existing file of the same name is left alone. Staged
+    files are garbage-collected after _DELIVERY_GC_DAYS. Never raises:
+    delivery is a convenience and must not break generation. Returns
+    files written."""
     d = delivery_dir()
     try:
         d.mkdir(exist_ok=True)
+    except FileNotFoundError:
+        if os.environ.get("ELLIEEDIT_FOXDEN_DELIVERY_DIR"):
+            # env-overridden target: never conjure its parent dirs (the
+            # old share-leaf contract — a missing mount must not silently
+            # fill the local disk, and a missing share must not appear)
+            log.warning("foxden delivery dir unavailable: %s", d, exc_info=True)
+            return 0
+        d.mkdir(parents=True, exist_ok=True)   # default temp: ours to create
     except OSError:
         log.warning("foxden delivery dir unavailable: %s", d, exc_info=True)
         return 0
+    _gc_delivery(d)
     n = 0
     for im in images:
         fn = im.get("filename") or ""

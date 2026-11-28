@@ -855,7 +855,8 @@ def test_provenance_endpoint_returns_latest_recipe(client, env, monkeypatch):
 def test_save_outputs_prefers_delivery_and_carries_provenance(client, env, monkeypatch):
     """Stage 2 (decision #2): explicit save-all copies generation outputs into
     the gallery bank, never overwrites, and records provenance carry with
-    source_module "studio"."""
+    source_module "studio". Since 2026-11-28 a fresh generation (no
+    resolvable source parent) lands in the common `studio/` subfolder."""
     from backend.routers import gallery as gallery_router
     gal = env / "gallerybank"
     gal.mkdir()
@@ -867,14 +868,64 @@ def test_save_outputs_prefers_delivery_and_carries_provenance(client, env, monke
         "paths": ["foxden_00001_.png", "run_02/foxden_00002_.png"]})
     assert r.status_code == 200
     saved = r.json()["saved"]
-    assert saved == ["foxden_00001_.png", "foxden_00002_.png"]
-    assert (gal / "foxden_00001_.png").read_bytes() == b"PNG1"   # delivery copy preferred
-    assert (gal / "foxden_00002_.png").read_bytes() == b"PNG2"   # /view fallback
+    assert saved == ["studio/foxden_00001_.png", "studio/foxden_00002_.png"]
+    assert (gal / "studio" / "foxden_00001_.png").read_bytes() == b"PNG1"   # delivery copy preferred
+    assert (gal / "studio" / "foxden_00002_.png").read_bytes() == b"PNG2"   # /view fallback
     assert sum(p.startswith("/view?") for p, *_ in calls) == 1
     # provenance: new records for both, carry parentage on the subfolder one
     recs = {r_["path"]: r_ for r_ in _prov.read_records()}
-    assert recs["foxden_00001_.png"]["source_module"] == "studio"
-    assert recs["foxden_00002_.png"]["parent_image"] == "run_02/foxden_00002_.png"
+    assert recs["studio/foxden_00001_.png"]["source_module"] == "studio"
+    assert recs["studio/foxden_00002_.png"]["parent_image"] == "run_02/foxden_00002_.png"
+
+
+def test_save_outputs_edit_lands_next_to_source(client, env, monkeypatch):
+    """Same-directory rule (2026-11-28): an edit whose provenance parent
+    resolves to an existing gallery file saves INTO that file's directory,
+    filename-adjacent (`src_edit.png`, `_edit2` on collision) — sorted by
+    filename, the update sits right beside its source."""
+    from backend.routers import gallery as gallery_router
+    gal = env / "gallerybank"
+    gal.mkdir()
+    monkeypatch.setattr(gallery_router, "GALLERY_ROOT", gal)
+    src = gal / "sub"
+    src.mkdir(parents=True)
+    (src / "foxden_01418.png").write_bytes(b"SOURCE")
+    _prov.record_for_image("run_05/foxden_00009_.png", "foxden",
+                           parent_image="sub/foxden_01418.png")
+    (env / "share" / "_FoxDen").mkdir(parents=True, exist_ok=True)
+    (env / "share" / "_FoxDen" / "foxden_00009_.png").write_bytes(b"EDIT")
+    fake_comfy(monkeypatch, {})
+    r = client.post("/api/foxden/save-outputs", json={
+        "paths": ["run_05/foxden_00009_.png"]})
+    assert r.status_code == 200
+    assert r.json()["saved"] == ["sub/foxden_01418_edit.png"]
+    assert (src / "foxden_01418_edit.png").read_bytes() == b"EDIT"
+    assert not (gal / "studio").exists()          # no studio/ fallback created
+    # second edit of the same source: adjacent and non-colliding
+    r = client.post("/api/foxden/save-outputs", json={
+        "paths": ["run_05/foxden_00009_.png"]})
+    assert r.json()["saved"] == ["sub/foxden_01418_edit2.png"]
+
+
+def test_delivery_defaults_to_ellieedit_temp_and_gcs(client, env, monkeypatch):
+    """2026-11-28: the share copy is dead. With no env override, delivery
+    lands in the EllieEdit temp dir (data/foxden/temp) and staged files
+    older than 7 days are garbage-collected on the next delivery."""
+    import os, time
+    monkeypatch.delenv("ELLIEEDIT_FOXDEN_DELIVERY_DIR", raising=False)
+    from backend.routers import foxden as fx
+    d = fx.delivery_dir()
+    assert d == fx.data_dir() / "temp"
+    assert "_FoxDen" not in str(d)
+    d.mkdir(parents=True, exist_ok=True)
+    old = d / "old_render.png"
+    old.write_bytes(b"OLD")
+    os.utime(old, (time.time() - 8 * 86400,) * 2)
+    calls = fake_comfy(monkeypatch, {"/view?": (200, b"RENDER")})
+    n = fx.deliver_images([{"filename": "fresh.png", "type": "output"}])
+    assert n == 1
+    assert (d / "fresh.png").read_bytes() == b"RENDER"
+    assert not old.exists()                       # GC took the 8-day-old file
 
 
 def test_save_outputs_never_overwrites_gallery_image(client, env, monkeypatch):
@@ -885,11 +936,14 @@ def test_save_outputs_never_overwrites_gallery_image(client, env, monkeypatch):
     (env / "share" / "_FoxDen").mkdir(parents=True, exist_ok=True)
     (env / "share" / "_FoxDen" / "foxden_00001_.png").write_bytes(b"NEW")
     (gal / "foxden_00001_.png").write_bytes(b"ORIGINAL")
+    (gal / "studio").mkdir()                          # fallback dir pre-seeded
+    (gal / "studio" / "foxden_00001_.png").write_bytes(b"OLDSTUDIO")
     fake_comfy(monkeypatch, {})
     r = client.post("/api/foxden/save-outputs", json={"paths": ["foxden_00001_.png"]})
     assert r.status_code == 200
     assert (gal / "foxden_00001_.png").read_bytes() == b"ORIGINAL"  # untouched
-    assert (gal / "foxden_00001_-1.png").read_bytes() == b"NEW"
+    assert (gal / "studio" / "foxden_00001_.png").read_bytes() == b"OLDSTUDIO"  # untouched
+    assert (gal / "studio" / "foxden_00001_-1.png").read_bytes() == b"NEW"
 
 
 def test_save_outputs_nothing_findable_is_404(client, env, monkeypatch):
