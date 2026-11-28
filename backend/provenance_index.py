@@ -1,0 +1,266 @@
+# Provenance index + global search (issue #14, A2).
+#
+# The index is the searchable half of A2; the other half is the
+# per-image embedded record (backend/provenance_embed.py). It is keyed
+# by sha256 — the file's content hash — never by path, so a moved or
+# renamed file still matches its record. The jsonl log
+# (backend/provenance.py) stays the append-only backup of record: it
+# is the fallback where a file carries no embedded record, and the
+# index is built from embedded records first, jsonl second.
+#
+# Where the index lives: in memory, rebuilt when its fingerprint
+# changes. The fingerprint is (provenance-log mtime, the sorted
+# (path, mtime_ns, size) of every image file under the roots), so a
+# rebuild only happens when something actually changed — the same
+# mtime-cache discipline as provenance.read_records and the thumbnail
+# cache. Per-file hashes and embedded reads are cached by
+# (path, mtime_ns, size), so a rebuild re-reads only changed files.
+# Nothing is persisted to disk: a persisted index would go stale the
+# moment a file moved, and the whole point of this index is surviving
+# moves. Roots are the gallery banks + the library root; the gallery
+# scratch dir (``ellieedit_tmp``) is never indexed — search results
+# are real images, not intermediates.
+#
+# Record precedence for one file, highest first:
+#   1. embedded record in the file itself ("embedded");
+#   2. latest jsonl record with the same sha256 ("log");
+#   3. latest jsonl record for the file's path ("log-path").
+# A file with no record in any of those is not in the index at all —
+# the per-file endpoint reports that honestly instead.
+
+import hashlib
+import logging
+from pathlib import Path
+
+from . import provenance as _prov
+from .provenance_embed import read_embedded_record
+
+log = logging.getLogger("ellieedit.provenance_index")
+
+IMAGE_EXTS = {".png", ".jpg", ".jpeg"}
+SKIP_DIRS = {"ellieedit_tmp"}  # gallery scratch — never shown, never indexed
+_CACHE_MAX = 4096
+
+# (path, mtime_ns, size) -> (sha256, embedded record or None)
+_file_cache: dict = {}
+# fingerprint -> {"entries": {sha256: entry}, "indexed": int, "files": int}
+_index_cache: dict | None = None
+
+
+def clear_caches():
+    _file_cache.clear()
+    global _index_cache
+    _index_cache = None
+
+
+def _iter_images(roots):
+    """(bank, abspath, relpath, mtime_ns, size) for every image file
+    under the roots. Hidden files/dirs and the scratch dir are skipped."""
+    out = []
+    for bank, root in roots:
+        root = Path(root)
+        if not root.is_dir():
+            continue
+        for p in sorted(root.rglob("*")):
+            if not p.is_file():
+                continue
+            if p.suffix.lower() not in IMAGE_EXTS:
+                continue
+            try:
+                rel = p.relative_to(root)
+            except ValueError:
+                continue
+            if any(part.startswith(".") or part in SKIP_DIRS
+                   for part in rel.parts):
+                continue
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            out.append((bank, p, rel.as_posix(), st.st_mtime_ns, st.st_size))
+    return out
+
+
+def _sha256_file(path: Path) -> str | None:
+    try:
+        h = hashlib.sha256()
+        with path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def _file_facts(path: Path, mtime_ns: int, size: int):
+    """(sha256, embedded record) for one file, cached by path+mtime+size."""
+    key = (str(path), mtime_ns, size)
+    hit = _file_cache.get(key)
+    if hit is not None:
+        return hit
+    facts = (_sha256_file(path), read_embedded_record(path))
+    if len(_file_cache) >= _CACHE_MAX:
+        _file_cache.pop(next(iter(_file_cache)))
+    _file_cache[key] = facts
+    return facts
+
+
+def _jsonl_maps():
+    """(by_sha256, by_path): latest jsonl record per sha256 / per path."""
+    by_sha: dict[str, dict] = {}
+    by_path: dict[str, dict] = {}
+    for rec in _prov.read_records():
+        sha = rec.get("sha256")
+        if isinstance(sha, str) and sha:
+            by_sha[sha] = rec
+        path = rec.get("path")
+        if isinstance(path, str) and path:
+            by_path[path] = rec
+    return by_sha, by_path
+
+
+def build_index(roots) -> dict:
+    """The index over the roots: {"entries", "indexed", "files"}.
+    Entries are keyed by sha256; each carries its locations
+    [{bank, path}], the winning record, and where it came from."""
+    files = _iter_images(roots)
+    log_path = _prov.provenance_path()
+    try:
+        log_mtime = log_path.stat().st_mtime
+    except OSError:
+        log_mtime = -1.0
+    fingerprint = (str(log_path), log_mtime,
+                   tuple(sorted((str(p), m, s)
+                                for _b, p, _r, m, s in files)))
+    global _index_cache
+    if _index_cache and _index_cache.get("fingerprint") == fingerprint:
+        return _index_cache["index"]
+    by_sha, by_path = _jsonl_maps()
+    entries: dict[str, dict] = {}
+    for bank, abspath, rel, mtime_ns, size in files:
+        sha, embedded = _file_facts(abspath, mtime_ns, size)
+        if sha is None:
+            continue
+        record = None
+        source = None
+        if embedded is not None:
+            record, source = embedded, "embedded"
+        elif sha in by_sha:
+            record, source = by_sha[sha], "log"
+        elif rel in by_path:
+            record, source = by_path[rel], "log-path"
+        elif abspath.name in by_path:
+            record, source = by_path[abspath.name], "log-path"
+        if record is None:
+            continue
+        entry = entries.get(sha)
+        if entry is None:
+            entry = {"sha256": sha, "locations": [], "record": record,
+                     "source": source,
+                     "ts": record.get("ts") or ""}
+            entries[sha] = entry
+        entry["locations"].append({"bank": bank, "path": rel})
+    # Primary location first: a gallery bank beats the library, so a
+    # result opens where the user browses.
+    for entry in entries.values():
+        entry["locations"].sort(
+            key=lambda loc: (0 if loc["bank"] != "library" else 1,
+                             loc["path"]))
+    index = {"entries": entries, "indexed": len(entries),
+             "files": len(files)}
+    _index_cache = {"fingerprint": fingerprint, "index": index}
+    return index
+
+
+def _result(entry: dict) -> dict:
+    """One search result: the record's searchable fields plus where
+    the file currently lives."""
+    rec = entry["record"]
+    loc = entry["locations"][0]
+    loras = rec.get("loras") or []
+    return {
+        "sha256": entry["sha256"],
+        "bank": loc["bank"],
+        "path": loc["path"],
+        "locations": entry["locations"],
+        "prompt": rec.get("prompt"),
+        "workflow": rec.get("workflow"),
+        "seed": rec.get("seed"),
+        "steps": rec.get("steps"),
+        "width": rec.get("width"),
+        "height": rec.get("height"),
+        "loras": loras if isinstance(loras, list) else [],
+        "denoise": rec.get("denoise"),
+        "parent_image": rec.get("parent_image"),
+        "source_module": rec.get("source_module"),
+        "source": entry["source"],
+        "ts": entry["ts"],
+    }
+
+
+def _matches(entry: dict, q: str | None, seed: int | None,
+             lora: str | None, workflow: str | None) -> bool:
+    rec = entry["record"]
+    if seed is not None and rec.get("seed") != seed:
+        return False
+    if lora:
+        names = [ (lo.get("name") or "") for lo in (rec.get("loras") or [])
+                  if isinstance(lo, dict) ]
+        if not any(lora in n.lower() for n in names):
+            return False
+    if workflow:
+        if workflow not in (rec.get("workflow") or "").lower():
+            return False
+    if q:
+        hay = " ".join([
+            rec.get("prompt") or "",
+            rec.get("workflow") or "",
+            rec.get("source_module") or "",
+            " ".join((lo.get("name") or "") for lo in (rec.get("loras") or [])
+                     if isinstance(lo, dict)),
+            str(rec.get("seed") or ""),
+        ]).lower()
+        if q not in hay:
+            return False
+    return True
+
+
+def search(roots, q: str | None = None, seed: int | None = None,
+           lora: str | None = None, workflow: str | None = None,
+           limit: int = 50) -> dict:
+    """Global search over the index. Empty query + no filters browses
+    the most recent records. Returns {"results", "count", "indexed"}."""
+    index = build_index(roots)
+    q = (q or "").strip().lower() or None
+    lora = (lora or "").strip().lower() or None
+    workflow = (workflow or "").strip().lower() or None
+    limit = max(1, min(int(limit or 50), 200))
+    hits = [e for e in index["entries"].values()
+            if _matches(e, q, seed, lora, workflow)]
+    hits.sort(key=lambda e: (e["ts"] or "", e["sha256"]), reverse=True)
+    return {"results": [_result(e) for e in hits[:limit]],
+            "count": len(hits), "indexed": index["indexed"]}
+
+
+def record_for_file(abspath, log_paths=None) -> dict:
+    """The provenance record for one file: embedded first, then the
+    jsonl log (by the caller's path spellings, then by the file's
+    sha256). Returns {"has_record", "source", "record", "sha256"} —
+    has_record False is the honest no-record state, never an error."""
+    p = Path(abspath)
+    sha = _sha256_file(p)
+    embedded = read_embedded_record(p)
+    if embedded is not None:
+        return {"has_record": True, "source": "embedded",
+                "record": embedded, "sha256": sha}
+    _by_sha, by_path = _jsonl_maps()
+    for cand in (log_paths or []):
+        rec = by_path.get(str(cand))
+        if rec is not None:
+            return {"has_record": True, "source": "log",
+                    "record": rec, "sha256": sha}
+    if sha and sha in _by_sha:
+        return {"has_record": True, "source": "log",
+                "record": _by_sha[sha], "sha256": sha}
+    return {"has_record": False, "source": "none",
+            "record": None, "sha256": sha}

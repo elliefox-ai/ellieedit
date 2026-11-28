@@ -43,6 +43,8 @@ from pydantic import BaseModel
 
 from .. import provenance as _prov
 from ..image_metadata import extract_metadata
+from ..provenance_embed import record_embedded as _record_embedded
+from ..provenance_index import record_for_file
 from . import dupe as _dupe_mod
 from . import gallery as _gallery_mod
 from .gallery import EXTS, get_thumbnail
@@ -330,9 +332,16 @@ def promote_move(src: Path, tag: str | None = None,
         fields = _prov.recipe_fields(
             _prov.lookup_parent([promoted_from, src.name]))
     if fields:
-        record["provenance"] = _prov.record_for_image(
-            record["path"], "library-promote", parent_image=promoted_from,
-            sha256=digest, **fields)
+        # Issue #14 A2: embed the carried recipe in the promoted file
+        # FIRST, then take the sha256 — the index and the log both
+        # carry the post-embed hash, so the record still matches after
+        # later moves/renames within the library.
+        record["provenance"] = _record_embedded(
+            dest, record["path"], "library-promote",
+            parent_image=promoted_from, **fields)
+        if record["provenance"].get("sha256"):
+            digest = record["provenance"]["sha256"]
+            record["sha256"] = digest
     append_index(record)
     log.info("promoted %s -> %s (tag=%s)", promoted_from, record["path"], record["tags"][0])
     return record
@@ -1136,6 +1145,19 @@ def metadata(path: str = Query(...)):
     if not p.is_file() or p.suffix.lower() not in EXTS:
         raise HTTPException(404, "not an image")
     return extract_metadata(p)
+
+
+@router.get("/provenance")
+def provenance(path: str = Query(...)):
+    """Provenance record for one library file (the lightbox Provenance
+    section, #14 A2). Read-only: embedded record first, then the
+    jsonl log (by path spellings, then by the file's sha256). A file
+    with no record returns has_record False — never an error, never
+    invented. Missing file 404s."""
+    p = library_jailed(path)
+    if not p.is_file() or p.suffix.lower() not in EXTS:
+        raise HTTPException(404, "not an image")
+    return record_for_file(p, [path, p.name])
 
 
 @router.get("/file")

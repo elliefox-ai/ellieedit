@@ -241,14 +241,12 @@ def record_for_image(path: str, source_module: str, **fields) -> dict:
     return rec
 
 
-def carry(parent_paths, new_path: str, source_module: str,
-          **overrides) -> dict:
-    """Record for a copy/move/promote of an existing image: the parent's
-    recipe fields travel, ``parent_image`` points at the parent, and
-    ``overrides`` (non-None values only) win. No parent record found
-    means a record with the parent link and everything else absent —
-    never invented. ``input_image`` does not travel: it described the
-    parent's generation, not this file's."""
+def carry_fields(parent_paths, **overrides) -> dict:
+    """Merged recipe fields for a copy/move/promote, including
+    ``parent_image`` — the pure merge behind :func:`carry`, with no log
+    write. A2 uses it to build the record that gets embedded before
+    the log append (the log record's sha256 is the post-embed hash,
+    computed after the embed, so it is never part of these fields)."""
     parent = lookup_parent(parent_paths)
     fields: dict = {}
     if parent is not None:
@@ -258,10 +256,20 @@ def carry(parent_paths, new_path: str, source_module: str,
     for k, v in overrides.items():
         if v is not None:
             fields[k] = v
-    parent_image = None
     if isinstance(parent_paths, str):
-        parent_image = parent_paths
+        fields["parent_image"] = parent_paths
     elif parent_paths:
-        parent_image = str(parent_paths[0])
-    return record_for_image(new_path, source_module,
-                            parent_image=parent_image, **fields)
+        fields["parent_image"] = str(parent_paths[0])
+    return fields
+
+
+def carry(parent_paths, new_path: str, source_module: str,
+          **overrides) -> dict:
+    """Record for a copy/move/promote of an existing image: the parent's
+    recipe fields travel, ``parent_image`` points at the parent, and
+    ``overrides`` (non-None values only) win. No parent record found
+    means a record with the parent link and everything else absent —
+    never invented. ``input_image`` does not travel: it described the
+    parent's generation, not this file's."""
+    fields = carry_fields(parent_paths, **overrides)
+    return record_for_image(new_path, source_module, **fields)

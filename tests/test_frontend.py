@@ -2213,6 +2213,70 @@ def test_stage4_viewer_image_metadata_pins():
     assert "couldn't read metadata" in meta
 
 
+def test_provenance_viewer_and_search_pins():
+    """Viewer Provenance section + provenance search (issue #14, A2):
+    the Gallery viewer and the Library lightbox show the recorded
+    recipe (embedded in the file first, jsonl log as fallback), and a
+    search/browse box searches the global sha256-keyed index. Pins
+    only — no browser in this environment.
+    """
+    HERE = Path(__file__).parent
+    gallery = (HERE.parent / "frontend" / "js" / "modules" / "gallery.js").read_text()
+    library = (HERE.parent / "frontend" / "js" / "modules" / "library.js").read_text()
+    prov = (HERE.parent / "frontend" / "js" / "modules" / "provenance.js").read_text()
+    # 1 — Shared module: one home for the Provenance section + search
+    # in both viewers
+    assert "export function loadProvenance(url, mtime)" in prov
+    assert "export function renderProvenanceSection(container, data)" in prov
+    assert "export function renderProvenanceSearch(container, opts = {})" in prov
+    # Client-side cache per URL+mtime, so navigating back does not refetch
+    assert "const _cache = new Map();" in prov
+    assert "p.catch(() => _cache.delete(key));" in prov
+    # 2 — Gallery viewer: a Provenance container in the viewer, wired
+    # in the el map, loaded when the viewer opens — and only then (the
+    # single loadProvenance call lives in loadViewerProvenance)
+    assert 'data-id="viewer-prov"' in gallery
+    assert "viewerProv: panel.querySelector('[data-id=\"viewer-prov\"]')," in gallery
+    assert "this.loadViewerProvenance(it);" in gallery
+    assert "async loadViewerProvenance(item) {" in gallery
+    assert "`/api/gallery/provenance?path=${encodeURIComponent(relOf(item))}`" in gallery
+    assert "await loadProvenance(url, item.mtime);" in gallery
+    assert gallery.count("await loadProvenance(") == 1
+    # A stale response (navigated on while the fetch was in flight) is ignored
+    assert "this._provToken" in gallery
+    assert "if (token !== this._provToken || this.items[this.viewIdx] !== item) return;" in gallery
+    # 3 — Library lightbox: the same section, same lazy load; the
+    # original/final toggle re-loads (the two files carry different records)
+    assert 'id="libv-prov"' in library
+    assert "vProv: panel.querySelector('#libv-prov')," in library
+    assert library.count("this.loadViewerProvenance(it);") == 2  # openViewer + toggleFamily
+    assert "async loadViewerProvenance(item) {" in library
+    assert "`/api/library/provenance?path=${encodeURIComponent(path)}`" in library
+    assert "await loadProvenance(url, item.mtime);" in library
+    assert library.count("await loadProvenance(") == 1
+    assert "this._provToken" in library
+    # 4 — Search/browse UI mounted in both panels, opening a result in
+    # the owning viewer (library results open in a new tab from Gallery)
+    assert 'data-id="prov-search"' in gallery
+    assert "renderProvenanceSearch(this.el.provSearch" in gallery
+    assert "async openProvenanceResult(r) {" in gallery
+    assert 'id="lib-provsearch"' in library
+    assert "renderProvenanceSearch(this.el.provSearch" in library
+    assert "async openProvenanceResult(r) {" in library
+    assert "`/api/provenance/search?limit=50`" in prov
+    # 5 — Honest states: no record says so plainly; embedded vs log
+    # is named; a fetch/search failure is a quiet line, never a dialog
+    assert "No provenance record for this image." in prov
+    assert "Recipe embedded in this file" in prov
+    assert "Recipe from the provenance log" in prov
+    assert "couldn't read provenance" in prov
+    assert "couldn't search provenance" in prov
+    # 6 — Search results never build HTML from prompt text (user data
+    # goes through textContent, never innerHTML interpolation)
+    assert "pr.textContent = res.prompt" in prov
+    assert "mt.textContent = bits.join(' · ')" in prov
+
+
 def test_studio_motley_random_proof_pins():
     """Studio Motley proof (2026-11-28): a Prompt/Random toggle in the
     prompt box parent section; Random replaces the box with the roll

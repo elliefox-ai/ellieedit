@@ -20,6 +20,7 @@ from fastapi.responses import FileResponse, Response
 from PIL import Image
 
 from ..image_metadata import extract_metadata
+from ..provenance_index import record_for_file
 
 Image.MAX_IMAGE_PIXELS = None  # local tool; images may be large
 
@@ -690,6 +691,24 @@ def metadata(path: str = Query(...), bank: str = "primary"):
     if not src.is_file() or src.suffix.lower() not in EXTS:
         raise HTTPException(404, "not an image")
     return extract_metadata(src)
+
+
+@router.get("/provenance")
+def provenance(path: str = Query(...), bank: str = "primary"):
+    """Provenance record for one image (the viewer Provenance section,
+    #14 A2). Read-only: the record embedded in the file itself first,
+    then the jsonl log (by path spellings, then by the file's sha256).
+    A file with no record returns has_record False — never an error,
+    never invented. Missing file 404s."""
+    src = bank_jailed(bank, path) if bank != "primary" else resolve_flex(path)
+    if not src.is_file() or src.suffix.lower() not in EXTS:
+        raise HTTPException(404, "not an image")
+    cands = [path, src.name]
+    try:
+        cands.insert(1, src.relative_to(GALLERY_ROOT.resolve()).as_posix())
+    except ValueError:
+        pass
+    return record_for_file(src, cands)
 
 
 @router.get("/file")
