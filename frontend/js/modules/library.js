@@ -281,9 +281,9 @@ function panelHTML() {
         <button class="ee-btn" id="libv-close">✕</button>
       </div>
       <div class="details" id="libv-details"></div>
+      <div class="stage"><img id="libv-img" alt=""></div>
       <div id="libv-prompt"></div>
       <div id="libv-prov"></div>
-      <div class="stage"><img id="libv-img" alt=""></div>
       <div class="gone-note" id="libv-note">already queued — › for next</div>
       <div class="navzone left" id="libv-prev">‹</div>
       <div class="navzone right" id="libv-next">›</div>

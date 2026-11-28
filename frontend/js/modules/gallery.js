@@ -235,9 +235,9 @@ function panelHTML() {
       <button class="ee-btn" data-act="close">✕</button>
     </div>
     <div class="details" data-id="viewer-details"></div>
+    <div class="stage"><img data-id="viewer-img" alt=""></div>
     <div data-id="viewer-prompt"></div>
     <div data-id="viewer-prov"></div>
-    <div class="stage"><img data-id="viewer-img" alt=""></div>
     <div class="moved-note" data-id="viewer-note">already moved — › for next</div>
     <div class="navzone left" data-act="prev">‹</div>
     <div class="navzone right" data-act="next">›</div>

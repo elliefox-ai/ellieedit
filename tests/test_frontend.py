@@ -2160,7 +2160,10 @@ def test_stage4_viewer_image_metadata_pins():
     """Viewer Prompt section (2026-11-28): the Gallery viewer and the
     Library lightbox show embedded prompt metadata — parsed server-side
     by backend/image_metadata.py, fetched lazily when the viewer opens,
-    never for grid thumbnails. Pins only — no browser in this environment.
+    never for grid thumbnails. Compact layout (2026-11-28): the section
+    sits BELOW the image, and on narrow screens it is a collapsed
+    header (summary + Copy + toggle) with the details in a hidden body.
+    Pins only — no browser in this environment.
     """
     HERE = Path(__file__).parent
     gallery = (HERE.parent / "frontend" / "js" / "modules" / "gallery.js").read_text()
@@ -2174,8 +2177,11 @@ def test_stage4_viewer_image_metadata_pins():
     assert "p.catch(() => _cache.delete(key));" in meta
     # 2 — Gallery viewer: a Prompt container in the viewer, wired in the
     # el map, loaded when the viewer opens — and only then (the single
-    # loadImageMetadata call lives in loadViewerPrompt, not grid render)
+    # loadImageMetadata call lives in loadViewerPrompt, not grid render).
+    # Compact layout (2026-11-28): the container sits BELOW the stage,
+    # so the image gets the viewport first on mobile.
     assert 'data-id="viewer-prompt"' in gallery
+    assert gallery.index('<div class="stage">') < gallery.index('data-id="viewer-prompt"')
     assert "viewerPrompt: panel.querySelector('[data-id=\"viewer-prompt\"]')," in gallery
     assert "this.loadViewerPrompt(it);" in gallery
     assert "async loadViewerPrompt(item) {" in gallery
@@ -2186,8 +2192,10 @@ def test_stage4_viewer_image_metadata_pins():
     assert "this._promptToken" in gallery
     assert "if (token !== this._promptToken || this.items[this.viewIdx] !== item) return;" in gallery
     # 3 — Library lightbox: the same section, same lazy load; the
-    # original/final toggle re-loads (the two files carry different metadata)
+    # original/final toggle re-loads (the two files carry different metadata).
+    # Same compact layout: the container sits BELOW the stage.
     assert 'id="libv-prompt"' in library
+    assert library.index('<div class="stage">') < library.index('id="libv-prompt"')
     assert "vPrompt: panel.querySelector('#libv-prompt')," in library
     assert library.count("this.loadViewerPrompt(it);") == 2  # openViewer + toggleFamily
     assert "async loadViewerPrompt(item) {" in library
@@ -2195,15 +2203,47 @@ def test_stage4_viewer_image_metadata_pins():
     assert "await loadImageMetadata(url, item.mtime);" in library
     assert library.count("await loadImageMetadata(") == 1
     assert "this._promptToken" in library
-    # 4 — The section itself: prompt text collapsible with expand/collapse,
-    # a Copy button (clipboard when available, select-for-manual-copy when
-    # not — never a silent no-op), a settings one-liner, the negative
-    # prompt in its own smaller collapsible
-    assert "⧉ Copy prompt" in meta
+    # 4 — The section itself (compact layout, 2026-11-28): with prompt
+    # text it is a collapsed header + a hidden body on narrow screens.
+    # The header shows the "Prompt" label, a one-line model/steps/cfg/
+    # seed summary, ONE Copy button (it works without expanding), and
+    # an expand/collapse toggle; the body holds the settings line, the
+    # prompt (still clamped with Show more/less) and the negative.
+    assert "phead" in meta and "psummary" in meta and "pbody" in meta
+    assert "function summaryLine(d)" in meta
+    assert "matchMedia('(max-width: 900px)')" in meta
+    assert "'▾'" in meta and "'▴'" in meta
+    assert "body.style.display = expanded ? '' : 'none'" in meta
+    # Copy from the collapsed header: exactly one Copy button, wired to
+    # the prompt text, and it expands the body first so the
+    # select-for-manual-copy fallback has visible text to select.
+    assert meta.count("⧉ Copy prompt") == 1
+    assert "copyText(data.prompt, status, promptBody)" in meta
+    assert "expands the body first" in meta
+    assert meta.count("if (!expanded)") == 1
+    # The prompt's own Show more/less clamping is unchanged, as is the
+    # negative prompt in its own smaller collapsible.
     assert "copied to clipboard" in meta
     assert "prompt selected — copy with Ctrl/Cmd+C" in meta
     assert "'Show more'" in meta and "'Show less'" in meta
     assert "Negative prompt" in meta
+    # A negative with no positive still renders (no-prompt path) — the
+    # label appears once in the prompt body and once there.
+    assert meta.count("'Negative prompt'") == 2
+    # 4b — Basenames, never full paths: the model and every LoRA are
+    # stripped to the part after the last `/` or `\`; LoRAs group under
+    # one segment. The raw model path is never pushed to the line.
+    assert "function basename(p)" in meta
+    assert "split(/[/\\\\]/)" in meta
+    assert "parts.push(basename(d.model))" in meta
+    assert "parts.push(d.model)" not in meta
+    assert "parts.push('LoRA ' + d.loras.map(basename).join(', '))" in meta
+    assert "function stem(p)" in meta and "stem(d.model)" in meta
+    # 4c — The bleed fix: long tokens wrap instead of running off the
+    # right edge — on the settings line, the prompt and the negative
+    # alike (the existing word-break rule stays).
+    assert meta.count("overflow-wrap: anywhere") == 3
+    assert "word-break: break-word" in meta
     # 5 — Honest states: no embedded metadata says so; the PromptPeek
     # case names the source image; a fetch failure is a quiet line that
     # never blocks the viewer

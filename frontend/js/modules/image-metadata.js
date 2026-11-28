@@ -20,16 +20,20 @@ function ensureStyle() {
   st.textContent = `
     .ee-prompt { border-top: 1px solid #2a2a44; margin-top: 6px; padding-top: 8px;
       display: flex; flex-direction: column; gap: 8px; font-size: 13px; color: #e0e0f0; }
-    .ee-prompt .settings { color: #8a8ab0; font-size: 12px; }
+    .ee-prompt .settings { color: #8a8ab0; font-size: 12px; overflow-wrap: anywhere; }
     .ee-prompt .label { color: #8a8ab0; font-size: 12px; }
-    .ee-prompt .ptext { white-space: pre-wrap; word-break: break-word; line-height: 1.45; }
+    .ee-prompt .ptext { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; line-height: 1.45; }
     .ee-prompt .ptext.clamped { max-height: 4.5em; overflow: hidden; }
-    .ee-prompt .negtext { white-space: pre-wrap; word-break: break-word; line-height: 1.45;
+    .ee-prompt .negtext { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; line-height: 1.45;
       font-size: 12px; color: #b9b9d9; }
     .ee-prompt .negtext.clamped { max-height: 3em; overflow: hidden; }
     .ee-prompt .actions { display: flex; gap: 10px; align-items: center; }
     .ee-prompt .status { color: #8a8ab0; font-size: 12px; }
     .ee-prompt .quiet { color: #8a8ab0; font-size: 12px; }
+    .ee-prompt .phead { display: flex; gap: 10px; align-items: center; }
+    .ee-prompt .psummary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+      white-space: nowrap; color: #8a8ab0; font-size: 12px; }
+    .ee-prompt .pbody { display: flex; flex-direction: column; gap: 8px; }
     .ee-prompt .linkbtn { background: none; border: none; color: #7a7ab0; cursor: pointer;
       font-size: 12px; padding: 0; text-decoration: underline; }`;
   document.head.appendChild(st);
@@ -53,15 +57,47 @@ export function loadImageMetadata(url, mtime) {
   return p;
 }
 
+/** Basename of a model/LoRA path: the part after the last `/` or `\`
+ *  (ComfyUI graphs carry full Windows paths, e.g.
+ *  `_Flux2Klein\Personal\FlatDeep_v1\flatdeep_v1_000002700.safetensors`).
+ *  The extension is kept. A trailing separator falls back to the input. */
+function basename(p) {
+  if (typeof p !== 'string' || !p) return p;
+  const parts = p.split(/[/\\]/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : p;
+}
+
+/** Basename without its extension, for the one-line header summary
+ *  (e.g. `flux-2-klein-4b` rather than the full filename). */
+function stem(p) {
+  const base = basename(p);
+  if (typeof base !== 'string') return base;
+  const dot = base.lastIndexOf('.');
+  return dot > 0 ? base.slice(0, dot) : base;
+}
+
 function settingsLine(d) {
   const parts = [];
-  if (d.model) parts.push(d.model);
-  if (Array.isArray(d.loras)) for (const l of d.loras) parts.push(`LoRA ${l}`);
+  if (d.model) parts.push(basename(d.model));
+  if (Array.isArray(d.loras) && d.loras.length) {
+    parts.push('LoRA ' + d.loras.map(basename).join(', '));
+  }
   if (d.steps != null) parts.push(`${d.steps} steps`);
   if (d.cfg != null) parts.push(`cfg ${d.cfg}`);
   if (d.seed != null) parts.push(`seed ${d.seed}`);
   if (d.sampler) parts.push(d.sampler);
   if (d.scheduler) parts.push(d.scheduler);
+  return parts.join(' · ');
+}
+
+/** The collapsed header's one-line summary: model stem, then steps /
+ *  cfg / seed when present — basenames only, never a full path. */
+function summaryLine(d) {
+  const parts = [];
+  if (d.model) parts.push(stem(d.model));
+  if (d.steps != null) parts.push(`${d.steps} steps`);
+  if (d.cfg != null) parts.push(`cfg ${d.cfg}`);
+  if (d.seed != null) parts.push(`seed ${d.seed}`);
   return parts.join(' · ');
 }
 
@@ -143,13 +179,95 @@ export function renderPromptSection(container, data) {
     root.appendChild(line);
     return;
   }
-  const settings = settingsLine(data);
-  if (settings) {
-    const s = document.createElement('div');
-    s.className = 'settings';
-    s.textContent = settings;
-    root.appendChild(s);
+  // With prompt text: a collapsed header + a body. The header is one
+  // line — "Prompt", the model/steps/cfg/seed summary, a Copy button
+  // that works WITHOUT expanding, and an expand/collapse toggle. The
+  // body holds the settings line, the full prompt (with its own Show
+  // more/less clamping) and the negative prompt. Collapsed by default
+  // on narrow screens (the 900px breakpoint the app already uses),
+  // expanded on wide ones; matchMedia absent (e.g. Node tests) means
+  // wide/expanded. A tap sticks for this viewer open only — nothing
+  // is persisted.
+  if (data.prompt) {
+    const narrow = typeof window !== 'undefined' && window.matchMedia
+      && window.matchMedia('(max-width: 900px)').matches;
+    let expanded = !narrow;
+    const body = document.createElement('div');
+    body.className = 'pbody';
+    const settings = settingsLine(data);
+    if (settings) {
+      const s = document.createElement('div');
+      s.className = 'settings';
+      s.textContent = settings;
+      body.appendChild(s);
+    }
+    const promptBody = collapsible(body, data.prompt, 'ptext', 'Prompt');
+    // The chain passed through a PromptPeek as well as resolving some
+    // text: part of the prompt lives in another image — say so, rather
+    // than showing a partial prompt as if it were whole.
+    if (data.prompt_source_file) {
+      const note = document.createElement('div');
+      note.className = 'quiet';
+      note.textContent = `Part of this prompt comes from image ${data.prompt_source_file}`;
+      body.appendChild(note);
+    }
+    if (data.negative) {
+      collapsible(body, data.negative, 'negtext', 'Negative prompt');
+    }
+    const head = document.createElement('div');
+    head.className = 'phead';
+    const lab = document.createElement('span');
+    lab.className = 'label';
+    lab.textContent = 'Prompt';
+    head.appendChild(lab);
+    const summary = summaryLine(data);
+    if (summary) {
+      const sum = document.createElement('span');
+      sum.className = 'psummary';
+      sum.textContent = summary;
+      sum.title = summary;
+      head.appendChild(sum);
+    }
+    const status = document.createElement('span');
+    status.className = 'status';
+    const copy = document.createElement('button');
+    copy.className = 'ee-btn';
+    copy.type = 'button';
+    copy.textContent = '⧉ Copy prompt';
+    const toggle = document.createElement('button');
+    toggle.className = 'linkbtn';
+    toggle.type = 'button';
+    const syncToggle = () => {
+      toggle.textContent = expanded ? '▴' : '▾';
+      toggle.title = expanded ? 'Hide prompt details' : 'Show prompt details';
+      body.style.display = expanded ? '' : 'none';
+    };
+    toggle.addEventListener('click', () => {
+      expanded = !expanded;
+      syncToggle();
+    });
+    copy.addEventListener('click', () => {
+      // The manual-select fallback needs visible text to select, so
+      // a copy from the collapsed header expands the body first.
+      // (With the Clipboard API this is a no-op for the user — the
+      // copy itself is what matters, and the text is now in view.)
+      if (!expanded) {
+        expanded = true;
+        syncToggle();
+      }
+      copyText(data.prompt, status, promptBody);
+    });
+    head.appendChild(copy);
+    head.appendChild(status);
+    head.appendChild(toggle);
+    syncToggle();
+    root.appendChild(head);
+    root.appendChild(body);
+    return;
   }
+  // No prompt text. The PromptPeek line and the bare-settings case
+  // are already one-liners — render them directly, no header, no
+  // collapse.
   if (data.prompt_source === 'image') {
     const line = document.createElement('div');
     line.textContent = data.prompt_source_file
@@ -160,31 +278,18 @@ export function renderPromptSection(container, data) {
     note.className = 'quiet';
     note.textContent = 'The prompt text lives in that image file, not in this one.';
     root.appendChild(note);
+    return;
   }
-  if (data.prompt) {
-    const body = collapsible(root, data.prompt, 'ptext', 'Prompt');
-    const actions = document.createElement('div');
-    actions.className = 'actions';
-    const copy = document.createElement('button');
-    copy.className = 'ee-btn';
-    copy.type = 'button';
-    copy.textContent = '⧉ Copy prompt';
-    const status = document.createElement('span');
-    status.className = 'status';
-    copy.addEventListener('click', () => copyText(data.prompt, status, body));
-    actions.appendChild(copy);
-    actions.appendChild(status);
-    root.appendChild(actions);
-    // The chain passed through a PromptPeek as well as resolving some
-    // text: part of the prompt lives in another image — say so, rather
-    // than showing a partial prompt as if it were whole.
-    if (data.prompt_source_file) {
-      const note = document.createElement('div');
-      note.className = 'quiet';
-      note.textContent = `Part of this prompt comes from image ${data.prompt_source_file}`;
-      root.appendChild(note);
-    }
+  const settings = settingsLine(data);
+  if (settings) {
+    const s = document.createElement('div');
+    s.className = 'settings';
+    s.textContent = settings;
+    root.appendChild(s);
   }
+  // A negative prompt with no positive (rare, but the A1111 parser can
+  // produce it): show it on its own rather than dropping it — the
+  // pre-compact code rendered the negative unconditionally.
   if (data.negative) {
     collapsible(root, data.negative, 'negtext', 'Negative prompt');
   }
