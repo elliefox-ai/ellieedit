@@ -511,7 +511,16 @@ def test_save_new_uses_render_suffix_not_source_suffix(roots, client):
     new_path = r.json()["new_path"]
     assert new_path.endswith("-update.png"), new_path
     assert not (groot / "photo-update.jpg").exists()
-    assert (groot / "photo-update.png").read_bytes() == (groot / "ellieedit_tmp" / "update_00002_.png").read_bytes()
+    # Issue #14 A2: the saved file carries the embedded provenance
+    # record, so its bytes differ from the render — but it must still
+    # be the same image (same pixels) with the recipe embedded.
+    from PIL import Image
+    saved = groot / "photo-update.png"
+    render = groot / "ellieedit_tmp" / "update_00002_.png"
+    assert Image.open(saved).convert("RGB").tobytes() == \
+        Image.open(render).convert("RGB").tobytes()
+    from backend.provenance_embed import read_embedded_record
+    assert read_embedded_record(saved) is not None
 
 
 def test_save_new_dupe_member_root_returns_resolvable_path(tmp_path, monkeypatch):

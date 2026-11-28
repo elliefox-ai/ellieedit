@@ -15,7 +15,6 @@ Principles (from the work order):
 """
 
 import copy
-import hashlib
 import json
 import logging
 import os
@@ -34,6 +33,8 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import comfy
 from .. import provenance as _prov
+from ..provenance_embed import record_embedded as _record_embedded
+from . import gallery as _gallery_mod
 
 log = logging.getLogger("ellieedit.foxden")
 
@@ -569,7 +570,7 @@ def save_outputs(body: SaveOutputsBody):
     /provenance is keyed by); the delivered copy under the delivery dir is
     preferred, with a ComfyUI /view fetch as fallback. Records carry the
     generation recipe via provenance carry with source_module "studio"."""
-    from .gallery import GALLERY_ROOT, jailed
+    from .gallery import jailed
     saved: list[str] = []
     for p in body.paths[:50]:
         parts = str(p).replace("\\", "/").split("/")
@@ -604,7 +605,7 @@ def save_outputs(body: SaveOutputsBody):
         # fresh generation, which lands in the common `studio/`
         # subfolder. Fresh-generation files used to pile up flat in the
         # gallery root.
-        dest_dir = GALLERY_ROOT / "studio"
+        dest_dir = _gallery_mod.GALLERY_ROOT / "studio"
         src_stem = None
         src_suffix = Path(name).suffix
         try:
@@ -644,9 +645,11 @@ def save_outputs(body: SaveOutputsBody):
             dest.write_bytes(data)
         except OSError:
             raise HTTPException(500, f"could not write {dest.name}")
-        rel = dest.relative_to(GALLERY_ROOT).as_posix()
-        _prov.carry([str(p)], rel, "studio",
-                    sha256=hashlib.sha256(data).hexdigest())
+        rel = dest.relative_to(_gallery_mod.GALLERY_ROOT).as_posix()
+        # Issue #14 A2: embed the carried recipe in the saved file
+        # first, then hash the final bytes for the log record.
+        _record_embedded(dest, rel, "studio",
+                         **_prov.carry_fields([str(p)]))
         saved.append(rel)
     if not saved and body.paths:
         raise HTTPException(404, "no output could be saved")
@@ -848,7 +851,11 @@ def _log_recent(pid: str, images: list[dict]) -> None:
         name = o.get("filename") or ""
         if not name:
             continue
-        _prov.record_for_image(
+        # Issue #14 A2: embed the recipe in the output file first
+        # (best-effort — the file may live outside the gallery root),
+        # then log it with the final bytes' sha256.
+        _record_embedded(
+            _gallery_mod.GALLERY_ROOT / sub / name,
             f"{sub}/{name}" if sub else name, "foxden",
             prompt=meta.get("prompt"), workflow=meta.get("workflow"),
             seed=meta.get("seed"), steps=meta.get("steps"),
@@ -1089,7 +1096,10 @@ def reconcile(force: bool = False):
                     name = o.get("filename") or ""
                     if not name:
                         continue
-                    _prov.record_for_image(
+                    # Issue #14 A2: embed first (best-effort), log with
+                    # the final bytes' sha256 — as in the generate path.
+                    _record_embedded(
+                        _gallery_mod.GALLERY_ROOT / sub / name,
                         f"{sub}/{name}" if sub else name, "foxden",
                         # "(reconciled)" is a recovery placeholder, not a
                         # prompt — record it as absent, never invented.

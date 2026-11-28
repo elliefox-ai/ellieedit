@@ -17,6 +17,7 @@ import { libraryDetails } from './viewer-details.js';
 import { bindViewerZoom } from './zoom-viewer.js';
 import { openReplaceSheet, refreshReplacedImage, isReplaceSheetOpen } from './image-replace.js';
 import { loadImageMetadata, renderPromptSection } from './image-metadata.js';
+import { loadProvenance, renderProvenanceSearch, renderProvenanceSection } from './provenance.js';
 
 const PAGE_SIZE = 40; // must match backend PAGE_SIZE for cursor math
 
@@ -233,6 +234,10 @@ function panelHTML() {
       <button class="ee-btn" id="lib-select">☐ Select</button>
       <button class="ee-btn" id="lib-refresh" title="Check the current listing for new/removed files — cheap: does nothing when nothing changed, in-place update otherwise">⟳ Refresh</button>
     </div>
+    <!-- Issue #14 A2: provenance search/browse — global across gallery
+         banks + the library; opening a result views it here when it is
+         a library file, else a new tab. -->
+    <div id="lib-provsearch"></div>
     <div class="lib-setbar" id="lib-setbar">
       <select id="lib-set"><option value="">no set</option></select>
       <button class="ee-btn" id="lib-set-new">＋ New set</button>
@@ -278,6 +283,7 @@ function panelHTML() {
       <div class="details" id="libv-details"></div>
       <div class="stage"><img id="libv-img" alt=""></div>
       <div id="libv-prompt"></div>
+      <div id="libv-prov"></div>
       <div class="gone-note" id="libv-note">already queued — › for next</div>
       <div class="navzone left" id="libv-prev">‹</div>
       <div class="navzone right" id="libv-next">›</div>
@@ -298,6 +304,8 @@ class LibraryView {
       vName: panel.querySelector('#libv-name'),
       vDetails: panel.querySelector('#libv-details'),
       vPrompt: panel.querySelector('#libv-prompt'),
+      vProv: panel.querySelector('#libv-prov'),
+      provSearch: panel.querySelector('#lib-provsearch'),
       vImg: panel.querySelector('#libv-img'),
       vNote: panel.querySelector('#libv-note'),
       vRetag: panel.querySelector('#libv-retag'),
@@ -335,6 +343,14 @@ class LibraryView {
       mFigures: panel.querySelector('#libm-figures'),
       mDetail: panel.querySelector('#libm-detail'),
     };
+    // Issue #14 A2: provenance search/browse under the filters — global
+    // across gallery banks + the library; opening a library result
+    // views it here, a gallery result opens in a new tab.
+    if (this.el.provSearch) {
+      renderProvenanceSearch(this.el.provSearch, {
+        onOpen: (r) => this.openProvenanceResult(r),
+      });
+    }
     this.tag = '';
     this.subject = '';
     this.shot = '';
@@ -1143,6 +1159,7 @@ class LibraryView {
     this.el.vReplace.disabled = false;
     this.el.vReplace.title = 'Replace this image in place — paste or browse a new version (asks first, overwrites the same file)';
     this.loadViewerPrompt(it);
+    this.loadViewerProvenance(it);
     // Family toggle (Phase 0): finals with an original offer it directly.
     const hasFam = !!(it.family_id && it.original);
     this.el.vFamily.style.display = hasFam ? '' : 'none';
@@ -1171,6 +1188,7 @@ class LibraryView {
     this.el.vDetails.textContent = libraryDetails(it, this.viewIdx, this.items.length) +
       (this.viewingOriginal ? ' · original' : '');
     this.loadViewerPrompt(it);
+    this.loadViewerProvenance(it);
   }
 
   // Prompt section (2026-11-28): lazy metadata fetch per viewed image,
@@ -1195,6 +1213,52 @@ class LibraryView {
       if (token !== this._promptToken || this.items[this.viewIdx] !== item) return;
       renderPromptSection(el, null);
     }
+  }
+
+  // Provenance section (issue #14, A2): same shape as the Prompt
+  // section — lazy fetch per viewed image, cached per path+mtime in
+  // provenance.js, quiet on failure, stale responses ignored. The
+  // original/final toggle re-loads, like the prompt: the two files
+  // carry different records.
+  async loadViewerProvenance(item) {
+    const el = this.el.vProv;
+    if (!el) return;
+    el.innerHTML = '';
+    if (!item) return;
+    const path = this.viewingOriginal && item.original ? item.original : item.path;
+    const url = `/api/library/provenance?path=${encodeURIComponent(path)}`;
+    const token = (this._provToken = (this._provToken || 0) + 1);
+    try {
+      const data = await loadProvenance(url, item.mtime);
+      if (token !== this._provToken || this.items[this.viewIdx] !== item) return;
+      renderProvenanceSection(el, data);
+    } catch {
+      if (token !== this._provToken || this.items[this.viewIdx] !== item) return;
+      renderProvenanceSection(el, null);
+    }
+  }
+
+  // Open a provenance-search result. A library file views here when
+  // it is in the current listing (walking pages until it is found —
+  // the listing is paged); anything else opens in a new tab, never
+  // a dialog.
+  async openProvenanceResult(r) {
+    if (!r || !r.path) return;
+    if (r.bank !== 'library') {
+      const bank = r.bank && r.bank !== 'primary'
+        ? `&bank=${encodeURIComponent(r.bank)}` : '';
+      window.open(`/api/gallery/file?path=${encodeURIComponent(r.path)}${bank}`, '_blank');
+      return;
+    }
+    let idx = this.items.findIndex(i => i.path === r.path);
+    let pages = 0;
+    while (idx < 0 && this.cursor != null && pages < 20) {
+      await this.loadMore();
+      idx = this.items.findIndex(i => i.path === r.path);
+      pages += 1;
+    }
+    if (idx >= 0) this.openViewer(idx);
+    else window.open(`/api/library/file?path=${encodeURIComponent(r.path)}`, '_blank');
   }
 
   closeViewer() {

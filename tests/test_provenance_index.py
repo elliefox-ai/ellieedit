@@ -1,0 +1,296 @@
+"""Issue #14 A2 — the sha256-keyed provenance index + search
+(backend/provenance_index.py). The index is in-memory, built from
+embedded records first and the jsonl log second, and rebuilt when its
+fingerprint changes. All fixtures are synthetic images in temp roots;
+no real gallery/library tree is ever touched.
+"""
+
+import hashlib
+import io
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+
+os.environ.setdefault("ELLIEEDIT_GALLERY_ROOT", "/tmp/nonexist-gallery")
+os.environ.setdefault("ELLIEEDIT_DUPE_ROOT", "/tmp/nonexist-dupes")
+os.environ.setdefault("ELLIEEDIT_LIBRARY_ROOT", "/tmp/nonexist-library")
+
+from backend import provenance as prov
+from backend import provenance_index as pidx
+from backend.provenance_embed import record_embedded
+
+
+def _png_bytes(color=(10, 120, 200)):
+    buf = io.BytesIO()
+    Image.new("RGB", (16, 16), color).save(buf, "PNG")
+    return buf.getvalue()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_caches():
+    pidx.clear_caches()
+    yield
+    pidx.clear_caches()
+
+
+@pytest.fixture
+def prov_path(tmp_path, monkeypatch):
+    p = tmp_path / "data" / "provenance.jsonl"
+    monkeypatch.setenv("ELLIEEDIT_PROVENANCE_PATH", str(p))
+    monkeypatch.setattr(prov, "_records_cache", None)
+    return p
+
+
+@pytest.fixture
+def roots(tmp_path):
+    gallery = tmp_path / "gallery"
+    library = tmp_path / "library"
+    gallery.mkdir()
+    library.mkdir()
+    return gallery, library
+
+
+def _roots_list(gallery, library):
+    return [("primary", gallery), ("library", library)]
+
+
+def _sha(p):
+    return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+
+def _embed(gallery, name, prompt, seed, loras=None, workflow="base"):
+    p = gallery / name
+    p.write_bytes(_png_bytes())
+    record_embedded(p, name, "foxden", prompt=prompt, seed=seed,
+                    workflow=workflow, loras=loras)
+    return p
+
+
+# ------------------------------------------------------- build
+
+def test_build_empty_roots(roots):
+    gallery, library = roots
+    idx = pidx.build_index(_roots_list(gallery, library))
+    assert idx["indexed"] == 0 and idx["files"] == 0
+
+
+def test_build_embedded_record_source(roots, prov_path):
+    gallery, library = roots
+    _embed(gallery, "a.png", "a wisp in a night market", 42,
+           loras=[{"name": "wisp-lora", "strength": 0.8}])
+    idx = pidx.build_index(_roots_list(gallery, library))
+    assert idx["indexed"] == 1 and idx["files"] == 1
+    entry = next(iter(idx["entries"].values()))
+    assert entry["source"] == "embedded"
+    assert entry["record"]["prompt"] == "a wisp in a night market"
+    assert entry["record"]["seed"] == 42
+    assert entry["locations"] == [{"bank": "primary", "path": "a.png"}]
+
+
+def test_build_excludes_files_without_a_record(roots):
+    gallery, library = roots
+    (gallery / "plain.png").write_bytes(_png_bytes())
+    _embed(gallery, "with.png", "has a record", 1)
+    idx = pidx.build_index(_roots_list(gallery, library))
+    assert idx["indexed"] == 1 and idx["files"] == 2
+
+
+def test_build_skips_scratch_dir(roots, prov_path):
+    gallery, library = roots
+    scratch = gallery / "ellieedit_tmp"
+    scratch.mkdir()
+    _embed(scratch, "tmp.png", "an intermediate", 9)
+    idx = pidx.build_index(_roots_list(gallery, library))
+    assert idx["indexed"] == 0 and idx["files"] == 0
+
+
+def test_build_rebuilds_when_fingerprint_changes(roots, prov_path):
+    """The index cache invalidates when a file appears."""
+    gallery, library = roots
+    _embed(gallery, "a.png", "first", 1)
+    assert pidx.build_index(_roots_list(gallery, library))["indexed"] == 1
+    _embed(gallery, "b.png", "second", 2)
+    idx = pidx.build_index(_roots_list(gallery, library))
+    assert idx["indexed"] == 2
+
+
+# ------------------------------------------------------- moved / renamed
+
+def test_moved_file_still_matches_via_sha256(roots, prov_path):
+    """The index is keyed by content hash, not path: a rename keeps
+    the record."""
+    gallery, library = roots
+    p = _embed(gallery, "a.png", "a wisp in a night market", 42)
+    assert pidx.build_index(_roots_list(gallery, library))["indexed"] == 1
+    moved = gallery / "renamed.png"
+    p.rename(moved)
+    idx = pidx.build_index(_roots_list(gallery, library))
+    assert idx["indexed"] == 1
+    entry = next(iter(idx["entries"].values()))
+    assert entry["record"]["prompt"] == "a wisp in a night market"
+    assert entry["locations"] == [{"bank": "primary",
+                                   "path": "renamed.png"}]
+
+
+def test_same_bytes_in_two_locations_share_one_entry(roots, prov_path):
+    gallery, library = roots
+    p = _embed(gallery, "a.png", "a wisp in a night market", 42)
+    (library / "kept").mkdir()
+    import shutil
+    shutil.copyfile(p, library / "kept" / "a.png")
+    idx = pidx.build_index(_roots_list(gallery, library))
+    assert idx["indexed"] == 1
+    entry = next(iter(idx["entries"].values()))
+    # Primary location first: the gallery is where the user browses.
+    assert entry["locations"][0] == {"bank": "primary", "path": "a.png"}
+    assert entry["locations"][1] == {"bank": "library",
+                                     "path": "kept/a.png"}
+
+
+# ------------------------------------------------------- jsonl fallback
+
+def test_jsonl_fallback_by_sha256_after_move(roots, prov_path):
+    """A file with no embedded record but a jsonl record (by sha256)
+    still indexes — and still matches after a rename."""
+    gallery, library = roots
+    p = gallery / "plain.png"
+    p.write_bytes(_png_bytes())
+    prov.append_record(prov.build_record(
+        "plain.png", "foxden", prompt="jsonl only", seed=5,
+        sha256=_sha(p)))
+    prov._records_cache = None
+    idx = pidx.build_index(_roots_list(gallery, library))
+    assert idx["indexed"] == 1
+    entry = next(iter(idx["entries"].values()))
+    assert entry["source"] == "log"
+    assert entry["record"]["prompt"] == "jsonl only"
+    p.rename(gallery / "moved.png")
+    idx = pidx.build_index(_roots_list(gallery, library))
+    assert idx["indexed"] == 1
+    assert next(iter(idx["entries"].values()))["source"] == "log"
+
+
+def test_jsonl_fallback_by_path(roots, prov_path):
+    """A jsonl record for the file's path (no sha256 recorded, e.g. an
+    older A1 record) matches by path."""
+    gallery, library = roots
+    p = gallery / "old.png"
+    p.write_bytes(_png_bytes())
+    prov.append_record(prov.build_record(
+        "old.png", "foxden", prompt="path only", seed=6, sha256=None))
+    prov._records_cache = None
+    idx = pidx.build_index(_roots_list(gallery, library))
+    assert idx["indexed"] == 1
+    assert next(iter(idx["entries"].values()))["source"] == "log-path"
+
+
+def test_embedded_beats_jsonl(roots, prov_path):
+    """Where both exist, the embedded record wins (it is the file's
+    own copy, so it cannot be stale after a move)."""
+    gallery, library = roots
+    p = _embed(gallery, "a.png", "embedded prompt", 42)
+    prov.append_record(prov.build_record(
+        "a.png", "foxden", prompt="stale log prompt", seed=99,
+        sha256=_sha(p)))
+    prov._records_cache = None
+    idx = pidx.build_index(_roots_list(gallery, library))
+    entry = next(iter(idx["entries"].values()))
+    assert entry["source"] == "embedded"
+    assert entry["record"]["prompt"] == "embedded prompt"
+
+
+# ------------------------------------------------------- search
+
+def _seeded(roots, prov_path):
+    gallery, library = roots
+    _embed(gallery, "wisp.png", "a wisp in a night market", 42,
+           loras=[{"name": "wisp-lora", "strength": 0.8}],
+           workflow="krea-base")
+    _embed(gallery, "fox.png", "a fox den at dusk", 7,
+           loras=[{"name": "den-lora", "strength": 0.5}],
+           workflow="foxden-repaint")
+    _embed(library, "wisp2.png", "another wisp, same market", 43,
+           workflow="krea-base")
+    return _roots_list(gallery, library)
+
+
+def test_search_prompt_substring_case_insensitive(roots, prov_path):
+    r = _seeded(roots, prov_path)
+    out = pidx.search(r, q="WISP")
+    assert out["count"] == 2 and out["indexed"] == 3
+    assert {row["path"] for row in out["results"]} == {
+        "wisp.png", "wisp2.png"}
+
+
+def test_search_seed_exact_and_lora_and_workflow(roots, prov_path):
+    r = _seeded(roots, prov_path)
+    assert [row["path"] for row in pidx.search(r, seed=7)["results"]] == [
+        "fox.png"]
+    assert [row["path"] for row in pidx.search(r, lora="wisp-lora")["results"]] == [
+        "wisp.png"]
+    assert {row["path"] for row in
+            pidx.search(r, workflow="krea")["results"]} == {
+        "wisp.png", "wisp2.png"}
+    assert pidx.search(r, q="wisp", seed=43)["count"] == 1
+
+
+def test_search_empty_query_browses_most_recent(roots, prov_path):
+    r = _seeded(roots, prov_path)
+    out = pidx.search(r)
+    assert out["count"] == 3
+    # Most recent first (ts desc).
+    assert out["results"][0]["ts"] >= out["results"][-1]["ts"]
+
+
+def test_search_no_match(roots, prov_path):
+    r = _seeded(roots, prov_path)
+    out = pidx.search(r, q="does not exist anywhere")
+    assert out["count"] == 0 and out["results"] == []
+
+
+def test_search_result_carries_bank_and_locations(roots, prov_path):
+    r = _seeded(roots, prov_path)
+    row = pidx.search(r, q="another wisp")["results"][0]
+    assert row["bank"] == "library" and row["path"] == "wisp2.png"
+    assert row["locations"] == [{"bank": "library", "path": "wisp2.png"}]
+    assert row["seed"] == 43 and row["source"] == "embedded"
+
+
+# ------------------------------------------------------- record_for_file
+
+def test_record_for_file_embedded(roots, prov_path):
+    gallery, library = roots
+    p = _embed(gallery, "a.png", "a wisp", 42)
+    out = pidx.record_for_file(p)
+    assert out["has_record"] is True and out["source"] == "embedded"
+    assert out["record"]["prompt"] == "a wisp"
+    assert out["sha256"] == _sha(p)
+
+
+def test_record_for_file_log_by_sha(roots, prov_path):
+    gallery, library = roots
+    p = gallery / "plain.png"
+    p.write_bytes(_png_bytes())
+    prov.append_record(prov.build_record(
+        "elsewhere.png", "foxden", prompt="by sha", seed=5,
+        sha256=_sha(p)))
+    prov._records_cache = None
+    out = pidx.record_for_file(p, log_paths=["plain.png"])
+    assert out["has_record"] is True and out["source"] == "log"
+    assert out["record"]["prompt"] == "by sha"
+
+
+def test_record_for_file_honest_no_record(roots, prov_path):
+    gallery, library = roots
+    p = gallery / "plain.png"
+    p.write_bytes(_png_bytes())
+    out = pidx.record_for_file(p)
+    assert out == {"has_record": False, "source": "none",
+                   "record": None, "sha256": _sha(p)}
