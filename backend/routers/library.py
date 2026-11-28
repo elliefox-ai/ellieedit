@@ -36,7 +36,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi import Response as FResponse
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
@@ -1136,6 +1136,45 @@ def file(path: str = Query(...)):
              "png": "image/png", "webp": "image/webp"}[p.suffix.lower()[1:]]
     return FileResponse(p, media_type=media,
                         headers={"Cache-Control": "public, max-age=3600"})
+
+
+@router.post("/replace")
+async def replace(file: UploadFile = File(...), path: str = Form(...)):
+    """Replace an EXISTING library final in place with uploaded bytes
+    (the explicit Replace flow, 2026-11-28 — mirrors
+    /api/gallery/replace for the Library's own root). The target must
+    already exist under LIBRARY_ROOT (404 otherwise); no file is ever
+    created, no -N suffix is added, and the uploaded extension must
+    match the target's. The index needs no update — the path and tags
+    are unchanged, only the bytes (and mtime) move. Writes go through
+    a temp file in the same directory + os.replace, so a failed upload
+    never leaves a half-written original behind."""
+    target = library_jailed(path)
+    if not target.is_file():
+        raise HTTPException(404, "not found under library root")
+    if target.suffix.lower() not in EXTS:
+        raise HTTPException(400, f"unsupported file type {target.suffix!r}")
+    if not file.filename:
+        raise HTTPException(400, "empty filename")
+    ext = os.path.splitext(os.path.basename(file.filename.replace("\\", "/")))[1].lower()
+    if ext not in EXTS:
+        raise HTTPException(400, f"unsupported file type {ext!r}")
+    if ext != target.suffix.lower():
+        raise HTTPException(
+            400, f"replacement is {ext} but the target is "
+                 f"{target.suffix.lower()} — extensions must match")
+    data = await file.read()
+    if not data or len(data) > 25 * 1024 * 1024:
+        raise HTTPException(400, "empty or oversized upload (25MB max)")
+    tmp = target.with_name(f".{target.name}.replace-{os.getpid()}-{time.time_ns()}")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, target)
+    except BaseException:
+        if tmp.exists():
+            tmp.unlink()
+        raise
+    return {"ok": True, "path": path, "bytes": len(data)}
 
 
 def _resolve_source(rel: str, bank: str | None = None) -> Path:
