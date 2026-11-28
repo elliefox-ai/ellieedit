@@ -421,3 +421,105 @@ def test_gallery_sort_frontend_wiring():
                    "this.el.sortSel.addEventListener('change'",
                    "if (this.sort !== 'new') p.set('sort', this.sort);"):
         assert needle in src, needle
+
+
+# ---- Replace in place (2026-11-28) ----------------------------------------
+# POST /api/gallery/replace overwrites an EXISTING file with uploaded
+# bytes — the explicit Replace flow. Never creates a file, never adds a
+# -N suffix, and the uploaded extension must match the target's.
+
+def _png_bytes(color=(9, 9, 9), size=(32, 24), fmt="PNG"):
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, fmt)
+    return buf.getvalue()
+
+
+def _replace(client, path, data, filename="new.png", bank=None):
+    fields = {"path": path}
+    if bank:
+        fields["bank"] = bank
+    return client.post("/api/gallery/replace", files={"file": (filename, data, "image/png")}, data=fields)
+
+
+def test_replace_happy_path_in_place(client, tmp_path):
+    import os
+    from backend.routers import gallery as gallery_mod
+    root = gallery_mod.GALLERY_ROOT
+    before = (root / "a.png").read_bytes()
+    new = _png_bytes(color=(200, 10, 10))
+    assert new != before
+    mtime_before = (root / "a.png").stat().st_mtime_ns
+    r = _replace(client, "a.png", new)
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert j["ok"] is True and j["path"] == "a.png" and j["bytes"] == len(new)
+    # Same path, new bytes, new mtime — and no new file appeared.
+    assert (root / "a.png").read_bytes() == new
+    assert (root / "a.png").stat().st_mtime_ns > mtime_before
+    assert sorted(p.name for p in root.iterdir() if p.is_file()) == [
+        "a.png", "b.jpg", "escape.png", "notes.txt"]
+    assert not list(root.glob(".*.replace-*"))  # no temp left behind
+
+
+def test_replace_missing_target_404(client):
+    assert _replace(client, "nope.png", _png_bytes()).status_code == 404
+
+
+def test_replace_traversal_rejected(client):
+    assert _replace(client, "../secret.png", _png_bytes()).status_code == 400
+    assert _replace(client, "/etc/passwd", _png_bytes()).status_code == 400
+
+
+def test_replace_unsupported_ext(client):
+    r = _replace(client, "a.png", b"GIF89a", filename="new.gif")
+    assert r.status_code == 400
+
+
+def test_replace_ext_mismatch(client):
+    buf = io.BytesIO()
+    Image.new("RGB", (32, 24), (1, 1, 1)).save(buf, "JPEG")
+    r = _replace(client, "a.png", buf.getvalue(), filename="new.jpg")
+    assert r.status_code == 400
+
+
+def test_replace_empty_and_oversized(client):
+    assert _replace(client, "a.png", b"").status_code == 400
+    big = b"\x89PNG" + b"\x00" * (25 * 1024 * 1024)
+    assert _replace(client, "a.png", big).status_code == 400
+
+
+@pytest.fixture
+def replace_bank_client(tmp_path, monkeypatch):
+    import json
+    home = tmp_path / "home-bank"
+    arch = tmp_path / "arch-bank"
+    home.mkdir()
+    arch.mkdir()
+    (home / "h.png").write_bytes(_png_bytes(color=(1, 2, 3)))
+    (arch / "a.png").write_bytes(_png_bytes(color=(4, 5, 6)))
+    monkeypatch.setenv("ELLIEEDIT_GALLERY_BANKS", json.dumps([
+        {"label": "Home", "root": str(home), "writable": True},
+        {"label": "Archive", "root": str(arch), "writable": False},
+    ]))
+    return TestClient(app), home, arch
+
+
+def test_replace_writable_bank(replace_bank_client):
+    client, home, arch = replace_bank_client
+    new = _png_bytes(color=(200, 200, 200))
+    r = _replace(client, "h.png", new, bank="home")
+    assert r.status_code == 200, r.text
+    assert (home / "h.png").read_bytes() == new
+
+
+def test_replace_read_only_bank_rejected(replace_bank_client):
+    client, home, arch = replace_bank_client
+    r = _replace(client, "a.png", _png_bytes(), bank="archive")
+    assert r.status_code == 400
+    assert (arch / "a.png").read_bytes() == _png_bytes(color=(4, 5, 6))
+
+
+def test_replace_unknown_bank(replace_bank_client):
+    client, home, arch = replace_bank_client
+    r = _replace(client, "h.png", _png_bytes(), bank="nope")
+    assert r.status_code == 400

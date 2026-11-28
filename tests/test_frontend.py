@@ -2017,19 +2017,23 @@ def test_stage4_save_over_targeted_refresh_pins():
     assert "renderCandidates();" in studio
     # 2 — Gallery viewer: ↻ Refresh button in the viewer bar, wired to
     # reload fetches of the file + thumb, swapping the viewer to a blob
-    # of the fresh bytes
+    # of the fresh bytes. Since 2026-11-28 the mechanism lives in the
+    # shared image-replace.js (refreshReplacedImage) — the ↻ handler
+    # delegates to it; the pins follow the mechanism there.
+    replace = (HERE.parent / "frontend" / "js" / "modules" / "image-replace.js").read_text()
     assert 'data-act="viewer-refresh"' in gallery
     assert "↻ Refresh" in gallery
-    assert "fetch(this.fileUrl(item), { cache: 'reload' })" in gallery
-    assert "fetch(this.thumbUrl(item), { cache: 'reload' })" in gallery
-    assert "this.el.viewerImg.src = URL.createObjectURL(blob);" in gallery
-    assert "if (old.startsWith('blob:')) URL.revokeObjectURL(old);" in gallery
+    assert "refreshReplacedImage({" in gallery
+    assert "fetch(fileUrl, { cache: 'reload' })" in replace
+    assert "fetch(thumbUrl, { cache: 'reload' })" in replace
+    assert "imgEl.src = URL.createObjectURL(blob);" in replace
+    assert "if (old.startsWith('blob:')) URL.revokeObjectURL(old);" in replace
     # Zoom state is preserved: the refresh never resets the viewer zoom
     # (reset() is openViewer's job for a new image) and never re-opens
     # the viewer — it only swaps the img src
     assert gallery.count("viewerZoom?.reset()") == 1
     assert "toast('Image refreshed')" in gallery
-    assert "refresh failed:" in gallery
+    assert "refresh failed:" in replace
     # The refresh blob URL is dropped when the viewer moves on / closes,
     # so it does not leak
     assert "if (this.el.viewerImg.src.startsWith('blob:')) URL.revokeObjectURL(this.el.viewerImg.src);" in gallery
@@ -2044,15 +2048,103 @@ def test_stage4_save_over_targeted_refresh_pins():
     assert "refreshProvenanceIfOpen();" in fn
     # 4 — Viewer ordering: the swap happens BEFORE the thumbnail fetch,
     # and a thumbnail failure only reports — it never undoes the viewer
-    # update (a file-fetch failure still aborts with 'refresh failed')
-    swap = gallery.index("this.el.viewerImg.src = URL.createObjectURL(blob);")
-    thumb = gallery.index("fetch(this.thumbUrl(item), { cache: 'reload' })")
+    # update (a file-fetch failure still aborts with 'refresh failed').
+    # Pinned inside the shared helper, where the mechanism lives now.
+    swap = replace.index("imgEl.src = URL.createObjectURL(blob);")
+    thumb = replace.index("fetch(thumbUrl, { cache: 'reload' })")
     assert swap < thumb
-    assert "thumbnail refresh failed:" in gallery
+    assert "thumbnail refresh failed:" in replace
     # 5 — Dimension line (review polish): refreshed from the fresh image
     # once it loads — naturalWidth/Height plus the Last-Modified date —
-    # guarded to the still-open item
-    assert "this.el.viewerImg.naturalWidth" in gallery
-    assert "this.el.viewerImg.naturalHeight" in gallery
-    assert "r.headers.get('Last-Modified')" in gallery
-    assert "item.mtime = Math.floor(t / 1000)" in gallery
+    # guarded to the still-open item. The helper reads the values and
+    # hands them to onLoaded; the Gallery's onLoaded applies them.
+    assert "imgEl.naturalWidth" in replace
+    assert "imgEl.naturalHeight" in replace
+    assert "r.headers.get('Last-Modified')" in replace
+    assert "if (mtime) item.mtime = mtime;" in gallery
+
+
+def test_gallery_library_replace_pins():
+    """Explicit image Replace (2026-11-28, Alexander's word: an
+    image-level replace — paste or browse, confirm naming the file,
+    overwrite in place — so a replace can never happen accidentally).
+    One shared module (image-replace.js) serves both viewers: the
+    Gallery viewer (gallery banks) and the Library lightbox (library
+    finals). The sheet + POST + refresh logic lives there once; each
+    viewer supplies only its endpoint, URLs, and label updates. Pins
+    only — no browser in this environment."""
+    HERE = Path(__file__).parent
+    mod = HERE.parent / "frontend" / "js" / "modules"
+    gallery = (mod / "gallery.js").read_text()
+    library = (mod / "library.js").read_text()
+    replace = (mod / "image-replace.js").read_text()
+    # 1 — Shared sheet: names the file, takes a paste or a browse,
+    # shows a preview, and writes nothing before Confirm.
+    assert "export function openReplaceSheet" in replace
+    assert "export async function refreshReplacedImage" in replace
+    assert "export function isReplaceSheetOpen" in replace
+    assert "Replace ${esc(name)}?" in replace
+    assert "The original bytes will be overwritten. Nothing is written until you confirm." in replace
+    assert 'data-act="paste-btn"' in replace
+    assert 'data-act="browse-btn"' in replace
+    assert 'type="file" accept="image/*"' in replace
+    assert "confirmBtn.disabled = false" in replace  # enabled only once an image is chosen
+    # Confirm is the ONLY path to onConfirm: the POST lives in the
+    # viewers' onConfirm callbacks, and the sheet invokes it exactly
+    # once, from the Confirm click handler.
+    assert replace.count("await onConfirm(incoming)") == 1
+    assert replace.index("confirmBtn.addEventListener('click'") < replace.index("await onConfirm(incoming)")
+    # Esc closes the sheet; backdrop click closes it too.
+    assert "if (e.key === 'Escape')" in replace
+    assert "if (e.target === overlay) close();" in replace
+    # Paste arrives via the paste event while the sheet is open (no
+    # clipboard-read permission needed); non-image pastes are left alone.
+    assert "document.addEventListener('paste', onPaste, true)" in replace
+    assert "if (!files.length) return; // not an image paste — leave it alone" in replace
+    # 2 — Gallery: button in the viewer bar after ↻ Refresh, wired to
+    # POST /api/gallery/replace (path + bank) with a targeted refresh.
+    assert 'data-act="viewer-replace"' in gallery
+    assert "⇄ Replace…" in gallery
+    assert "replaceFromViewer" in gallery
+    assert "fetch('/api/gallery/replace'" in gallery
+    assert gallery.count("fetch('/api/gallery/replace'") == 1  # only inside onConfirm
+    fn = gallery[gallery.index("async replaceFromViewer()"):]
+    assert "fetch('/api/gallery/replace'" in fn
+    assert "refreshReplacedImage({" in fn
+    # Read-only banks: the button goes inert in the viewer, mirroring
+    # delete/promote.
+    assert "repBtn.disabled = !w" in gallery
+    assert "Read-only bank — cannot replace" in gallery
+    # 3 — Library: same flow through the shared sheet, against the
+    # library endpoint; finals only — viewing the original disables it
+    # (the original is a gallery/dupe file, replaced from the Gallery).
+    assert 'id="libv-replace"' in library
+    assert "⇄ Replace…" in library
+    assert "fetch('/api/library/replace'" in library
+    assert library.count("fetch('/api/library/replace'") == 1  # only inside onConfirm
+    lfn = library[library.index("async replaceFromViewer()"):]
+    assert "fetch('/api/library/replace'" in lfn
+    assert "refreshReplacedImage({" in lfn
+    assert "this.el.vReplace.disabled = this.viewingOriginal;" in library
+    assert "Switch back to the final to replace" in library
+    # 4 — Shared refresh (the PR #38 pattern): file reload-fetch with
+    # cache:'reload', viewer swap to a blob, then the thumbnail the
+    # same way, swapping the grid thumb too. The swap precedes the
+    # thumb fetch; failures only report.
+    assert "fetch(fileUrl, { cache: 'reload' })" in replace
+    assert "fetch(thumbUrl, { cache: 'reload' })" in replace
+    assert "imgEl.src = URL.createObjectURL(blob);" in replace
+    assert "gridImgEl.src = URL.createObjectURL(tb);" in replace
+    assert replace.index("imgEl.src = URL.createObjectURL(blob);") < replace.index("fetch(thumbUrl, { cache: 'reload' })")
+    assert "thumbnail refresh failed:" in replace
+    # 5 — While the sheet is open the viewers' keys stay quiet, so
+    # Esc/arrows act on the sheet instead of closing or navigating
+    # the viewer behind it.
+    assert "if (isReplaceSheetOpen()) return;" in gallery
+    assert "if (isReplaceSheetOpen()) return;" in library
+    # 6 — Studio paste is untouched: the import path never calls the
+    # Replace sheet or its endpoints.
+    studio = (mod / "studio.js").read_text()
+    assert "openReplaceSheet" not in studio
+    assert "/api/gallery/replace" not in studio
+    assert "/api/library/replace" not in studio

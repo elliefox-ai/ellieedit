@@ -15,6 +15,7 @@ import { askTag, recordTags } from '../components/tag-picker.js';
 import { buildListParams, countLine, sortParam } from './library-core.js';
 import { libraryDetails } from './viewer-details.js';
 import { bindViewerZoom } from './zoom-viewer.js';
+import { openReplaceSheet, refreshReplacedImage, isReplaceSheetOpen } from './image-replace.js';
 
 const PAGE_SIZE = 40; // must match backend PAGE_SIZE for cursor math
 
@@ -270,6 +271,7 @@ function panelHTML() {
         <button class="ee-btn" data-act="viewer-zoom-out" title="Zoom out">−</button>
         <button class="ee-btn" data-act="viewer-zoom-in" title="Zoom in">＋</button>
         <button class="ee-btn" data-act="viewer-zoom-fit" title="Reset zoom to fit">Fit</button>
+        <button class="ee-btn" id="libv-replace" title="Replace this image in place — paste or browse a new version (asks first, overwrites the same file)">⇄ Replace…</button>
         <button class="ee-btn" id="libv-close">✕</button>
       </div>
       <div class="details" id="libv-details"></div>
@@ -298,6 +300,7 @@ class LibraryView {
       vRetag: panel.querySelector('#libv-retag'),
       vMeta: panel.querySelector('#libv-meta'),
       vFamily: panel.querySelector('#libv-family'),
+      vReplace: panel.querySelector('#libv-replace'),
       vSendWrap: panel.querySelector('#libv-sendwrap'),
       vDelete: panel.querySelector('#libv-delete'),
       subject: panel.querySelector('#lib-subject'),
@@ -1125,10 +1128,17 @@ class LibraryView {
     this.el.vImg.onerror = () => {
       if (this.el.viewer.style.display === 'flex') this.el.vNote.style.display = 'block';
     };
+    // A replace swaps the viewer to a blob URL; drop it when the viewer
+    // moves on so it does not leak (mirrors the Gallery viewer).
+    if (this.el.vImg.src.startsWith('blob:')) URL.revokeObjectURL(this.el.vImg.src);
     this.el.vImg.src = this.fileUrl(it.path);
     const tags = (it.tags || []).join(', ');
     this.el.vName.textContent = `${it.name}${tags ? ' · ' + tags : ''}`;
     this.el.vDetails.textContent = libraryDetails(it, idx, this.items.length);
+    // Replace targets the FINAL: viewing the original shows a gallery /
+    // dupe file, which the Gallery viewer replaces directly.
+    this.el.vReplace.disabled = false;
+    this.el.vReplace.title = 'Replace this image in place — paste or browse a new version (asks first, overwrites the same file)';
     // Family toggle (Phase 0): finals with an original offer it directly.
     const hasFam = !!(it.family_id && it.original);
     this.el.vFamily.style.display = hasFam ? '' : 'none';
@@ -1142,8 +1152,15 @@ class LibraryView {
     if (!it || !it.original) return;
     this.viewerZoom?.reset();  // a different image starts at fit
     this.viewingOriginal = !this.viewingOriginal;
+    if (this.el.vImg.src.startsWith('blob:')) URL.revokeObjectURL(this.el.vImg.src);
     this.el.vImg.src = this.fileUrl(this.viewingOriginal ? it.original : it.path);
     this.el.vFamily.textContent = this.viewingOriginal ? '⧉ Final' : '⧉ Original';
+    // Replace is finals-only (see openViewer): an original is a gallery
+    // / dupe file, replaced from the Gallery viewer instead.
+    this.el.vReplace.disabled = this.viewingOriginal;
+    this.el.vReplace.title = this.viewingOriginal
+      ? 'Switch back to the final to replace — the original is replaced from the Gallery'
+      : 'Replace this image in place — paste or browse a new version (asks first, overwrites the same file)';
     const tags = (it.tags || []).join(', ');
     this.el.vName.textContent = `${it.name}${tags ? ' · ' + tags : ''}` +
       (this.viewingOriginal ? ' · original' : '');
@@ -1155,7 +1172,51 @@ class LibraryView {
     if (this.sendMenu) this.sendMenu.close();
     this.disarmDelete();
     this.el.viewer.style.display = 'none';
+    if (this.el.vImg.src.startsWith('blob:')) URL.revokeObjectURL(this.el.vImg.src);
     this.el.vImg.src = '';
+  }
+
+  gridImgFor(item) {
+    const cell = [...this.el.grid.children].find(c => c.dataset.path === item.path);
+    return cell ? cell.querySelector('img') : null;
+  }
+
+  async replaceFromViewer() {
+    const item = this.items[this.viewIdx];
+    if (!item) return;
+    // Finals only: viewing the original shows a gallery / dupe file,
+    // replaced from the Gallery viewer instead (the button is disabled
+    // in that state; this is the backstop).
+    if (this.viewingOriginal) { this.toast('Switch back to the final to replace', true); return; }
+    openReplaceSheet({
+      name: item.name,
+      onConfirm: async (file) => {
+        const fd = new FormData();
+        fd.append('file', file, file.name || item.name);
+        fd.append('path', item.path);
+        const r = await fetch('/api/library/replace', { method: 'POST', body: fd });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.detail || `replace failed: ${r.status}`);
+        // Targeted refresh (the PR #38 pattern, shared): the file URL
+        // is unchanged, so the viewer + grid thumb need the reload-fetch
+        // swap. A refresh failure only reports; the replace stands.
+        await refreshReplacedImage({
+          fileUrl: this.fileUrl(item.path),
+          thumbUrl: `/api/library/thumb?path=${encodeURIComponent(item.path)}`,
+          imgEl: this.el.vImg, gridImgEl: this.gridImgFor(item),
+          onLoaded: ({ width, height, mtime }) => {
+            if (this.items[this.viewIdx] !== item) return;
+            item.width = width; item.height = height;
+            if (mtime) {
+              item.mtime = mtime;
+              this.el.vDetails.textContent = libraryDetails(item, this.viewIdx, this.items.length);
+            }
+          },
+          report: m => this.toast(m, true),
+        });
+        this.toast(`Replaced ${item.name}`);
+      },
+    });
   }
 
   nav(dir) {
@@ -1267,6 +1328,7 @@ class LibraryView {
       if (item) this.openMeta([item.path], item.meta || {}, false);
     });
     this.el.vFamily.addEventListener('click', () => this.toggleFamily());
+    this.el.vReplace.addEventListener('click', () => this.replaceFromViewer());
     // Send to ▸ (Phase 0 → Stage 3): Update's entry is retired — the
     // Studio entry below IS the handoff (set-working). Puppet /
     // FaceCycle remain on the shared bus. The viewer closes on send.
@@ -1294,6 +1356,7 @@ class LibraryView {
     });
     this.onKey = e => {
       if (this.el.viewer.style.display !== 'flex') return;
+      if (isReplaceSheetOpen()) return;   // the sheet owns the keys while open
       if (e.key === 'Escape') this.closeViewer();
       else if (e.key === 'ArrowLeft') this.nav(-1);
       else if (e.key === 'ArrowRight') this.nav(1);

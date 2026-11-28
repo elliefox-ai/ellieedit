@@ -718,3 +718,61 @@ def test_library_sort_frontend_wiring():
                    "this.el.sort.addEventListener('change'",
                    "sort: this.sort"):
         assert needle in src, needle
+
+
+# ---- Replace in place (2026-11-28) ----------------------------------------
+# POST /api/library/replace overwrites an EXISTING final with uploaded
+# bytes — the Library half of the explicit Replace flow. Same contract
+# as /api/gallery/replace: target must exist (404), never creates a
+# file, no -N suffix, uploaded extension must match the target's.
+
+def _lib_replace(client, path, data, filename="new.png"):
+    return client.post("/api/library/replace",
+                       files={"file": (filename, data, "image/png")},
+                       data={"path": path})
+
+
+@pytest.fixture
+def lib_final(env):
+    """One promoted-style final under the temp library root."""
+    final = env["library"] / "zengosoft" / "a.png"
+    final.parent.mkdir(parents=True, exist_ok=True)
+    final.write_bytes(_png((9, 8, 7)))
+    return final
+
+
+def test_library_replace_happy_path(client, env, lib_final):
+    new = _png((200, 10, 10))
+    assert new != lib_final.read_bytes()
+    mtime_before = lib_final.stat().st_mtime_ns
+    r = _lib_replace(client, "zengosoft/a.png", new)
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert j["ok"] is True and j["path"] == "zengosoft/a.png" and j["bytes"] == len(new)
+    assert lib_final.read_bytes() == new
+    assert lib_final.stat().st_mtime_ns > mtime_before
+    assert sorted(p.name for p in (env["library"] / "zengosoft").iterdir()) == ["a.png"]
+    assert not list((env["library"] / "zengosoft").glob(".*.replace-*"))
+
+
+def test_library_replace_missing_404(client, env):
+    assert _lib_replace(client, "zengosoft/nope.png", _png()).status_code == 404
+
+
+def test_library_replace_traversal_rejected(client, env):
+    assert _lib_replace(client, "../outside/evil.png", _png()).status_code == 400
+    assert _lib_replace(client, "/etc/passwd", _png()).status_code == 400
+
+
+def test_library_replace_ext_mismatch(client, env, lib_final):
+    buf = io.BytesIO()
+    Image.new("RGB", (32, 24), (1, 1, 1)).save(buf, "JPEG")
+    r = _lib_replace(client, "zengosoft/a.png", buf.getvalue(), filename="new.jpg")
+    assert r.status_code == 400
+    assert lib_final.read_bytes() == _png((9, 8, 7))  # untouched
+
+
+def test_library_replace_unsupported_and_empty(client, env, lib_final):
+    assert _lib_replace(client, "zengosoft/a.png", b"GIF89a", filename="new.gif").status_code == 400
+    assert _lib_replace(client, "zengosoft/a.png", b"").status_code == 400
+    assert lib_final.read_bytes() == _png((9, 8, 7))  # untouched

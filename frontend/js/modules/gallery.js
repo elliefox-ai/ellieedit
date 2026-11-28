@@ -21,6 +21,7 @@ import { bindViewerZoom } from './zoom-viewer.js';
 import { diffManifest, planManifestChange, pickSurvivor, scrollDeltaFor } from './gallery-scroll.js';
 import { galleryDetails } from './viewer-details.js';
 import { copyImageToClipboard } from './image-clipboard.js';
+import { openReplaceSheet, refreshReplacedImage, isReplaceSheetOpen } from './image-replace.js';
 
 function panelHTML() {
   return `
@@ -225,6 +226,7 @@ function panelHTML() {
       <button class="ee-btn" data-act="viewer-zoom-in" title="Zoom in">＋</button>
       <button class="ee-btn" data-act="viewer-zoom-fit" title="Reset zoom to fit">Fit</button>
       <button class="ee-btn" data-act="viewer-refresh" title="Re-fetch this image fresh from the server — use after an overwrite, or when the cached image looks stale">↻ Refresh</button>
+      <button class="ee-btn" data-act="viewer-replace" title="Replace this image in place — paste or browse a new version (asks first, overwrites the same file)">⇄ Replace…</button>
       <button class="ee-btn" data-act="close">✕</button>
     </div>
     <div class="details" data-id="viewer-details"></div>
@@ -1290,16 +1292,61 @@ export class Gallery {
     // viewer moves on so it does not leak.
     if (this.el.viewerImg.src.startsWith('blob:')) URL.revokeObjectURL(this.el.viewerImg.src);
     this.el.viewerImg.src = this.fileUrl(it);
-    this.el.viewerName.textContent = `${it.name} · ${it.width}×${it.height} · ${new Date(it.mtime * 1000).toLocaleString()}` +
-      (it.bank && it.bank !== 'primary' ? ` · 🏦 ${it.bank_label || it.bank}` : '');
+    this.updateViewerName(it);
     this.el.viewerDetails.textContent = galleryDetails(it, idx, this.items.length);
     // Read-only banks: the destructive/move buttons go inert in the viewer.
     const w = it.writable !== false;
     const delBtn = this.panel.querySelector('[data-act="viewer-delete"]');
     const proBtn = this.panel.querySelector('[data-act="viewer-promote"]');
+    const repBtn = this.panel.querySelector('[data-act="viewer-replace"]');
     if (delBtn) { delBtn.disabled = !w; delBtn.title = w ? delBtn.title : 'Read-only bank — cannot mark for deletion'; }
     if (proBtn) { proBtn.disabled = !w; proBtn.title = w ? 'Promote to Library (P)' : 'Read-only bank — cannot promote (move)'; }
+    if (repBtn) { repBtn.disabled = !w; repBtn.title = w ? 'Replace this image in place — paste or browse a new version (asks first, overwrites the same file)' : 'Read-only bank — cannot replace'; }
     this.el.viewer.style.display = 'flex';
+  }
+
+  updateViewerName(item) {
+    this.el.viewerName.textContent = `${item.name} · ${item.width}×${item.height} · ${new Date(item.mtime * 1000).toLocaleString()}` +
+      (item.bank && item.bank !== 'primary' ? ` · 🏦 ${item.bank_label || item.bank}` : '');
+  }
+
+  gridImgFor(item) {
+    const key = keyOf(item);
+    const cell = [...this.el.grid.children].find(c => c.dataset.path === key);
+    return cell ? cell.querySelector('img') : null;
+  }
+
+  async replaceFromViewer() {
+    const item = this.items[this.viewIdx];
+    if (!item) return;
+    if (item.writable === false) { this.toast('Read-only bank — cannot replace', true); return; }
+    openReplaceSheet({
+      name: item.name,
+      onConfirm: async (file) => {
+        const fd = new FormData();
+        fd.append('file', file, file.name || item.name);
+        fd.append('path', relOf(item));
+        if (item.bank && item.bank !== 'primary') fd.append('bank', item.bank);
+        const r = await fetch('/api/gallery/replace', { method: 'POST', body: fd });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.detail || `replace failed: ${r.status}`);
+        // Targeted refresh (the PR #38 pattern, shared): the file URL
+        // is unchanged, so the viewer + grid thumb need the reload-fetch
+        // swap. A refresh failure only reports; the replace stands.
+        await refreshReplacedImage({
+          fileUrl: this.fileUrl(item), thumbUrl: this.thumbUrl(item),
+          imgEl: this.el.viewerImg, gridImgEl: this.gridImgFor(item),
+          onLoaded: ({ width, height, mtime }) => {
+            if (this.items[this.viewIdx] !== item) return;
+            item.width = width; item.height = height;
+            if (mtime) item.mtime = mtime;
+            this.updateViewerName(item);
+          },
+          report: m => toast(m, true),
+        });
+        this.toast(`Replaced ${item.name}`);
+      },
+    });
   }
 
   closeViewer() {
@@ -1335,47 +1382,31 @@ export class Gallery {
     // cache:'reload' — fresh bytes from the server, stored back into
     // the HTTP cache — and swap the viewer to a blob of them, so an
     // image overwritten in place (Save Over) shows its new bytes
-    // without a reload. Only the img src changes: the zoom transform
-    // lives on the same <img> (the zoom-viewer module owns it), so
-    // zoom/pan state is preserved — reset() is NOT called (that is
-    // openViewer's job for a new image). The viewer swap happens
-    // FIRST: the thumbnail is refreshed afterwards in its own
-    // try/catch, so a thumbnail failure never undoes the viewer
-    // update. Either fetch failing leaves the current image in place.
+    // without a reload. The mechanism lives in image-replace.js
+    // (refreshReplacedImage, shared with the Replace flow since
+    // 2026-11-28); only the img srcs change, so zoom/pan state is
+    // preserved — reset() is NOT called (that is openViewer's job for
+    // a new image). A refresh failure only reports; the image stays.
     act('viewer-refresh').addEventListener('click', async () => {
       const item = this.items[this.viewIdx];
       if (!item) return;
-      let r;
-      try {
-        r = await fetch(this.fileUrl(item), { cache: 'reload' });
-        if (!r.ok) throw new Error(`image refresh failed: ${r.status}`);
-      } catch (err) { toast(`refresh failed: ${err.message}`, true); return; }
-      const blob = await r.blob();
-      const old = this.el.viewerImg.src;
-      this.el.viewerImg.src = URL.createObjectURL(blob);
-      if (old.startsWith('blob:')) URL.revokeObjectURL(old);
-      toast('Image refreshed');
-      // Dimension line (review polish): the name line shows the item's
-      // stored W×H and date — refresh them from the fresh image once it
-      // loads, so an overwrite that changed dimensions doesn't leave a
-      // stale line. Guarded to the still-open item.
-      this.el.viewerImg.addEventListener('load', () => {
-        if (this.items[this.viewIdx] !== item) return;
-        const w = this.el.viewerImg.naturalWidth, h = this.el.viewerImg.naturalHeight;
-        if (!w || !h) return;
-        item.width = w; item.height = h;
-        const lm = r.headers.get('Last-Modified');
-        if (lm) { const t = Date.parse(lm); if (Number.isFinite(t)) item.mtime = Math.floor(t / 1000); }
-        this.el.viewerName.textContent = `${item.name} · ${item.width}×${item.height} · ${new Date(item.mtime * 1000).toLocaleString()}` +
-          (item.bank && item.bank !== 'primary' ? ` · 🏦 ${item.bank_label || item.bank}` : '');
-      }, { once: true });
-      // Thumbnail refresh, on its own: the grid behind the viewer goes
-      // fresh too, but a failure here only reports.
-      try {
-        const tr = await fetch(this.thumbUrl(item), { cache: 'reload' });
-        if (!tr.ok) toast(`thumbnail refresh failed: ${tr.status}`, true);
-      } catch (err) { toast(`thumbnail refresh failed: ${err.message}`, true); }
+      const ok = await refreshReplacedImage({
+        fileUrl: this.fileUrl(item), thumbUrl: this.thumbUrl(item),
+        imgEl: this.el.viewerImg, gridImgEl: this.gridImgFor(item),
+        onLoaded: ({ width, height, mtime }) => {
+          if (this.items[this.viewIdx] !== item) return;
+          item.width = width; item.height = height;
+          if (mtime) item.mtime = mtime;
+          this.updateViewerName(item);
+        },
+        report: m => toast(m, true),
+      });
+      if (ok) toast('Image refreshed');
     });
+    // Replace in place (2026-11-28): the explicit "put the edited
+    // version back" path — the sheet names the file, takes a paste or
+    // a browse, and writes nothing before Confirm.
+    act('viewer-replace').addEventListener('click', () => this.replaceFromViewer());
     // Stage 1 working-image store (design doc §4): loads the lightboxed
     // image into the store — Update (and later Studio) picks it up. Never
     // touches Ladder state (decision #4).
@@ -1428,6 +1459,7 @@ export class Gallery {
     });
     this.onKey = e => {
       if (this.el.viewer.style.display !== 'flex') return;
+      if (isReplaceSheetOpen()) return;   // the sheet owns the keys while open
       if (isTypingTarget(e)) return;   // shared guard (key-guards.js)
       if (e.key === 'Escape') this.closeViewer();
       else if (e.key === 'p' || e.key === 'P') this.promoteFromViewer();

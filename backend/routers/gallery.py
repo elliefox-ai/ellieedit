@@ -15,7 +15,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from fastapi import APIRouter, File, HTTPException, Query, Response as FResponse, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, Response as FResponse, UploadFile
 from fastapi.responses import FileResponse, Response
 from PIL import Image
 
@@ -620,6 +620,62 @@ async def upload(file: UploadFile = File(...)):
     rel = dest.relative_to(GALLERY_ROOT).as_posix()
     log.info("gallery upload %s (%d bytes)", rel, len(data))
     return {"ok": True, "path": rel}
+
+
+@router.post("/replace")
+async def replace(file: UploadFile = File(...), path: str = Form(...),
+                  bank: str = Form("primary")):
+    """Replace an EXISTING gallery image in place with uploaded bytes
+    (the explicit Replace flow, 2026-11-28 — the 'put the edited version
+    back' path; Studio paste is an import and deliberately never does
+    this). Unlike /upload: the target must already exist (404 otherwise),
+    no file is ever created, and no -N collision suffix is added — the
+    bytes land at the exact path. The uploaded extension must match the
+    target's extension, so a .png never ends up holding JPEG bytes.
+    Primary uses the strict gallery jail (NOT resolve_flex: its dupe-pool
+    fallback would let a write land outside the gallery root). Extra
+    banks must be writable; read-only banks are a 400. Writes go through
+    a temp file in the same directory + os.replace, so a failed upload
+    never leaves a half-written original behind."""
+    if bank and bank != "primary":
+        bank_obj = bank_by_id(bank)
+        if bank_obj is None:
+            raise HTTPException(400, f"unknown gallery bank: {bank}")
+        if not bank_obj["writable"]:
+            raise HTTPException(
+                400, f"gallery bank '{bank_obj['label']}' is read-only — "
+                     "cannot replace")
+        target = bank_jailed(bank, path)
+    else:
+        target = jailed(path)
+    if not target.is_file():
+        raise HTTPException(404, "not found under gallery root")
+    if target.suffix.lower() not in EXTS:
+        raise HTTPException(400, f"unsupported file type {target.suffix!r}")
+    if not file.filename:
+        raise HTTPException(400, "empty filename")
+    ext = os.path.splitext(os.path.basename(file.filename.replace("\\", "/")))[1].lower()
+    if ext not in EXTS:
+        raise HTTPException(400, f"unsupported file type {ext!r}")
+    if ext != target.suffix.lower():
+        raise HTTPException(
+            400, f"replacement is {ext} but the target is "
+                 f"{target.suffix.lower()} — extensions must match")
+    data = await file.read()
+    if not data or len(data) > 25 * 1024 * 1024:
+        raise HTTPException(400, "empty or oversized upload (25MB max)")
+    tmp = target.with_name(f".{target.name}.replace-{os.getpid()}-{time.time_ns()}")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, target)
+    except BaseException:
+        if tmp.exists():
+            tmp.unlink()
+        raise
+    rel = path if (bank and bank != "primary") else target.relative_to(
+        GALLERY_ROOT.resolve()).as_posix()
+    log.info("gallery replace %s (%d bytes)", rel, len(data))
+    return {"ok": True, "path": rel, "bytes": len(data), "bank": bank or "primary"}
 
 
 @router.get("/file")
