@@ -9,10 +9,11 @@
 //   Gallery: folder path, position in the current view, pending state.
 //   Library: human-entered subject / shot / figures / detail metadata,
 //     full path, modified date, position in the current view.
-// Prompts are deliberately absent: gallery/library files carry no prompt
-// metadata — only FoxDen recents do, and FoxDen's viewer already shows
-// the prompt in its bigmeta line. So a details line that promised a
-// prompt here would be inventing one.
+// Prompts are deliberately absent from the details LINE: they live in
+// the separate Prompt section (frontend/js/modules/image-metadata.js),
+// which parses the file's embedded metadata on viewer open. The line
+// stays plain text — a prompt belongs in a collapsible block with a
+// copy button, not in a one-line summary.
 
 function folderOf(path) {
   if (typeof path !== 'string') return '';

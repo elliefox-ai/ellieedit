@@ -2056,3 +2056,60 @@ def test_stage4_save_over_targeted_refresh_pins():
     assert "this.el.viewerImg.naturalHeight" in gallery
     assert "r.headers.get('Last-Modified')" in gallery
     assert "item.mtime = Math.floor(t / 1000)" in gallery
+
+
+def test_stage4_viewer_image_metadata_pins():
+    """Viewer Prompt section (2026-11-28): the Gallery viewer and the
+    Library lightbox show embedded prompt metadata — parsed server-side
+    by backend/image_metadata.py, fetched lazily when the viewer opens,
+    never for grid thumbnails. Pins only — no browser in this environment.
+    """
+    HERE = Path(__file__).parent
+    gallery = (HERE.parent / "frontend" / "js" / "modules" / "gallery.js").read_text()
+    library = (HERE.parent / "frontend" / "js" / "modules" / "library.js").read_text()
+    meta = (HERE.parent / "frontend" / "js" / "modules" / "image-metadata.js").read_text()
+    # 1 — Shared module: one home for the Prompt section in both viewers
+    assert "export function loadImageMetadata(url, mtime)" in meta
+    assert "export function renderPromptSection(container, data)" in meta
+    # Client-side cache per URL+mtime, so navigating back does not refetch
+    assert "const _cache = new Map();" in meta
+    assert "p.catch(() => _cache.delete(key));" in meta
+    # 2 — Gallery viewer: a Prompt container in the viewer, wired in the
+    # el map, loaded when the viewer opens — and only then (the single
+    # loadImageMetadata call lives in loadViewerPrompt, not grid render)
+    assert 'data-id="viewer-prompt"' in gallery
+    assert "viewerPrompt: panel.querySelector('[data-id=\"viewer-prompt\"]')," in gallery
+    assert "this.loadViewerPrompt(it);" in gallery
+    assert "async loadViewerPrompt(item) {" in gallery
+    assert "`/api/gallery/metadata?path=${encodeURIComponent(relOf(item))}`" in gallery
+    assert "await loadImageMetadata(url, item.mtime);" in gallery
+    assert gallery.count("await loadImageMetadata(") == 1
+    # A stale response (navigated on while the fetch was in flight) is ignored
+    assert "this._promptToken" in gallery
+    assert "if (token !== this._promptToken || this.items[this.viewIdx] !== item) return;" in gallery
+    # 3 — Library lightbox: the same section, same lazy load; the
+    # original/final toggle re-loads (the two files carry different metadata)
+    assert 'id="libv-prompt"' in library
+    assert "vPrompt: panel.querySelector('#libv-prompt')," in library
+    assert library.count("this.loadViewerPrompt(it);") == 2  # openViewer + toggleFamily
+    assert "async loadViewerPrompt(item) {" in library
+    assert "`/api/library/metadata?path=${encodeURIComponent(path)}`" in library
+    assert "await loadImageMetadata(url, item.mtime);" in library
+    assert library.count("await loadImageMetadata(") == 1
+    assert "this._promptToken" in library
+    # 4 — The section itself: prompt text collapsible with expand/collapse,
+    # a Copy button (clipboard when available, select-for-manual-copy when
+    # not — never a silent no-op), a settings one-liner, the negative
+    # prompt in its own smaller collapsible
+    assert "⧉ Copy prompt" in meta
+    assert "copied to clipboard" in meta
+    assert "prompt selected — copy with Ctrl/Cmd+C" in meta
+    assert "'Show more'" in meta and "'Show less'" in meta
+    assert "Negative prompt" in meta
+    # 5 — Honest states: no embedded metadata says so; the PromptPeek
+    # case names the source image; a fetch failure is a quiet line that
+    # never blocks the viewer
+    assert "No embedded prompt metadata in this file." in meta
+    assert "Prompt from image ${data.prompt_source_file}" in meta
+    assert "Part of this prompt comes from image ${data.prompt_source_file}" in meta
+    assert "couldn't read metadata" in meta
