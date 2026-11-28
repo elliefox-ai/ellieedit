@@ -1916,8 +1916,9 @@ def test_stage4_history_clipboard_pins():
     assert "importImageAsWorking(files[0]" in studio
     assert "importImageAsWorking(blob" in studio
     # Paste: button reads the clipboard, Ctrl/Cmd+V uses the paste event
-    # (no clipboard-read permission needed); text fields keep their paste;
-    # only fires while Studio is the active tab
+    # (no clipboard-read permission needed); text pastes are untouched —
+    # only an image item is intercepted; only fires while Studio is the
+    # active tab
     assert "navigator.clipboard.read" in studio
     assert "document.addEventListener('paste'" in studio
     assert "panel.classList.contains('active')" in studio
@@ -1939,7 +1940,9 @@ def test_stage4_history_clipboard_pins():
     # mid-run repaste would replace the stack under the completion handler.
     assert "Guard paste while a render is busy" in studio
     assert "Same busy guard as the Paste button" in studio
-    assert studio.count("if (busy) return;") >= 5  # generate, fab, both paste paths, file picker
+    assert studio.count("if (busy) return;") >= 4  # generate, fab, Paste button, file picker
+    # (2026-11-28) the event listener's busy guard is now a reporting
+    # block, not a plain return — pinned below in the paste focus fix.
     # File-picker guard (2026-11-27): same busy guard as the paste paths —
     # a mid-run pick replaces the stack under the completion handler.
     assert "Same busy guard as the paste paths" in studio
@@ -1952,6 +1955,34 @@ def test_stage4_history_clipboard_pins():
     assert "export const MAX_STACK_ENTRIES = 50;" in stack
     assert "MAX_STACK_ENTRIES" in stack
     assert "revokeStackUrls({ entries: prevStack.entries.filter(en => !stack.entries.includes(en)) })" in studio
+    # Paste focus fix (2026-11-28): the listener used to check focus
+    # before looking at the clipboard, so an image paste died silently
+    # whenever focus sat in a text field. Image items are now checked
+    # FIRST and intercepted no matter where focus is — an image can't be
+    # pasted into a text field anyway — and the listener says why a paste
+    # was ignored instead of failing silently. DOM behavior itself is
+    # pins only — no browser in this environment.
+    paste = studio[studio.index("document.addEventListener('paste'"):]
+    # Image filter runs before the focus check: an image item is
+    # intercepted even when the event target is a TEXTAREA.
+    assert paste.index("it.type.indexOf('image/') === 0") < paste.index("tagName === 'TEXTAREA'")
+    # No image item: the event is left alone — preventDefault only runs
+    # after the image check, so a text paste is never consumed.
+    assert paste.index("if (!files.length)") < paste.index("e.preventDefault()")
+    # Busy + image item reports instead of importing silently; the busy
+    # check runs after the image check, before preventDefault — so a text
+    # paste during a render stays silent.
+    assert "a render is running — try the paste again when it finishes" in studio
+    assert paste.index("if (!files.length)") < paste.index("if (busy)")
+    assert paste.index("if (busy)") < paste.index("e.preventDefault()")
+    # No image item + focus outside a text field: the diagnostic fires.
+    assert "no image on the clipboard — copy an image first" in studio
+    # Paste button: the unavailable-read message now says what to copy
+    # and how on touch; the old tail is gone.
+    assert "copy an image, then paste it with Ctrl/Cmd+V (long-press → Paste on touch)" in studio
+    assert "paste with Ctrl/Cmd+V instead" not in studio
+    # The button path's own 'no image' message is unchanged.
+    assert "say('no image on the clipboard', true);" in studio
 
 
 def test_stage4_save_over_targeted_refresh_pins():

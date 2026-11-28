@@ -2694,9 +2694,14 @@ export function mountStudio(panel, jobbar) {
   // uses the paste event, which needs no clipboard-read permission.
   // The listener is document-level — a paste with focus on the body
   // never reaches the panel — but fires only while Studio is the active
-  // tab, and text fields keep their own paste: only an image item is
-  // intercepted. The pasted image becomes the working image (not a
-  // silent candidate) — that is what "paste it back as an update" means.
+  // tab. Image items are checked FIRST (2026-11-28): an image paste
+  // used to die silently whenever focus sat in a text field, because
+  // the focus check ran before the clipboard was ever looked at — and
+  // an image can't be pasted into a text field anyway, so intercepting
+  // it there loses nothing. With no image item the event is left
+  // completely alone, so text pastes proceed normally. The pasted image
+  // becomes the working image (not a silent candidate) — that is what
+  // "paste it back as an update" means.
   async function pasteFromClipboard() {
     // Guard paste while a render is busy (2026-11-27): a mid-run repaste
     // replaces the stack, and the completion handler then lands its
@@ -2704,12 +2709,12 @@ export function mountStudio(panel, jobbar) {
     // onto the pasted image's stack.
     if (busy) return;
     if (!navigator.clipboard || typeof navigator.clipboard.read !== 'function') {
-      say('clipboard read is unavailable here — paste with Ctrl/Cmd+V instead', true);
+      say('clipboard read is unavailable here — copy an image, then paste it with Ctrl/Cmd+V (long-press → Paste on touch)', true);
       return;
     }
     let items;
     try { items = await navigator.clipboard.read(); }
-    catch (err) { say(`clipboard read failed (${err.message}) — paste with Ctrl/Cmd+V instead`, true); return; }
+    catch (err) { say(`clipboard read failed (${err.message}) — copy an image, then paste it with Ctrl/Cmd+V (long-press → Paste on touch)`, true); return; }
     for (const item of items || []) {
       const type = (item.types || []).find(t => t.indexOf('image/') === 0);
       if (!type) continue;
@@ -2726,16 +2731,31 @@ export function mountStudio(panel, jobbar) {
   el.paste.addEventListener('click', pasteFromClipboard);
   document.addEventListener('paste', async e => {
     if (!panel.classList.contains('active')) return;
-    // Same busy guard as the Paste button (2026-11-27) — a mid-run
-    // repaste replaces the stack under the completion handler.
-    if (busy) return;
-    const t = e.target;
-    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+    // Image items first (2026-11-28): the focus check used to run before
+    // the clipboard was ever looked at, so an image paste died silently
+    // whenever focus sat in a text field. An image can't be pasted into
+    // a text field anyway, so an image item is intercepted no matter
+    // where focus is; with no image item the event is left completely
+    // alone and a text paste proceeds normally.
     const dt = e.clipboardData;
-    if (!dt) return;
-    const files = [...dt.items].filter(it => it.kind === 'file' && it.type.indexOf('image/') === 0)
-      .map(it => it.getAsFile()).filter(Boolean);
-    if (!files.length) return; // not an image paste — leave it alone
+    const files = dt ? [...dt.items].filter(it => it.kind === 'file' && it.type.indexOf('image/') === 0)
+      .map(it => it.getAsFile()).filter(Boolean) : [];
+    if (!files.length) {
+      // No image on the clipboard: a text paste proceeds normally, but
+      // if focus is NOT in a text field the user almost certainly meant
+      // an image paste — say so instead of failing silently. Focus in a
+      // text field stays silent (they are probably pasting text).
+      const t = e.target;
+      if (!(t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable))) {
+        say('no image on the clipboard — copy an image first', true);
+      }
+      return;
+    }
+    // Same busy guard as the Paste button (2026-11-27) — a mid-run
+    // repaste replaces the stack under the completion handler. It
+    // reports instead of failing silently, but only for image pastes:
+    // text pastes during a render stay silent.
+    if (busy) { say('a render is running — try the paste again when it finishes', true); return; }
     e.preventDefault();
     try {
       const p = await importImageAsWorking(files[0], { name: files[0].name || 'pasted-image.png', origin: 'paste' });
