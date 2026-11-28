@@ -362,8 +362,24 @@ def test_injects_saveimage_for_preview_only_graphs():
     saves = [k for k, v in wf.items() if v["class_type"] == "SaveImage"]
     assert len(saves) == 1
     assert wf[saves[0]]["inputs"]["images"] == ["734", 0]
-    assert wf[saves[0]]["inputs"]["filename_prefix"] == "foxden"
+    assert wf[saves[0]]["inputs"]["filename_prefix"] == "ellieedit_tmp/foxden"
     foxden.validate_graph(wf)
+
+
+def test_injected_saveimage_uses_scratch_prefix_not_output_root():
+    """Pin (2026-11-28): the injected SaveImage must never use a bare
+    prefix — that writes renders into ComfyUI's own output root, where
+    nothing garbage-collects them. Scratch space is ellieedit_tmp/, the
+    same temp-managed tree every other builder writes into."""
+    import copy
+    g = copy.deepcopy(KLEIN)
+    for k in [k for k, v in g.items() if v["class_type"] == "SaveImage"]:
+        del g[k]
+    wf = foxden.apply_edits(g, "x", 1)
+    for k, v in wf.items():
+        if v["class_type"] == "SaveImage":
+            assert v["inputs"]["filename_prefix"].startswith("ellieedit_tmp/"), \
+                v["inputs"]["filename_prefix"]
 
 
 # ------------------------------------------- Task 5: reconcile + delivery

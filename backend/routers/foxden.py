@@ -437,9 +437,13 @@ def apply_edits(wf: dict, prompt: str, seed: int, width=None, height=None,
     # SaveImage so renders persist as type=output (2026-10-14 inaugural).
     if not any(n["class_type"] == "SaveImage" for n in wf.values()):
         vae = _only(wf, "VAEDecode")
+        # Scratch prefix (2026-11-28): a bare "foxden" prefix wrote every
+        # render into ComfyUI's own output root, where nothing GC'd it.
+        # ellieedit_tmp/ is gallery-addressable and temp-managed like
+        # every other builder's scratch space.
         wf[str(_next_id(wf))] = {"class_type": "SaveImage",
                         "inputs": {"images": [vae, 0],
-                                   "filename_prefix": "foxden"}}
+                                   "filename_prefix": "ellieedit_tmp/foxden"}}
     validate_graph(wf)
     return wf
 
