@@ -23,6 +23,7 @@ import { galleryDetails } from './viewer-details.js';
 import { copyImageToClipboard } from './image-clipboard.js';
 import { openReplaceSheet, refreshReplacedImage, isReplaceSheetOpen } from './image-replace.js';
 import { loadImageMetadata, renderPromptSection } from './image-metadata.js';
+import { loadProvenance, renderProvenanceSearch, renderProvenanceSection } from './provenance.js';
 
 function panelHTML() {
   return `
@@ -196,6 +197,9 @@ function panelHTML() {
     <button class="ee-btn gal-btn danger" data-act="delete-mode" title="Mark images for pending delete">🚨</button>
   </div>
   <div class="gal-grid" data-id="grid"></div>
+  <!-- Issue #14 A2: provenance search/browse sits under the grid so the
+       header row stays put; it searches gallery banks + the library. -->
+  <div data-id="prov-search"></div>
   <div class="gal-bar" data-id="action-bar">
     <span class="msg" data-id="sel-msg"></span>
     <button class="ee-btn" data-act="clear-sel">Clear</button>
@@ -232,6 +236,7 @@ function panelHTML() {
     </div>
     <div class="details" data-id="viewer-details"></div>
     <div data-id="viewer-prompt"></div>
+    <div data-id="viewer-prov"></div>
     <div class="stage"><img data-id="viewer-img" alt=""></div>
     <div class="moved-note" data-id="viewer-note">already moved — › for next</div>
     <div class="navzone left" data-act="prev">‹</div>
@@ -267,6 +272,8 @@ export class Gallery {
       viewerName: panel.querySelector('[data-id="viewer-name"]'),
       viewerDetails: panel.querySelector('[data-id="viewer-details"]'),
       viewerPrompt: panel.querySelector('[data-id="viewer-prompt"]'),
+      viewerProv: panel.querySelector('[data-id="viewer-prov"]'),
+      provSearch: panel.querySelector('[data-id="prov-search"]'),
       viewerImg: panel.querySelector('[data-id="viewer-img"]'),
       viewerNote: panel.querySelector('[data-id="viewer-note"]'),
       pendingBar: panel.querySelector('[data-id="pending-bar"]'),
@@ -275,6 +282,14 @@ export class Gallery {
       pdMsg: panel.querySelector('[data-id="pd-msg"]'),
       pdDeleteAll: panel.querySelector('[data-act="pd-delete-all"]'),
     };
+    // Issue #14 A2: provenance search/browse under the grid — global
+    // across gallery banks + the library; opening a result navigates
+    // this viewer to the file (or a new tab for library results).
+    if (this.el.provSearch) {
+      renderProvenanceSearch(this.el.provSearch, {
+        onOpen: (r) => this.openProvenanceResult(r),
+      });
+    }
     this.items = [];
     this.cursor = null;
     this.dir = '';
@@ -1298,6 +1313,7 @@ export class Gallery {
     this.updateViewerName(it);
     this.el.viewerDetails.textContent = galleryDetails(it, idx, this.items.length);
     this.loadViewerPrompt(it);
+    this.loadViewerProvenance(it);
     // Read-only banks: the destructive/move buttons go inert in the viewer.
     const w = it.writable !== false;
     const delBtn = this.panel.querySelector('[data-act="viewer-delete"]');
@@ -1373,6 +1389,59 @@ export class Gallery {
       if (token !== this._promptToken || this.items[this.viewIdx] !== item) return;
       renderPromptSection(el, null);
     }
+  }
+
+  // Provenance section (issue #14, A2): same shape as the Prompt
+  // section — lazy fetch per viewed image, cached per path+mtime in
+  // provenance.js, quiet on failure, stale responses ignored. Shows
+  // the recorded recipe, or the honest no-record state.
+  async loadViewerProvenance(item) {
+    const el = this.el.viewerProv;
+    if (!el) return;
+    el.innerHTML = '';
+    if (!item || !item.path) return;
+    const url = `/api/gallery/provenance?path=${encodeURIComponent(relOf(item))}` +
+      (item.bank && item.bank !== 'primary' ? `&bank=${encodeURIComponent(item.bank)}` : '');
+    const token = (this._provToken = (this._provToken || 0) + 1);
+    try {
+      const data = await loadProvenance(url, item.mtime);
+      if (token !== this._provToken || this.items[this.viewIdx] !== item) return;
+      renderProvenanceSection(el, data);
+    } catch {
+      if (token !== this._provToken || this.items[this.viewIdx] !== item) return;
+      renderProvenanceSection(el, null);
+    }
+  }
+
+  // Open a provenance-search result in this viewer. Library results
+  // open in a new tab (a different viewer owns them); gallery results
+  // in another bank or folder navigate there, walking pages until the
+  // file is found — the listing is paged, so the first page may not
+  // hold it. A file that never turns up leaves a quiet toast, never
+  // a dialog.
+  async openProvenanceResult(r) {
+    if (!r || !r.path) return;
+    const bank = r.bank || 'primary';
+    if (bank === 'library') {
+      window.open(`/api/library/file?path=${encodeURIComponent(r.path)}`, '_blank');
+      return;
+    }
+    const dir = r.path.includes('/') ? r.path.slice(0, r.path.lastIndexOf('/')) : '';
+    if (this.bank !== bank || this.dir !== dir) {
+      this.bank = bank;
+      this.dir = dir;
+      await this.reload();
+    }
+    const match = (i) => relOf(i) === r.path && (i.bank || 'primary') === bank;
+    let idx = this.items.findIndex(match);
+    let pages = 0;
+    while (idx < 0 && this.cursor && pages < 20) {
+      await this.loadMore();
+      idx = this.items.findIndex(match);
+      pages += 1;
+    }
+    if (idx >= 0) this.openViewer(idx);
+    else toast(`In folder ${dir || '/'} — ${r.path}`);
   }
 
   closeViewer() {

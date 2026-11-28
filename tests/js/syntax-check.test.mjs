@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'frontend');
 const files = ['index.html', 'js/shell.js', 'sw.js', 'js/send-to.js', 'js/key-guards.js', 'js/components/send-menu.js',
   ...['gallery', 'facecycle', 'review', 'dupe', 'foxden', 'foxden-recent',
-      'foxden-inputs', 'foxden-recipe',
+      'foxden-inputs', 'foxden-recipe', 'provenance',
       'puppet', 'puppet-core', 'filters', 'filters-tunes', 'library', 'update', 'studio', 'studio-mask'].map(m => `js/modules/${m}.js`),
   'js/components/tag-memory.js', 'js/components/tag-picker.js'];
 

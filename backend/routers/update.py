@@ -39,6 +39,7 @@ from pydantic import BaseModel
 
 from .. import comfy as _comfy
 from .. import provenance as _prov
+from ..provenance_embed import record_embedded as _record_embedded
 from . import gallery as _gallery_mod
 from . import library as _library_mod
 
@@ -319,10 +320,11 @@ def save_back(render_rel: str, source_rel: str) -> dict:
     if render_src.resolve() == source_dest.resolve():
         raise HTTPException(400, "render and source are the same file")
     shutil.copyfile(render_src, source_dest)
-    # Issue #14 A1: the overwritten file keeps the render's recipe (or,
-    # with no render record, a record that links it to the render).
-    _prov.carry([render_rel], source_rel, "update-save-back",
-                sha256=_library_mod.sha256_of(source_dest))
+    # Issue #14 A2: the overwritten file keeps the render's recipe (or,
+    # with no render record, a record that links it to the render) —
+    # embedded in the file first, logged with the final bytes' sha256.
+    _record_embedded(source_dest, source_rel, "update-save-back",
+                     **_prov.carry_fields([render_rel]))
     log.info("save-back %s -> %s", render_rel, source_rel)
     return {"ok": True, "overwritten": source_rel, "root": root_name,
             "bytes": source_dest.stat().st_size}
@@ -369,9 +371,10 @@ def save_new(render_rel: str, source_rel: str) -> dict:
             new_rel = dest.relative_to(_dupe_root).as_posix()
         except ValueError:
             new_rel = dest.as_posix()
-    # Issue #14 A1: the new version carries the render's recipe.
-    _prov.carry([render_rel], new_rel, "update-save-new",
-                sha256=_library_mod.sha256_of(dest))
+    # Issue #14 A2: the new version carries the render's recipe —
+    # embedded in the file first, logged with the final bytes' sha256.
+    _record_embedded(dest, new_rel, "update-save-new",
+                     **_prov.carry_fields([render_rel]))
     log.info("save-new %s -> %s", render_rel, new_rel)
     return {"ok": True, "new_path": new_rel, "root": root_name}
 
@@ -411,9 +414,11 @@ def save_family(render_rel: str, original_path: str, tag: str | None,
     orig_dest = _unique_dest(tag_dir, f"{Path(final_rel).stem}-original{orig_src.suffix}")
     shutil.copyfile(orig_src, orig_dest)
     orig_rel = orig_dest.relative_to(_library_mod.LIBRARY_ROOT).as_posix()
-    # Issue #14 A1: the travelling original keeps the source's recipe.
-    _prov.carry([original_path], orig_rel, "update-save-family-original",
-                sha256=_library_mod.sha256_of(orig_dest))
+    # Issue #14 A2: the travelling original keeps the source's recipe —
+    # embedded in the file first, logged with the final bytes' sha256.
+    _record_embedded(
+        orig_dest, orig_rel, "update-save-family-original",
+        **_prov.carry_fields([original_path]))
     now = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
     _library_mod.append_index({
         "path": orig_rel, "tags": record["tags"],
@@ -541,13 +546,14 @@ def _execute_run(body: RunBody) -> dict:
     cand = (_gallery_mod.GALLERY_ROOT / sub / im["filename"])
     if cand.is_file():
         render_rel = (Path(sub) / im["filename"]).as_posix()
-    # Issue #14 A1: the first recipe record an Update render ever gets.
+    # Issue #14 A2: the first recipe record an Update render ever gets.
     # Steps/size/LoRAs are not exposed by the preset graph in a standard
-    # way, so they stay absent — never invented.
+    # way, so they stay absent — never invented. Embedded in the render
+    # file first, logged with the final bytes' sha256.
     if render_rel:
-        _prov.record_for_image(render_rel, "update", prompt=body.prompt,
-                               workflow=body.preset, seed=seed,
-                               parent_image=body.path)
+        _record_embedded(cand, render_rel, "update", prompt=body.prompt,
+                         workflow=body.preset, seed=seed,
+                         parent_image=body.path)
     return {"ok": True, "prompt_id": pid, "seed": seed,
             "image": "data:image/png;base64," + base64.b64encode(data).decode(),
             "render_path": render_rel, "recipe": body.preset, "masked": False}
@@ -678,11 +684,13 @@ def _execute_inpaint(body: InpaintBody) -> dict:
         log.error("[update inpaint] ERROR: %s", e)
         raise HTTPException(502, f"masked inpaint failed: {e}")
     render_path = _store_update_render(png)
-    # Issue #14 A1: recipe record for the inpaint render.
+    # Issue #14 A2: recipe record for the inpaint render — embedded in
+    # the stored render first, logged with the final bytes' sha256.
     if render_path:
-        _prov.record_for_image(render_path, "update", prompt=body.prompt,
-                               workflow="masked-inpaint", seed=seed,
-                               denoise=denoise, parent_image=body.path)
+        _record_embedded(
+            _gallery_mod.GALLERY_ROOT / render_path, render_path, "update",
+            prompt=body.prompt, workflow="masked-inpaint", seed=seed,
+            denoise=denoise, parent_image=body.path)
     return {"ok": True, "seed": seed, "denoise": denoise,
             "image": "data:image/png;base64," + base64.b64encode(png).decode(),
             "render_path": render_path,
