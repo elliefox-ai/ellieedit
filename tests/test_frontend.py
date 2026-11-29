@@ -2076,6 +2076,42 @@ def test_stage4_save_over_targeted_refresh_pins():
     assert "if (mtime) item.mtime = mtime;" in gallery
 
 
+def test_gallery_folders_first_async_thumbs():
+    """Gallery folders-first async thumbnails (2026-11-29, Claude/Echo
+    split): folder cards render before any thumbnail cell is built, and
+    the browser gets a frame to paint them before the thumbnail loop
+    runs — a first page holds up to 100 images, and the folders used to
+    wait behind the whole loop. Ordering and filtering are unchanged:
+    folders still sit above the images, still first-page only, still
+    filtered by isBrowsableDir. Pins only — no browser here."""
+    mods = HERE.parent / "frontend" / "js" / "modules"
+    gal = (mods / "gallery.js").read_text()
+    lm = gal[gal.index("async loadMore() {"):]
+    lm = lm[:lm.index("\n  addFolderCell(name) {")]
+    # folders render before the image-cell loop, first page only
+    assert "if (start === 0) {" in lm
+    assert "for (const d of (data.subdirs || [])) {" in lm
+    assert lm.index("for (const d of (data.subdirs || [])) {") < \
+        lm.index("for (let i = 0; i < data.items.length; i++) this.addCell(data.items[i], start + i);")
+    assert "if (!isBrowsableDir(d)) continue;" in lm
+    # the browser gets a frame to paint the folders before the loop —
+    # only when folders actually rendered — and the gen guard re-checks
+    # after the yield, like the fetch guard above it
+    assert "await new Promise(r => requestAnimationFrame(r));" in lm
+    assert "if (folders) {" in lm
+    between = lm[lm.index("await new Promise(r => requestAnimationFrame(r));"):
+                 lm.index("for (let i = 0; i < data.items.length; i++) this.addCell(data.items[i], start + i);")]
+    assert "if (gen !== this.gen) return;" in between
+    # the items loop itself is untouched: same push, same loop, same
+    # lazy thumbnails (dataset.src + IntersectionObserver, never a
+    # synchronous fetch)
+    assert "this.items.push(...data.items);" in lm
+    assert "img.dataset.src = this.thumbUrl(item);" in gal
+    assert "img.loading = 'lazy';" in gal
+    # folder cards still land at the top of the grid
+    assert "this.el.grid.insertBefore(cell, this.el.grid.firstChild);" in gal
+
+
 def test_gallery_library_replace_pins():
     """Explicit image Replace (2026-11-28, Alexander's word: an
     image-level replace — paste or browse, confirm naming the file,

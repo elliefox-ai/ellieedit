@@ -1135,16 +1135,31 @@ export class Gallery {
       }
       this.items.push(...data.items);
       this.cursor = data.next_cursor;
-      for (let i = 0; i < data.items.length; i++) this.addCell(data.items[i], start + i);
-      // Folder cards render above the newest images on the first page of a
-      // browse level (2026-10-09e). Subfolders of the CURRENT depth come
-      // straight from the listing; ellieedit_tmp is filtered out.
+      // Folder cards render FIRST on the first page of a browse level
+      // (2026-11-29): a page holds up to 100 images, and building every
+      // thumbnail cell before the folders meant the folders waited
+      // behind the whole loop. Folders go in before any image cell is
+      // built, then the browser gets a frame to paint them before the
+      // thumbnail loop runs — thumbnails never block folder rendering.
+      // Subfolders of the CURRENT depth come straight from the listing;
+      // ellieedit_tmp is filtered out. Final order is unchanged: folder
+      // cards sit above the images either way (addFolderCell inserts at
+      // the top). The yield only fires when folders actually rendered,
+      // and re-checks gen like the fetch guard above — a reload during
+      // the frame drops this page the same way.
+      let folders = 0;
       if (start === 0) {
         for (const d of (data.subdirs || [])) {
           if (!isBrowsableDir(d)) continue;
           this.addFolderCell(d);
+          folders++;
+        }
+        if (folders) {
+          await new Promise(r => requestAnimationFrame(r));
+          if (gen !== this.gen) return;
         }
       }
+      for (let i = 0; i < data.items.length; i++) this.addCell(data.items[i], start + i);
       this.updateStatus();
       this.applyBadges();
       this.applyChampion();
