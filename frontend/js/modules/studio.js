@@ -977,8 +977,13 @@ export function mountStudio(panel, jobbar) {
       const [a, b] = [...zPointers.values()];
       zPinch = { d0: dist(a, b), mid0: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
                  scale0: zoomScale, tx0: zoomTx, ty0: zoomTy };
-    } else if (maskVisible()) {
+    } else if (verb === 'mask' && !!maskCanvas) {
       // Mask arming, ported from update.js: one pointer, mask section open.
+      // A paint gesture turns the mask back on first (2026-11-29): the
+      // user can't paint what they can't see, and the gesture itself is
+      // the signal they want the mask visible again. (The pinch path
+      // above still cancels a stroke outright.)
+      showMask();
       masking = true; _maskLastPt = null;
       pushMaskUndo();
       el.canvasarea.setPointerCapture(e.pointerId);
@@ -1130,13 +1135,23 @@ export function mountStudio(panel, jobbar) {
   el['mask-erase'].addEventListener('click', () => { maskMode = 'erase'; });
   // Hide-mask toggle: hides only the overlay canvas — the mask data is
   // never cleared. Paint/Erase are disabled while hidden (clear
-  // feedback); maskVisible() blocks strokes too.
+  // feedback); a canvas paint gesture turns the mask back on and strokes
+  // (see the pointerdown arming below), and transfer-to-source turns it
+  // back on too — the Hide toggle itself is the only other writer of
+  // maskHidden.
   function syncMaskHide() {
     el['mask-hide'].textContent = maskHidden ? '👁 Show mask' : '👁 Hide mask';
     el['mask-hide'].setAttribute('aria-pressed', String(maskHidden));
     el['mask-paint'].disabled = maskHidden;
     el['mask-erase'].disabled = maskHidden;
     drawMaskView();
+  }
+  // Turn the mask overlay back on (2026-11-29): clears an explicit Hide
+  // without touching the mask data.
+  function showMask() {
+    if (!maskHidden) return;
+    maskHidden = false;
+    syncMaskHide();
   }
   el['mask-hide'].addEventListener('click', () => { maskHidden = !maskHidden; syncMaskHide(); });
   el['mask-clear'].addEventListener('click', () => {
@@ -1439,6 +1454,10 @@ export function mountStudio(panel, jobbar) {
     captureLastMask(); maskCanvas = null; maskPainted = false; maskUndoStack = [];
     studioState().set(c.path, 'foxden-output', { name: entry.name });
     if (verb === 'mask') initMaskForSource();
+    // Transfer-to-source turns the mask back on if it was hidden
+    // (2026-11-29): the new working image gets a fresh mask, and the
+    // user should see it rather than a hidden blank canvas.
+    showMask();
     say(`working image: ${entry.name}`);
   }
   function renderCandidates() {
