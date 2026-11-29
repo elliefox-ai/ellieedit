@@ -254,7 +254,16 @@ function panelHTML() {
     .st-genfab.running .inner { background: #3a2a5a; }
     .st-bottomhandle { position: fixed; left: 50%; bottom: env(safe-area-inset-bottom, 0px); transform: translateX(-50%); z-index: 96; display: none;
       background: rgba(22,22,40,.9); border: 1px solid #4a4a6c; border-bottom: 0; border-radius: 12px 12px 0 0;
-      color: #8a8aaa; font-size: 11px; padding: 6px 26px 8px; min-height: 44px; letter-spacing: .08em; }
+      color: #8a8aaa; font-size: 11px; padding: 6px 26px 8px; min-height: 44px; letter-spacing: .08em;
+      transition: bottom .25s ease; }
+    /* Candidates tab follows the drawer (2026-11-29): when the drawer is
+       open the tab rides 8px above its top edge instead of sitting
+       fixed at the bottom on top of the drawer's .ov-actions buttons.
+       The lift is applied by syncBottomHandle() in JS (see below) from
+       the drawer's actual rendered height — never a fixed 45vh, since a
+       short drawer (few candidates) is much shorter than its max-height.
+       The bottom transition matches the drawer's .25s slide so the tab
+       travels with it; translateX(-50%) centering is untouched. */
     .st-root.st-immersive .st-bottomhandle { display: block; }
     .st-bottomhandle .grip { display: block; width: 44px; height: 4px; border-radius: 2px; background: #4a4a6c; margin: 0 auto 5px; }
     /* Immersive prompt drawer (2026-11-18): the rail — and its prompt
@@ -1542,6 +1551,9 @@ export function mountStudio(panel, jobbar) {
     el.strip.classList.toggle('st-running', busy);
     // Save-all button: disabled while no candidate has a server path.
     el.saveall.disabled = !list.some(c => c.path);
+    // Rebuilding the strip can change the drawer height while it is open
+    // (candidates added/removed) — re-derive the tab position from it.
+    syncBottomHandle();
   }
 
   // ── generate: batch N = N sequential runs, one candidate set ──
@@ -2773,18 +2785,42 @@ export function mountStudio(panel, jobbar) {
   }
 
   // ── fullscreen (immersive) mode ──
+  // Candidates tab follows the drawer (2026-11-29): when the drawer is
+  // open the tab rides 8px above the drawer's top edge, so it never
+  // overlaps drawer content (notably the .ov-actions buttons) and never
+  // touches the drawer's border. The lift is derived from the drawer's
+  // actual rendered height (offsetHeight — content height capped at the
+  // 45vh max-height, so a short drawer lifts the tab only a short way),
+  // never a fixed value. Closed, the inline bottom is cleared and the
+  // CSS default (env(safe-area-inset-bottom)) applies again. The .25s
+  // bottom transition on .st-bottomhandle matches the drawer's slide, so
+  // the tab travels with it instead of jumping.
+  const TAB_DRAWER_GAP = 8;   // px between the open tab and the drawer top
+  function syncBottomHandle() {
+    if (el.candoverlay.classList.contains('open')) {
+      el.bottomhandle.style.bottom = `${el.candoverlay.offsetHeight + TAB_DRAWER_GAP}px`;
+    } else {
+      el.bottomhandle.style.bottom = '';
+    }
+  }
   function setImmersive(on) {
     root.classList.toggle('st-immersive', on);
     el.imm.textContent = on ? '⧉ Expanded' : '⛶ Fullscreen';
-    if (!on) { el.candoverlay.classList.remove('open'); el.loraoverlay.classList.remove('open'); el.historyoverlay.classList.remove('open'); el.promptdrawer.classList.remove('open'); }
+    if (!on) { el.candoverlay.classList.remove('open'); el.loraoverlay.classList.remove('open'); el.historyoverlay.classList.remove('open'); el.promptdrawer.classList.remove('open'); syncBottomHandle(); }
     else fitFrame();
   }
   el.imm.addEventListener('click', () => setImmersive(!root.classList.contains('st-immersive')));
   el.edgetab.addEventListener('click', () => setImmersive(false));   // the ONLY way back — always visible
-  el.bottomhandle.addEventListener('click', () => el.candoverlay.classList.toggle('open'));
+  el.bottomhandle.addEventListener('click', () => { el.candoverlay.classList.toggle('open'); syncBottomHandle(); });
   el.candoverlay.addEventListener('click', e => {
-    if (e.target === el.candoverlay) el.candoverlay.classList.remove('open');
+    if (e.target === el.candoverlay) { el.candoverlay.classList.remove('open'); syncBottomHandle(); }
   });
+  // The drawer's height changes without a toggle — viewport resize, and
+  // renderCandidates() rebuilding the strip while it is open — so re-derive
+  // the tab position then too. A ResizeObserver on the drawer covers the
+  // remaining cases (candidate images loading in, content reflowing).
+  window.addEventListener('resize', syncBottomHandle);
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(syncBottomHandle).observe(el.candoverlay);
   // LoRA inspector overlay: same bottom-sheet open/close as the
   // candidates overlay (button, ✕, backdrop tap).
   el.lorapop.addEventListener('click', () => { renderLoraOverlay(); el.loraoverlay.classList.add('open'); });
@@ -2923,6 +2959,7 @@ export function mountStudio(panel, jobbar) {
   function openOverlayInImmersive() {
     if (!root.classList.contains('st-immersive')) return;
     el.candoverlay.classList.add('open');
+    syncBottomHandle();
   }
   function setFabProgress(frac, label) {
     el.fabring.style.setProperty('--p', frac > 0 ? `${Math.round(frac * 100)}%` : '0%');
