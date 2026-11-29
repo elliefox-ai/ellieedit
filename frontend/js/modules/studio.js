@@ -668,16 +668,22 @@ export function mountStudio(panel, jobbar) {
     clampZoomPan(); applyZoom();
     syncLayerScale();
   }
-  // Scale the SECONDARY layer to the primary's displayed scale, so
-  // Before/Split compares at one scale instead of two: source and
-  // output aspects differ slightly, and img-a used to drive the frame
-  // while img-b merely contained itself in it. Both layers are
-  // explicitly sized and centered in the frame; the frame clips the
-  // overflow. Runs once both images' natural dims are known — fitFrame
-  // calls it, and each layer's load calls fitFrame, so whichever loads
-  // last sizes it. At idx 0 both layers hold the same image, so the
-  // two sizes coincide exactly. The layer assignment is unchanged
-  // (img-a stays the source/before, img-b the output/after); the Split
+  // The SECONDARY layer is stretched to exactly the primary's
+  // displayed box (the frame), so Before/Split compares feature
+  // against feature: with the shared width-scale of PR #32, source
+  // and output aspects differing slightly left the two layers at
+  // different displayed heights, both centered, so features drifted
+  // apart from the center and a face did not continue across the
+  // divider. The stretch is invisible at the small aspect
+  // differences involved. The box IS the frame, so there is no
+  // overflow to clip. sizeLayer sets object-fit: fill — the
+  // stylesheet's contain would letterbox the stretch away. The
+  // secondary no longer needs its natural dims, so it is sized
+  // unconditionally (no sW/sH guard): even before it loads it lands
+  // at the frame box, and its load re-fit only re-affirms it. At
+  // idx 0 both layers hold the same image, so the stretch is the
+  // identity there. The layer assignment is unchanged (img-a stays
+  // the source/before, img-b the output/after); the Split
   // left/right flip between stack and preview modes stays as-is.
   // Mask note: the mask canvas is sized to source(stack) and painting
   // maps frame-fraction → mask pixels, so alignment needs the frame
@@ -687,6 +693,8 @@ export function mountStudio(panel, jobbar) {
   // idx > 0 different-aspect sub-case, which was misaligned before.
   // (In a flow where the viewed entry isn't the run source, the mask
   // already belonged to an undisplayed image; that is unchanged.)
+  // The primary is untouched by the stretch (its box already equals
+  // the frame), so mask painting coordinates are unaffected.
   function syncLayerScale() {
     const primary = previewUrl ? el['img-a'] : el['img-b'];
     const secondary = previewUrl ? el['img-b'] : el['img-a'];
@@ -700,10 +708,13 @@ export function mountStudio(panel, jobbar) {
       img.style.left = '50%';
       img.style.top = '50%';
       img.style.transform = 'translate(-50%, -50%)';
+      // fill, not the stylesheet's contain: a stretched box whose
+      // aspect differs from the image's natural aspect would be
+      // letterboxed back by contain, undoing the stretch.
+      img.style.objectFit = 'fill';
     };
     sizeLayer(primary, pW * scale, pH * scale);
-    const sW = secondary.naturalWidth, sH = secondary.naturalHeight;
-    if (sW && sH) sizeLayer(secondary, sW * scale, sH * scale);
+    sizeLayer(secondary, fW, fH);
   }
   window.addEventListener('resize', fitFrame);
 
