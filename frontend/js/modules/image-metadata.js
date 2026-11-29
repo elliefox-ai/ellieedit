@@ -101,7 +101,14 @@ function summaryLine(d) {
   return parts.join(' · ');
 }
 
-function copyText(text, statusEl, textEl) {
+/** Copy text to the clipboard, in order, without expanding the
+ *  section: (a) the Clipboard API when available; (b) the legacy
+ *  `document.execCommand('copy')` from a temporary off-screen
+ *  textarea (the tailnet http connection is not a secure context,
+ *  so the API is absent there); (c) only if both fail, the manual
+ *  select-for-copy fallback — which needs visible text, so it asks
+ *  for it through `onNeedVisible` first. Never a silent no-op. */
+function copyText(text, statusEl, textEl, onNeedVisible) {
   if (!text) return;
   if (typeof navigator !== 'undefined' && navigator.clipboard
       && typeof navigator.clipboard.writeText === 'function') {
@@ -110,9 +117,33 @@ function copyText(text, statusEl, textEl) {
       () => { statusEl.textContent = 'copy failed — select the text manually'; });
     return;
   }
-  // No Clipboard API on this connection (tailnet http is not a secure
-  // context): select the prompt text so the user can copy it by hand.
-  // Never a silent no-op.
+  // No Clipboard API: try the legacy copy from a temporary textarea,
+  // positioned off-screen (never display:none — it must stay
+  // selectable), inside this user gesture. Removed immediately after,
+  // so there is no expansion and no visual flash.
+  if (typeof document !== 'undefined'
+      && typeof document.execCommand === 'function') {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    ta.style.top = '0';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    if (ok) {
+      statusEl.textContent = 'copied to clipboard';
+      return;
+    }
+    // else fall through to the manual-select fallback below
+  }
+  // Last resort: select the prompt text so the user can copy it by
+  // hand. The text must be visible to select, so the caller expands
+  // the section first (via onNeedVisible).
+  if (typeof onNeedVisible === 'function') onNeedVisible();
   const sel = window.getSelection && window.getSelection();
   if (sel && textEl) {
     const range = document.createRange();
@@ -184,14 +215,13 @@ export function renderPromptSection(container, data) {
   // that works WITHOUT expanding, and an expand/collapse toggle. The
   // body holds the settings line, the full prompt (with its own Show
   // more/less clamping) and the negative prompt. Collapsed by default
-  // on narrow screens (the 900px breakpoint the app already uses),
-  // expanded on wide ones; matchMedia absent (e.g. Node tests) means
-  // wide/expanded. A tap sticks for this viewer open only — nothing
+  // on all widths — the image comes first; the metadata expands only
+  // when asked. A tap sticks for this viewer open only — nothing
   // is persisted.
   if (data.prompt) {
-    const narrow = typeof window !== 'undefined' && window.matchMedia
-      && window.matchMedia('(max-width: 900px)').matches;
-    let expanded = !narrow;
+    // Collapsed by default on all widths (2026-11-28): the image
+    // comes first and the section takes one line until expanded.
+    let expanded = false;
     const body = document.createElement('div');
     body.className = 'pbody';
     const settings = settingsLine(data);
@@ -247,15 +277,17 @@ export function renderPromptSection(container, data) {
       syncToggle();
     });
     copy.addEventListener('click', () => {
-      // The manual-select fallback needs visible text to select, so
-      // a copy from the collapsed header expands the body first.
-      // (With the Clipboard API this is a no-op for the user — the
-      // copy itself is what matters, and the text is now in view.)
-      if (!expanded) {
-        expanded = true;
-        syncToggle();
-      }
-      copyText(data.prompt, status, promptBody);
+      // Copy without expanding: the Clipboard API and the
+      // execCommand fallback both copy with the body hidden. Only
+      // the last-resort manual-select fallback needs visible text,
+      // and copyText asks for it (via the callback) when that path
+      // is reached.
+      copyText(data.prompt, status, promptBody, () => {
+        if (!expanded) {
+          expanded = true;
+          syncToggle();
+        }
+      });
     });
     head.appendChild(copy);
     head.appendChild(status);
