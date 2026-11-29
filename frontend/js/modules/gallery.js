@@ -16,6 +16,7 @@ import { createSendMenu } from '../components/send-menu.js';
 import { askTag, loadTagMemory, recordTag, tagChips } from '../components/tag-picker.js';
 import { studioState } from './studio-state.js';
 import { planMarkBatch } from './marking-batch.js';
+import { loadBookmarks, saveBookmarks, toggleBookmark, loadLastDir, saveLastDir } from '../components/folder-memory.js';
 import { crumbsFor, joinDir, isBrowsableDir } from './gallery-path.js';
 import { bindViewerZoom } from './zoom-viewer.js';
 import { diffManifest, planManifestChange, pickSurvivor, scrollDeltaFor } from './gallery-scroll.js';
@@ -43,6 +44,23 @@ function panelHTML() {
     .gal-crumbs .crumb:hover { color: #e0e0f0; background: #22223a; }
     .gal-crumbs .crumb:last-child { color: #e0e0f0; font-weight: 600; }
     .gal-crumbs .csep { color: #4a4a6c; font-size: 12px; }
+    /* Folder bookmarks (2026-11-29): jump chips + a toggle for the
+       current folder, under the crumbs. */
+    .gal-bookmarks { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .gal-bookmarks .bmark {
+      background: transparent; border: 1px solid #4a4a6c; color: #8a8ab0; font-size: 12px;
+      padding: 4px 8px; min-height: 32px; cursor: pointer; border-radius: 4px;
+    }
+    .gal-bookmarks .bmark:hover { color: #e0e0f0; background: #22223a; }
+    .gal-bookmarks .bmark.cur { color: #e0e0f0; border-color: #7a6aaa; font-weight: 600; }
+    .gal-bookmarks .bmark .bx { color: #6c6c8e; margin-left: 6px; }
+    .gal-bookmarks .bmark .bx:hover { color: #e87a7a; }
+    .gal-bookmarks .bmark-toggle {
+      background: transparent; border: none; color: #8a8ab0; font-size: 12px;
+      padding: 6px 6px; min-height: 32px; cursor: pointer; border-radius: 4px;
+    }
+    .gal-bookmarks .bmark-toggle:hover { color: #e0e0f0; background: #22223a; }
+    .gal-bookmarks .bmark-toggle.on { color: #ffd479; }
     .gal-header select {
       background: #22223a; color: #d4d4e0; border: 1px solid #4a4a6c;
       border-radius: 4px; padding: 4px 8px; font-size: 12px; max-width: 220px;
@@ -178,6 +196,7 @@ function panelHTML() {
   <div class="gal-header">
     <h1>Gallery <span class="subtitle">— generated images</span></h1>
     <div class="gal-crumbs" data-id="crumbs"></div>
+    <div class="gal-bookmarks" data-id="bookmarks"></div>
     <select data-act="bank" title="Gallery bank — primary is the Comfy output folder; extra banks are read-only unless marked writable"></select>
     <select data-act="sort" title="Sort — server-side, applies to the whole folder listing and its paging">
       <option value="new">Newest first</option>
@@ -251,6 +270,7 @@ export class Gallery {
     this.el = {
       grid: panel.querySelector('[data-id="grid"]'),
       crumbs: panel.querySelector('[data-id="crumbs"]'),
+      bookmarks: panel.querySelector('[data-id="bookmarks"]'),
       status: panel.querySelector('[data-id="status"]'),
       selectBtn: panel.querySelector('[data-act="select-mode"]'),
       deleteBtn: panel.querySelector('[data-act="delete-mode"]'),
@@ -292,7 +312,11 @@ export class Gallery {
     }
     this.items = [];
     this.cursor = null;
-    this.dir = '';
+    // Folder bookmarks + last folder (2026-11-29): the last-opened
+    // folder is restored on reload ('' = root); bookmarks are plain
+    // folder paths in localStorage, bank-agnostic like the restore.
+    this.dir = loadLastDir();
+    this.bookmarks = loadBookmarks();
     this.bank = 'primary';
     this.sort = 'new';   // Chunk D: server-side sort (new|old|name|name_desc)
     this.banks = [];
@@ -330,6 +354,7 @@ export class Gallery {
     this.bindViewer();
     this.bindCrossModule();
     this.renderCrumbs();
+    this.renderBookmarks();
     this.syncManifest();
     this.reload();  // initial listing — never rely on syncManifest's changed-path
   }
@@ -395,7 +420,9 @@ export class Gallery {
     if (this.bank === bank) return;
     this.bank = bank;
     this.dir = '';
+    saveLastDir('');
     this.renderCrumbs();
+    this.renderBookmarks();
     this.reload();
   }
 
@@ -1075,11 +1102,54 @@ export class Gallery {
     });
   }
 
+  // Folder bookmarks + last folder (2026-11-29): a toggle for the
+  // current folder (not at root — the '/' crumb already is root) plus
+  // a jump chip per bookmark, each with a ✕ to remove it. The row stays
+  // empty at root with no bookmarks, so it adds no visual noise there.
+  renderBookmarks() {
+    const host = this.el.bookmarks;
+    if (!host) return;
+    host.innerHTML = '';
+    if (!this.bookmarks.length && !this.dir) return;
+    if (this.dir) {
+      const on = this.bookmarks.includes(this.dir);
+      const t = document.createElement('button');
+      t.className = 'bmark-toggle' + (on ? ' on' : '');
+      t.textContent = on ? '★ Bookmarked' : '☆ Bookmark this folder';
+      t.title = on ? 'Remove this folder from bookmarks' : 'Bookmark this folder';
+      t.addEventListener('click', () => {
+        this.bookmarks = toggleBookmark(this.bookmarks, this.dir);
+        saveBookmarks(this.bookmarks);
+        this.renderBookmarks();
+      });
+      host.appendChild(t);
+    }
+    for (const d of this.bookmarks) {
+      const b = document.createElement('button');
+      b.className = 'bmark' + (d === this.dir ? ' cur' : '');
+      b.title = d;
+      b.textContent = d;
+      const x = document.createElement('span');
+      x.className = 'bx'; x.textContent = '✕'; x.title = 'Remove bookmark';
+      x.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.bookmarks = toggleBookmark(this.bookmarks, d);
+        saveBookmarks(this.bookmarks);
+        this.renderBookmarks();
+      });
+      b.appendChild(x);
+      b.addEventListener('click', () => { this.setDir(d); });
+      host.appendChild(b);
+    }
+  }
+
   setDir(dir) {
     if (this.dir === dir) return;
     this.dir = dir;
+    saveLastDir(dir);
     this.lastSelKey = null;
     this.renderCrumbs();
+    this.renderBookmarks();
     this.reload();
   }
 
@@ -1430,6 +1500,9 @@ export class Gallery {
     if (this.bank !== bank || this.dir !== dir) {
       this.bank = bank;
       this.dir = dir;
+      saveLastDir(dir);
+      this.renderCrumbs();
+      this.renderBookmarks();
       await this.reload();
     }
     const match = (i) => relOf(i) === r.path && (i.bank || 'primary') === bank;
