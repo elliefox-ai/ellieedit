@@ -2161,9 +2161,11 @@ def test_stage4_viewer_image_metadata_pins():
     Library lightbox show embedded prompt metadata — parsed server-side
     by backend/image_metadata.py, fetched lazily when the viewer opens,
     never for grid thumbnails. Compact layout (2026-11-28): the section
-    sits BELOW the image, and on narrow screens it is a collapsed
-    header (summary + Copy + toggle) with the details in a hidden body.
-    Pins only — no browser in this environment.
+    sits BELOW the image, and it is a collapsed header (summary +
+    Copy + toggle) with the details in a hidden body, collapsed by
+    default on ALL widths — the image comes first; the metadata
+    expands only when asked. Copy works from the header without
+    expanding. Pins only — no browser in this environment.
     """
     HERE = Path(__file__).parent
     gallery = (HERE.parent / "frontend" / "js" / "modules" / "gallery.js").read_text()
@@ -2204,22 +2206,28 @@ def test_stage4_viewer_image_metadata_pins():
     assert library.count("await loadImageMetadata(") == 1
     assert "this._promptToken" in library
     # 4 — The section itself (compact layout, 2026-11-28): with prompt
-    # text it is a collapsed header + a hidden body on narrow screens.
-    # The header shows the "Prompt" label, a one-line model/steps/cfg/
-    # seed summary, ONE Copy button (it works without expanding), and
-    # an expand/collapse toggle; the body holds the settings line, the
-    # prompt (still clamped with Show more/less) and the negative.
+    # text it is a collapsed header + a hidden body, collapsed by
+    # default on ALL widths. The header shows the "Prompt" label, a
+    # one-line model/steps/cfg/seed summary, ONE Copy button (it works
+    # without expanding), and an expand/collapse toggle; the body holds
+    # the settings line, the prompt (still clamped with Show more/less)
+    # and the negative.
     assert "phead" in meta and "psummary" in meta and "pbody" in meta
     assert "function summaryLine(d)" in meta
-    assert "matchMedia('(max-width: 900px)')" in meta
+    # Collapsed by default on all widths — no viewport gate at all.
+    assert "matchMedia" not in meta
+    assert "let expanded = false;" in meta
     assert "'▾'" in meta and "'▴'" in meta
     assert "body.style.display = expanded ? '' : 'none'" in meta
     # Copy from the collapsed header: exactly one Copy button, wired to
-    # the prompt text, and it expands the body first so the
-    # select-for-manual-copy fallback has visible text to select.
+    # the prompt text, and it copies WITHOUT expanding — Clipboard API
+    # first, then the execCommand fallback from a temporary off-screen
+    # textarea; the old expand-before-copy block is gone, and only the
+    # last-resort manual-select fallback asks for visible text.
     assert meta.count("⧉ Copy prompt") == 1
-    assert "copyText(data.prompt, status, promptBody)" in meta
-    assert "expands the body first" in meta
+    assert "copyText(data.prompt, status, promptBody, () => {" in meta
+    assert "document.execCommand('copy')" in meta
+    assert "expands the body first" not in meta
     assert meta.count("if (!expanded)") == 1
     # The prompt's own Show more/less clamping is unchanged, as is the
     # negative prompt in its own smaller collapsible.
