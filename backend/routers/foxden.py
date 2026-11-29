@@ -445,6 +445,17 @@ def apply_edits(wf: dict, prompt: str, seed: int, width=None, height=None,
         wf[str(_next_id(wf))] = {"class_type": "SaveImage",
                         "inputs": {"images": [vae, 0],
                                    "filename_prefix": "ellieedit_tmp/foxden"}}
+    # Rewrite workflow-owned SaveImages to the same scratch prefix
+    # (2026-11-29): the Klein 4B edit graph carries its OWN SaveImage
+    # (node 142, bare prefix "foxden" — verified from a real output's
+    # embedded graph), so the injection above never fired for it and
+    # every Klein edit dropped a file in the output root (= Gallery
+    # root). The filename stem stays "foxden_…", so the reconcile
+    # filter (startswith "foxden_") and type=output acceptance are
+    # unaffected — only the subfolder moves, into the temp-managed tree.
+    for n in wf.values():
+        if n["class_type"] == "SaveImage":
+            n.setdefault("inputs", {})["filename_prefix"] = "ellieedit_tmp/foxden"
     validate_graph(wf)
     return wf
 
