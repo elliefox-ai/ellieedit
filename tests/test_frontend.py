@@ -659,6 +659,66 @@ def test_puppet_v15_gallery_banks_and_ux_wiring():
     assert 'Backspace' not in onkey
 
 
+def test_gallery_delete_mode_shift_click_range_select():
+    """Gallery delete mode (2026-11-29): shift-click marks the contiguous
+    range between the anchor (last plain-clicked item) and the shift-clicked
+    item, in the currently visible/filtered grid order — the same mark state
+    a plain click produces. No anchor behaves as a plain click."""
+    mods = HERE.parent / "frontend" / "js" / "modules"
+    gal = (mods / "gallery.js").read_text()
+    batch = (mods / "marking-batch.js").read_text()
+    # Pure range helper lives with the other delete-marking pure helpers.
+    assert "export function markRangeKeys(visibleKeys, anchorKey, targetKey)" in batch
+    assert "visibleKeys.indexOf(anchorKey)" in batch
+    assert "visibleKeys.slice(lo, hi + 1)" in batch
+    assert "import { planMarkBatch, toggleMark, markRangeKeys } from './marking-batch.js';" in gal
+    # Anchor is delete-mode-only state, separate from select-mode lastSelKey.
+    assert "this.lastMarkKey = null;  // shift-click range anchor for delete-marking" in gal
+    assert "this.lastSelKey = null;   // shift-click range anchor (keyOf)" in gal
+    # The range follows the anchor's toggle direction (2026-11-29): the
+    # plain click remembers its direction alongside the anchor, and the
+    # shift-click range applies that direction to the whole range — so
+    # unmarking the anchor then shift-clicking unmarks the range too.
+    assert "this.lastMarkDir = null;  // direction of the anchor's last plain-click toggle" in gal
+    assert "this.lastMarkDir = on;" in gal
+    # Visible order comes from the grid DOM as the user sees it: folder
+    # cards carry no dataset.path, so they can never enter a range.
+    assert "visibleMarkKeys() {" in gal
+    assert ".map(c => c.dataset.path)" in gal
+    assert ".filter(Boolean)" in gal
+    # One shared flip: plain clicks and range marks record the same state.
+    assert "setCellMarked(cell, key, on) {" in gal
+    assert "cell.classList.toggle('marked', on);" in gal
+    assert "this.markTouched.set(key, on);" in gal
+    # Delete-mode click handler: shift-click branch, then plain-click fallthrough.
+    branch = gal.split("if (this.deleteMode) {")[1].split("if (this.selectMode) {")[0]
+    assert "if (e.shiftKey && this.lastMarkKey) {" in branch
+    assert "markRangeKeys(this.visibleMarkKeys(), this.lastMarkKey, key)" in branch
+    # Range applies the anchor's direction (not always ON) and skips
+    # read-only-bank items.
+    assert "this.setCellMarked(c, k, this.lastMarkDir);" in branch
+    assert "this.setCellMarked(c, k, true);" not in branch
+    assert "if (it && it.writable === false) continue;" in branch
+    # Anchor is set only on the plain-click path, AFTER the shift branch —
+    # so a shift-click never moves the anchor, and a shift-click with no
+    # anchor (or an anchor no longer visible, range []) falls through to
+    # the plain-click toggle below it.
+    assert branch.index("markRangeKeys(this.visibleMarkKeys()") < branch.index("this.lastMarkKey = key")
+    assert "const on = toggleMark(cell.classList.contains('marked'));" in branch
+    assert "this.setCellMarked(cell, key, on);" in branch
+    assert branch.count("this.lastMarkKey = key") == 1
+    assert branch.count("this.lastMarkDir = on") == 1
+    # Anchor and direction are cleared together when the view changes or
+    # delete mode exits, so a stale anchor can never range-select across
+    # a reload/folder/exit.
+    assert gal.count("this.lastMarkKey = null") >= 3
+    assert gal.count("this.lastMarkDir = null") >= 3
+    # Delete mode still exits through the batched flush; queue/flush and
+    # non-delete-mode clicks are untouched.
+    assert "else { this.lastMarkKey = null; this.lastMarkDir = null; this.flushMarkBatch(); }" in gal
+    assert "planMarkBatch(this.pendingSet, this.markTouched)" in gal
+
+
 def test_puppet_v15_key_guards_shared():
     """Shortcut guards workorder: one shared helper, used by every
     document-level keydown handler with letter shortcuts; Backspace

@@ -1,5 +1,5 @@
 // Deferred marking batch planner (2026-10-08i) — pure helpers.
-import { planMarkBatch, toggleMark } from '../../frontend/js/modules/marking-batch.js';
+import { planMarkBatch, toggleMark, markRangeKeys } from '../../frontend/js/modules/marking-batch.js';
 
 let failures = 0;
 function eq(actual, expected, label) {
@@ -29,6 +29,24 @@ eq(planMarkBatch(manifest, taps), { toAdd: ['z.png'], toRemove: [] },
   'tap toggle cycle nets to a single add');
 eq(planMarkBatch(manifest, new Map()), { toAdd: [], toRemove: [] }, 'no touches, no writes');
 eq([toggleMark(false), toggleMark(true)], [true, false], 'toggleMark flips');
+
+// ── markRangeKeys: shift-click range in visible grid order ──────────────
+const vis = ['a.png', 'b.png', 'c.png', 'd.png', 'e.png'];
+eq(markRangeKeys(vis, 'b.png', 'd.png'), ['b.png', 'c.png', 'd.png'],
+  'forward range is inclusive of both ends');
+eq(markRangeKeys(vis, 'd.png', 'b.png'), ['b.png', 'c.png', 'd.png'],
+  'reverse range returns the same slice in visible order');
+eq(markRangeKeys(vis, 'c.png', 'c.png'), ['c.png'],
+  'anchor == target is the single item');
+eq(markRangeKeys(vis, 'a.png', 'e.png'), vis, 'full-grid range');
+eq(markRangeKeys(vis, null, 'd.png'), [], 'no anchor → empty (caller falls back to plain click)');
+eq(markRangeKeys(vis, 'b.png', 'gone.png'), [], 'target not visible → empty');
+eq(markRangeKeys(vis, 'gone.png', 'd.png'), [], 'anchor no longer visible → empty');
+eq(markRangeKeys([], 'a.png', 'b.png'), [], 'empty grid → empty');
+// Visible order is the caller's order, not sorted order: a filtered grid
+// (e.g. tag/search) passes only what the user sees, in that order.
+eq(markRangeKeys(['e.png', 'b.png', 'a.png'], 'e.png', 'a.png'),
+  ['e.png', 'b.png', 'a.png'], 'range follows the given visible order, not sort order');
 
 if (failures) { console.error(`${failures} failures`); process.exit(1); }
 console.log('marking-batch: all green');
