@@ -1470,11 +1470,12 @@ def test_stage4_compare_scale_header_pins():
     """Compare scale + header bar + no badge (2026-11-17, Alexander):
     source and output aspects differ slightly, so Before/Split compared
     at two scales — the frame is now sized from the primary layer and
-    the secondary is explicitly sized to the primary's displayed scale,
-    centered and clipped. The Result/Before/Split bar moved from the
-    frame to the header so it stops overlaying the image. The filename
-    badge overlay is gone (the name already lives in the header chip;
-    dims/seed stay in the Provenance tab)."""
+    the secondary is stretched to exactly the primary's displayed box
+    (the frame), centered, so features line up across the divider.
+    The Result/Before/Split bar moved from the frame to the header so
+    it stops overlaying the image. The filename badge overlay is gone
+    (the name already lives in the header chip; dims/seed stay in the
+    Provenance tab)."""
     studio = (Path(__file__).parent.parent / "frontend" / "js" / "modules" / "studio.js").read_text()
     # frame sized from the PRIMARY layer (output in stack mode, candidate
     # preview while previewing) — not unconditionally from img-a
@@ -1490,6 +1491,17 @@ def test_stage4_compare_scale_header_pins():
     assert "const scale = fW / pW;" in studio
     assert "img.style.transform = 'translate(-50%, -50%)';" in studio
     assert '.st-frame img[data-id="img-a"] { position: absolute; max-width: none; max-height: none; }' in studio
+    # Stretch-to-match (2026-11-28, Alexander): the shared width-scale
+    # still drifted when aspects differed, so the secondary is now
+    # stretched to exactly the frame box (fW × fH) — not its own
+    # natural dims × scale — with object-fit fill, or the
+    # stylesheet's contain would letterbox the stretch away; no
+    # natural-dims guard gates it any more
+    sync = studio.split("function syncLayerScale()")[1].split("window.addEventListener('resize', fitFrame);")[0]
+    assert "sizeLayer(secondary, fW, fH);" in sync
+    assert "img.style.objectFit = 'fill';" in sync
+    assert "sizeLayer(secondary, sW * scale, sH * scale);" not in sync
+    assert "const sW = secondary.naturalWidth" not in sync
     # showCurrent listens on both layers' loads; the complete guard is on
     # img-b (the primary in stack mode — showCurrent nulls previewUrl)
     show = studio.split("function showCurrent()")[1].split("function syncComparer()")[0]
