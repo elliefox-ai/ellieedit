@@ -47,14 +47,37 @@ WORKFLOW_FILES = {"klein": "klein_gen_basic.json",           # Klein 9B generate
                   "qwen21": "qwen21_gen_basic.json",
                   "moss": "moss_gen_basic.json",
                   "moss-edit": "moss_edit_basic.json",      # MOSS edit (patch adapter)
-                  "klein-9b-mask": "klein_9b_mask.json"}    # Klein 9B inpaint/outpaint (uncrop LoRA)
+                  "klein-9b-mask": "klein_9b_mask.json",    # Klein 9B inpaint/outpaint (uncrop LoRA)
+                  "klein_9b_v2": "klein_9b_v2.json"}        # "Klein 9B v2": two references + Rescale/Resize
+# Per-workflow capabilities (2026-12-03). Explicit, small, opt-in: a workflow
+# with NO entry keeps every pre-existing rule (single-image adoption, w/h
+# skipped on latent sites under img2img, ReferenceLatent stripped unless
+# `reference`). Served per workflow by GET /config as `caps`.
+#   refs             reference slots the graph carries. >= 2: BOTH references
+#                    are required, and the input images adopt the graph's
+#                    LoadImage nodes BY ROLE (reference 1 = the LoadImage
+#                    feeding the FIRST ReferenceLatent in the conditioning
+#                    chain, reference 2 = the next) — never a spliced one.
+#   scale_mode       the graph has a Rescale/Resize latent switch (the switch
+#                    feeding the KSampler, when its on_true is the I2I
+#                    switch), driven by GenerateBody.scale_mode.
+#   always_reference ReferenceLatent nodes survive every mode, whatever
+#                    GenerateBody.reference says.
+WORKFLOW_CAPS = {
+    "klein_9b_v2": {"refs": 2, "scale_mode": True, "always_reference": True},
+}
 # Model/edit variants per family (§10 review 12:44): the workflow list stays
 # short — the UI offers a model toggle + edit toggle for families that have
 # them, and composes the concrete workflow id from the selection.
 WORKFLOW_FAMILIES = {
     "klein": {
         "models": {"9b": {"gen": "klein", "edit": "klein"},
-                   "4b": {"gen": "klein-4b", "edit": "klein-4b"}},   # edit = same graph, denoise-gated
+                   "4b": {"gen": "klein-4b", "edit": "klein-4b"},   # edit = same graph, denoise-gated
+                   # "Klein 9B v2" (2026-12-03): one two-reference graph under
+                   # both roles — the edit role is what enables the Edit
+                   # toggle; the references ride in every mode regardless
+                   # (WORKFLOW_CAPS always_reference)
+                   "9b-v2": {"gen": "klein_9b_v2", "edit": "klein_9b_v2"}},
     },
     "moss": {
         "models": {"turbo": {"gen": "moss", "edit": "moss-edit"}},
@@ -316,8 +339,106 @@ def wire_denoise(wf: dict, denoise: float) -> str | None:
     return None
 
 
-def inject_input_image(wf: dict, name: str) -> None:
-    """img2img input wiring, two graph shapes:
+def workflow_caps(name: str | None) -> dict:
+    """Capabilities for a workflow id (legacy aliases resolve). {} for an
+    unknown or unregistered id: every default rule holds."""
+    if not isinstance(name, str):
+        return {}
+    return WORKFLOW_CAPS.get(WORKFLOW_FAMILY_ALIASES.get(name, name), {})
+
+
+def _ref_chain(wf: dict) -> list[str]:
+    """ReferenceLatent nodes in chain order: the head is the one whose
+    conditioning does not come from another ReferenceLatent; each next is
+    the node the previous one feeds. [] unless there is exactly one head."""
+    refs = {k for k, n in wf.items() if n["class_type"] == "ReferenceLatent"}
+    fed_by = {}              # ReferenceLatent id -> the one feeding its conditioning
+    for k in refs:
+        c = wf[k]["inputs"].get("conditioning")
+        if is_link(c) and c[0] in refs:
+            fed_by[k] = c[0]
+    heads = [k for k in refs if k not in fed_by]
+    if len(heads) != 1:
+        return []
+    chain, cur = [], heads[0]
+    while cur is not None and cur not in chain:
+        chain.append(cur)
+        cur = next((k for k, up in fed_by.items() if up == cur), None)
+    return chain
+
+
+def _upstream_class(wf: dict, start: str, class_type: str) -> str | None:
+    """First node of `class_type` reached walking inputs upstream from
+    `start` (breadth-first, insertion order). None when there is none."""
+    seen, frontier = set(), [start]
+    while frontier:
+        nid = frontier.pop(0)
+        if nid in seen or nid not in wf:
+            continue
+        seen.add(nid)
+        if wf[nid]["class_type"] == class_type:
+            return nid
+        frontier += [v[0] for v in wf[nid]["inputs"].values() if is_link(v)]
+    return None
+
+
+def _ref_image_slots(wf: dict) -> list[str]:
+    """LoadImage id feeding each ReferenceLatent in chain order, walked up
+    the latent link (LoadImage -> [resize] -> VAEEncode -> ReferenceLatent).
+    Slots whose latent link is missing or leads to no LoadImage are skipped."""
+    out = []
+    for rid in _ref_chain(wf):
+        lat = wf[rid]["inputs"].get("latent")
+        src = _upstream_class(wf, lat[0], "LoadImage") if is_link(lat) else None
+        if src is not None:
+            out.append(src)
+    return out
+
+
+_LATENT_SWITCH = "Switch latent [Crystools]"
+
+
+def _is_latent_switch(wf: dict, nid) -> bool:
+    """A Crystools latent switch carrying a literal `boolean` — the only
+    kind apply_edits drives (a `boolean` written into a node without the
+    widget would change the graph's shape, not flip it)."""
+    n = wf.get(nid) if isinstance(nid, str) else None
+    return bool(n and n.get("class_type") == _LATENT_SWITCH
+                and isinstance((n.get("inputs") or {}).get("boolean"), bool))
+
+
+def _latent_switches(wf: dict) -> tuple[str | None, str | None]:
+    """(scale_switch, i2i_switch): the latent switches behind the KSampler's
+    latent_image, found structurally — never by node id or title.
+
+    The switch feeding the sampler is the denoise-gated I2I switch — UNLESS
+    its on_true is another latent switch: then the OUTER one is the
+    Rescale/Resize switch (on_true = the I2I path, on_false = an empty
+    latent at a literal size) and the INNER one the I2I switch (Klein 9B v2,
+    2026-12-03). A single-switch graph keeps its one switch as the I2I
+    switch, exactly as before (klein-4b). Either id is None when absent."""
+    li = None
+    for k, n in wf.items():
+        if (n.get("class_type") == "KSampler"
+                and is_link((n.get("inputs") or {}).get("latent_image"))):
+            li = n["inputs"]["latent_image"][0]
+    if not _is_latent_switch(wf, li):
+        return None, None
+    on_true = wf[li]["inputs"].get("on_true")
+    if is_link(on_true) and _is_latent_switch(wf, on_true[0]):
+        return li, on_true[0]
+    return None, li
+
+
+def inject_input_image(wf: dict, name: str, name2: str | None = None,
+                       multi_ref: bool = False) -> None:
+    """img2img input wiring, three graph shapes:
+    - multi_ref (caps refs >= 2, 2026-12-03): adopt the graph's LoadImage
+      nodes BY ROLE — reference 1 is the one feeding the first ReferenceLatent
+      in the conditioning chain, reference 2 the next. Never splices for
+      these workflows: a spliced VAEEncode would take over
+      KSampler.latent_image and route around both the I2I and the
+      Rescale/Resize switches.
     - t2i baseline (klein/krea2, no LoadImage): inject LoadImage ->
       VAEEncode -> sampler.latent_image, replacing the EmptyFlux2LatentImage
       link. The VAE is the one the graph already decodes with.
@@ -326,6 +447,17 @@ def inject_input_image(wf: dict, name: str) -> None:
       adopt it — repoint its image at the upload so every consumer follows.
       Re-injecting here would desync the reference consumers."""
     loads = [k for k, n in wf.items() if n["class_type"] == "LoadImage"]
+    if multi_ref:
+        # Two-reference workflow: adopt by role or refuse. NEVER fall
+        # through to the single-image rules below — a splice here would
+        # bypass both latent switches.
+        slots = _ref_image_slots(wf)
+        if len(slots) < 2 or not name2:
+            raise HTTPException(400, "workflow needs two reference slots "
+                                     "(a LoadImage -> ReferenceLatent chain)")
+        wf[slots[0]]["inputs"]["image"] = name
+        wf[slots[1]]["inputs"]["image"] = name2
+        return
     if len(loads) == 1:
         wf[loads[0]]["inputs"]["image"] = name
         return
@@ -351,11 +483,30 @@ def inject_input_image(wf: dict, name: str) -> None:
 def apply_edits(wf: dict, prompt: str, seed: int, width=None, height=None,
                 loras=(), steps=None, denoise: float = 1.0,
                 input_image: str | None = None,
-                use_reference: bool | None = None) -> dict:
+                use_reference: bool | None = None,
+                input_image2: str | None = None,
+                scale_mode: str = "rescale",
+                workflow: str | None = None) -> dict:
     """Return an edited DEEP COPY. LoRAs chain loader -> l1 -> l2 -> guider.
     `denoise` is always supplied (default 1.0); wire_denoise decides whether
-    the graph consumes it. `input_image` switches to img2img."""
+    the graph consumes it. `input_image` switches to img2img.
+    `workflow` names the registry entry whose caps (WORKFLOW_CAPS) relax the
+    default rules — `input_image2` (reference 2) and `scale_mode`
+    ("rescale" | "resize") act only on a workflow carrying the matching
+    cap; None keeps every default."""
     wf = copy.deepcopy(wf)
+    caps = workflow_caps(workflow)
+    # A two-reference workflow needs BOTH references: left unset, its
+    # LoadImage nodes fall back to the images baked into the graph — never
+    # what a caller meant to render. The order is fixed: input_image is
+    # reference 1, input_image2 is reference 2.
+    if caps.get("refs", 0) >= 2:
+        missing = [label for label, v in (
+            ("input_image (reference 1)", input_image),
+            ("input_image2 (reference 2)", input_image2)) if not v]
+        if missing:
+            raise HTTPException(400, f"{workflow} needs two references; "
+                                     f"missing: {', '.join(missing)}")
     s = find_slots(wf)
     pid, pkey = s["prompt"]
     wf[pid]["inputs"][pkey] = prompt
@@ -384,7 +535,8 @@ def apply_edits(wf: dict, prompt: str, seed: int, width=None, height=None,
         prev = [nid, 0]
     wf[s["guider"]]["inputs"]["model"] = prev
     if input_image:
-        inject_input_image(wf, name=input_image)
+        inject_input_image(wf, name=input_image, name2=input_image2,
+                           multi_ref=caps.get("refs", 0) >= 2)
     # Reference-free runs (klein astronaut bug 2026-11-21 + Alexander's
     # rule: reference conditioning is EDIT machinery — Generate with an
     # input at denoise<1 is pure latent-start, never reference). klein
@@ -393,30 +545,46 @@ def apply_edits(wf: dict, prompt: str, seed: int, width=None, height=None,
     # Strip the latent link unless explicitly requested: ReferenceLatent
     # without a latent input passes conditioning through.
     want_ref = use_reference if use_reference is not None else bool(input_image)
-    if not want_ref:
+    # always_reference graphs (caps, 2026-12-03 — klein_9b_v2) keep their
+    # reference conditioning in EVERY mode: the references are the product,
+    # not edit machinery.
+    if not want_ref and not caps.get("always_reference"):
         for k, n in wf.items():
             if n["class_type"] == "ReferenceLatent" and is_link(
                     n["inputs"].get("latent")):
                 del n["inputs"]["latent"]
-    # Denoise-gated I2I switch (klein-4b 2026-11-17): a Crystools latent switch
-    # with a literal `boolean` selects I2I (on_true=VAEEncode) vs empty latent.
-    # Operator rule: denoise 1.0 -> t2i (false); denoise < 1.0 -> I2I (true),
-    # which then REQUIRES an input image.
-    # must feed the sampler's latent_image to count
-    li = None
-    for k, n in wf.items():
-        if n["class_type"] == "KSampler" and is_link(n["inputs"].get("latent_image")):
-            li = n["inputs"]["latent_image"][0]
-    switches = [k for k, n in wf.items()
-                if n["class_type"] == "Switch latent [Crystools]"
-                and k == li
-                and isinstance(n["inputs"].get("boolean"), bool)]
-    if len(switches) == 1:
+    # Latent switches behind the KSampler (klein-4b 2026-11-17, Klein 9B v2
+    # 2026-12-03): _latent_switches names the I2I switch and, when the
+    # sampler's switch nests another one, the Rescale/Resize switch outside
+    # it. A single-switch graph is driven exactly as before.
+    # Operator rule for the I2I switch: denoise 1.0 -> t2i (false);
+    # denoise < 1.0 -> I2I (true), which then REQUIRES an input image.
+    scale_sw, i2i_sw = _latent_switches(wf)
+    if i2i_sw is not None:
         want_i2i = denoise < 1.0
         if want_i2i and not input_image:
             raise HTTPException(400, "denoise < 1.0 needs an input image "
                                      "for this workflow")
-        wf[switches[0]]["inputs"]["boolean"] = want_i2i
+        wf[i2i_sw]["inputs"]["boolean"] = want_i2i
+    # Rescale / Resize (caps scale_mode). Effective scale is "resize" ONLY
+    # when asked for AND denoise >= 1.0: under img2img the output latent is
+    # the encoded input, so a resize request there is inert and rescale
+    # holds. The scale switch is driven only where the cap says so; the
+    # graph's baked value stands everywhere else.
+    #   rescale -> true: the output takes reference 1's fitted dims; every
+    #              size input is left alone.
+    #   resize  -> false, and the body's width/height go to the empty latent
+    #              on on_false — the ONE case an input-image run takes a
+    #              literal size (the generic rule above skipped it).
+    if scale_sw is not None and caps.get("scale_mode"):
+        resize = scale_mode == "resize" and denoise >= 1.0
+        wf[scale_sw]["inputs"]["boolean"] = not resize
+        off = wf[scale_sw]["inputs"].get("on_false")
+        if resize and width is not None and is_link(off):
+            tgt = wf[off[0]]["inputs"]
+            if isinstance(tgt.get("width"), int) and isinstance(tgt.get("height"), int):
+                tgt["width"] = snap16(width)
+                tgt["height"] = snap16(height)
     wire_denoise(wf, denoise)
     # Link-driven sizes: no literal width/height latent sites, but exactly one
     # INTConstant feeding the size chain (klein-4b): write it as a square size.
@@ -489,7 +657,10 @@ def config():
                        "family": next((f for f, fd in WORKFLOW_FAMILIES.items()
                                        if any((WORKFLOW_FAMILY_ALIASES.get(k, k)) in mv.values()
                                               for mv in fd["models"].values())),
-                                      k)}
+                                      k),
+                       # per-workflow capabilities (WORKFLOW_CAPS, 2026-12-01):
+                       # {} = every default rule applies
+                       "caps": WORKFLOW_CAPS.get(k, {})}
                       for k, v in WORKFLOW_FILES.items()],
         "families": WORKFLOW_FAMILIES,
         "default_workflow": "klein",
@@ -534,6 +705,17 @@ class GenerateBody(BaseModel):
     # Stored in recent/presets/Reuse either way.
     denoise: float = 1.0
     input_image: str | None = None          # name from /inputs or /upload (img2img)
+    # Second reference (2026-12-03): reference 2 of a caps refs >= 2 workflow,
+    # adopted by the LoadImage feeding its second ReferenceLatent. REQUIRED
+    # there (a missing one is a 400); unread by every other workflow. Same
+    # name rules as input_image, and it needs input_image — the order is
+    # fixed: input_image is reference 1.
+    input_image2: str | None = None
+    # Latent sizing for caps scale_mode workflows (2026-12-03):
+    # "rescale" (default — the output takes reference 1's fitted dims) |
+    # "resize" (width/height size the Resize latent, at denoise 1.0 only —
+    # img2img always rescales). Inert for every other workflow.
+    scale_mode: str = "rescale"
     # Recipe parent (issue #14 A1): the gallery path of the image sent to
     # FoxDen as its input, so the new render's provenance record can link
     # back to the source image's record. Set by the frontend on receive.
@@ -658,9 +840,11 @@ def save_outputs(body: SaveOutputsBody):
 
 @router.post("/generate")
 def generate(body: GenerateBody):
-    log.info("generate: workflow=%s denoise=%s input_image=%s parent_image=%s",
+    log.info("generate: workflow=%s denoise=%s input_image=%s "
+             "input_image2=%s scale_mode=%s parent_image=%s",
              body.workflow, body.denoise,
              "<set>" if body.input_image else None,
+             "<set>" if body.input_image2 else None, body.scale_mode,
              "<set>" if body.parent_image else None)
     if not body.prompt.strip():
         raise HTTPException(400, "prompt is empty")
@@ -673,6 +857,16 @@ def generate(body: GenerateBody):
         if (not n.strip() or len(n) > 255 or n.startswith("/") or ".." in n.split("/")
                 or ":" in n):
             raise HTTPException(400, "invalid input_image name")
+    if body.input_image2 is not None:
+        n = body.input_image2.replace("\\", "/")
+        if (not n.strip() or len(n) > 255 or n.startswith("/") or ".." in n.split("/")
+                or ":" in n):
+            raise HTTPException(400, "invalid input_image2 name")
+    if body.input_image2 and not body.input_image:
+        raise HTTPException(400, "input_image2 needs input_image "
+                                 "(reference 1 comes first)")
+    if body.scale_mode not in ("rescale", "resize"):
+        raise HTTPException(400, "scale_mode must be rescale or resize")
     if body.parent_image is not None:
         n = body.parent_image.replace("\\", "/")
         if (not n.strip() or len(n) > 255 or n.startswith("/") or ".." in n.split("/")
@@ -689,7 +883,9 @@ def generate(body: GenerateBody):
     seed = body.seed if body.seed is not None else random.randrange(2 ** 31)
     wf = apply_edits(load_workflow(body.workflow), body.prompt, seed,
                      body.width, body.height, body.loras, body.steps,
-                     body.denoise, body.input_image, body.reference)
+                     body.denoise, body.input_image, body.reference,
+                     input_image2=body.input_image2, scale_mode=body.scale_mode,
+                     workflow=body.workflow)
     try:
         status, resp = _json(
             "/prompt", data=json.dumps({"prompt": wf}).encode(),
@@ -712,6 +908,7 @@ def generate(body: GenerateBody):
         "loras": [lo.model_dump() for lo in body.loras],
         "suspended_loras": [lo.model_dump() for lo in body.suspended_loras],
         "denoise": body.denoise, "input_image": body.input_image,
+        "input_image2": body.input_image2, "scale_mode": body.scale_mode,
         "parent_image": body.parent_image,
         "submitted": time.time(),
     }
@@ -831,6 +1028,13 @@ def _log_recent(pid: str, images: list[dict]) -> None:
     entry["suspended_loras"] = meta.get("suspended_loras", [])
     entry["denoise"] = meta.get("denoise", 1.0)
     entry["input_image"] = meta.get("input_image")
+    # Two-reference / scale-mode fields (2026-12-01) are recorded only where
+    # they mean something: a second reference when one was sent, the scale
+    # mode only for a workflow whose caps carry scale_mode.
+    if meta.get("input_image2"):
+        entry["input_image2"] = meta["input_image2"]
+    if workflow_caps(meta.get("workflow")).get("scale_mode"):
+        entry["scale_mode"] = meta.get("scale_mode") or "rescale"
     entry.update(prompt_id=pid, ts=int(time.time()),
                  outputs=[{"filename": i["filename"],
                            "subfolder": i.get("subfolder", ""),
@@ -862,7 +1066,9 @@ def _log_recent(pid: str, images: list[dict]) -> None:
             width=meta.get("width"), height=meta.get("height"),
             loras=meta.get("loras"), denoise=meta.get("denoise"),
             input_image=meta.get("input_image"),
-            parent_image=meta.get("parent_image"))
+            parent_image=meta.get("parent_image"),
+            extra={k: entry[k] for k in ("input_image2", "scale_mode")
+                   if k in entry})
 
 
 def _read_rows() -> list[dict]:
@@ -1015,6 +1221,19 @@ def _meta_from_graph(graph) -> dict:
                 meta["denoise"] = float(dn)
             if n.get("class_type") == "LoadImage" and isinstance(n["inputs"].get("image"), str):
                 meta["input_image"] = n["inputs"]["image"]
+        # Two-reference graphs (2026-12-03): recover BY ROLE, so a reconciled
+        # render's Reuse settings name both references (the loop above left
+        # the last LoadImage in input_image) and the scale mode the switch
+        # was left on.
+        slots = _ref_image_slots(graph)
+        if len(slots) >= 2:
+            meta["input_image"] = graph[slots[0]]["inputs"].get("image")
+            meta["input_image2"] = graph[slots[1]]["inputs"].get("image")
+            scale_sw, _i2i_sw = _latent_switches(graph)
+            if scale_sw is not None:
+                meta["scale_mode"] = ("rescale"
+                                      if graph[scale_sw]["inputs"]["boolean"]
+                                      else "resize")
         for nid in sorted((k for k, n in graph.items() if k.isdigit()
                            and n.get("class_type") == "LoraLoaderModelOnly"),
                           key=int):
@@ -1110,7 +1329,9 @@ def reconcile(force: bool = False):
                         width=r.get("width"), height=r.get("height"),
                         loras=r.get("loras"), denoise=r.get("denoise"),
                         input_image=r.get("input_image"),
-                        extra={"reconciled": True})
+                        extra={"reconciled": True,
+                               **{k: r[k] for k in ("input_image2", "scale_mode")
+                                  if r.get(k)}})
         deliver = [o for r in fresh for o in r["outputs"]]
         deliver += [o for r in rows[-DELIVER_BACKFILL:]
                     for o in r.get("outputs", [])]

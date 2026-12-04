@@ -46,6 +46,13 @@ export function normalizeState(raw) {
   if (num(r.steps) !== null) out.steps = num(r.steps);
   if (num(r.size_idx) !== null) out.size_idx = Math.min(3, Math.max(0, Math.trunc(num(r.size_idx))));
   if (typeof r.input_image === 'string' && r.input_image) out.input_image = r.input_image;
+  // Second reference + Scale toggle (2026-12-03): optional pass-through.
+  // input_image2 is reference 2's ComfyUI input name (a recipe field);
+  // scale_mode is the Scale segmented control ('rescale' | 'resize').
+  // Present only when saved and valid — old presets and `_last` need no
+  // migration, and the form's default (rescale) applies wherever absent.
+  if (typeof r.input_image2 === 'string' && r.input_image2) out.input_image2 = r.input_image2;
+  if (r.scale_mode === 'rescale' || r.scale_mode === 'resize') out.scale_mode = r.scale_mode;
   // Model/mode (studio wishlist §6a): the toggles a family was last used
   // with, so _last and presets restore them instead of resetting to the
   // first model / generate. Absent when never saved (old states).

@@ -164,6 +164,9 @@ function panelHTML() {
     .st-src-promote{min-width:60px;font-size:22px;background:#161628;border:1px solid #4a4a6c;border-radius:8px;color:#b39ae0}
     .st-src-up{position:absolute;top:2px;left:2px;width:44px;height:44px;display:grid;place-items:center;background:#161628cc;border-radius:50%;font-size:16px;color:#b39ae0}
     .st-src-x{position:absolute;top:2px;right:2px;width:44px;height:44px;display:grid;place-items:center;background:#161628cc;border-radius:50%;font-size:14px;color:#fff}
+    /* Reference 2 slot (2026-12-03, caps refs >= 2): the source slot's box,
+       with a caption strip naming it. */
+    .st-srclab{position:absolute;left:0;right:0;bottom:0;padding:1px 2px;font-size:10px;line-height:14px;text-align:center;letter-spacing:.04em;text-transform:uppercase;background:rgba(15,15,26,.85);color:#b39ae0;pointer-events:none}
     /* ---- right rail ---- */
     .st-rail { flex: 0 0 330px; min-width: 0; overflow: hidden; background: #12121f; border-left: 1px solid #2a2a44; display: flex; flex-direction: column; min-height: 0; }
     .st-verbswitch { display: flex; margin: 12px; background: #161628; border: 1px solid #4a4a6c; border-radius: 8px; overflow: hidden; }
@@ -471,6 +474,14 @@ function panelHTML() {
             <label>Denoise <span data-id="dval">1.00</span></label>
             <input type="range" data-id="denoise" min="0.1" max="1" step="0.05" value="1" aria-label="Denoise">
             <span class="st-hintline">&lt;1 uses the working image as the img2img input</span>
+            <div class="st-segrow" data-id="scalerow" hidden
+              title="Rescale: the output takes the fitted size of Reference 1. Resize: the size picker sets the output size (img2img — denoise below 1 — always rescales).">
+              <span class="st-seglab">Scale</span>
+              <span class="st-seg" data-id="seg-scale" role="group" aria-label="Scale">
+                <button type="button" data-s="rescale" class="on">Rescale</button>
+                <button type="button" data-s="resize">Resize</button>
+              </span>
+            </div>
             <label style="margin-top:14px">Batch count</label>
             <div class="st-pips" data-id="pips" role="slider" aria-label="Batch count 1 to 4"
               aria-valuemin="1" aria-valuemax="${BATCH_MAX}" aria-valuenow="1" tabindex="0"
@@ -607,7 +618,7 @@ export function mountStudio(panel, jobbar) {
     'strip', 'cands', 'wf', 'segrow', 'seg-model', 'seg-model-lab', 'seg-edit', 'prompt', 'promptmode', 'prompt-wrap', 'motley-wrap',
     'motley-mode', 'motley-genre', 'motley-count', 'motley-seed', 'motley-reroll', 'motley-preview',
     'aspects', 'size', 'sizeval', 'seed', 'lock', 'dice',
-    'denoise', 'dval', 'pips', 'batchval', 'lcount', 'loraui', 'lorapop',
+    'denoise', 'dval', 'scalerow', 'seg-scale', 'pips', 'batchval', 'lcount', 'loraui', 'lorapop',
     'preset-pick', 'preset-save', 'preset-del', 'reuse', 'save-all', 'saveall',
     'mmodel', 'mprompt', 'mdenoise', 'mdenoise-val', 'mseed', 'mrandom',
     'mask', 'mask-paint', 'mask-erase', 'brush', 'mask-clear', 'mask-undo', 'mask-hide', 'mask-last',
@@ -624,6 +635,13 @@ export function mountStudio(panel, jobbar) {
   let batch = 1;
   let busy = false;
   let aspect = 'landscape', sizeIdx = 1;
+  // Reference 2 + Scale toggle (2026-12-03): only workflows whose /config
+  // caps ask for them show the controls (see capsOf/curCaps next to
+  // composeWorkflow). The working image is reference 1; ref2 is the second
+  // slot — the picked File itself, handed to ComfyUI by prepareInput2. It is
+  // session-only: a File cannot outlive the tab.
+  let ref2 = null;               // { file, name, url } | null
+  let scaleMode = 'rescale';     // caps scale_mode: 'rescale' | 'resize'
   let allLoras = [];
   let wfDefs = [];            // config workflow entries ({id, available, edit})
   const pins = createPins();
@@ -1405,6 +1423,37 @@ export function mountStudio(panel, jobbar) {
     }
     filePick.click();
   }
+  // Reference 2 slot state (caps refs >= 2, 2026-12-03): the picked File
+  // itself. Reference order is selection order — the working image is
+  // reference 1, this slot is reference 2; no roles, no swap. The blob URL
+  // is revoked on replace/clear, like every stack URL.
+  function setRef2(v) {
+    if (ref2 && ref2.url) URL.revokeObjectURL(ref2.url);
+    ref2 = v;
+    renderCandidates();
+  }
+  // Reference 2 upload: the picked file lands in the slot and is handed to
+  // ComfyUI by prepareInput2 at run time — straight to the ComfyUI input
+  // dir, never the working-image store. Same busy guard and same-file
+  // re-pick as the source picker above.
+  let filePick2 = null;
+  function pickRef2() {
+    if (!filePick2) {
+      filePick2 = document.createElement('input');
+      filePick2.type = 'file'; filePick2.accept = 'image/*';
+      filePick2.style.display = 'none';
+      filePick2.addEventListener('change', () => {
+        const f = filePick2.files && filePick2.files[0];
+        filePick2.value = '';
+        if (!f) return;
+        if (busy) return;   // same busy guard as pickSource: a mid-run pick changes the references under the run
+        setRef2({ file: f, name: f.name || 'reference-2', url: URL.createObjectURL(f) });
+        say(`reference 2: ${ref2.name}`);
+      });
+      panel.appendChild(filePick2);
+    }
+    filePick2.click();
+  }
   // Advance the viewed candidate to the working image (multi-stage work):
   // the result becomes the source for the next mask edit. Explicit only —
   // never automatic — so several attempts at one fix stay possible.
@@ -1440,6 +1489,12 @@ export function mountStudio(panel, jobbar) {
     studioState().set(c.path, 'foxden-output', { name: entry.name });
     if (verb === 'mask') initMaskForSource();
     say(`working image: ${entry.name}`);
+  }
+  // Caption strip naming the Reference 2 slot (see .st-srclab).
+  function srcLabel(text) {
+    const l = document.createElement('span');
+    l.className = 'st-srclab'; l.textContent = text;
+    return l;
   }
   function renderCandidates() {
     const list = cands.get();
@@ -1537,6 +1592,37 @@ export function mountStudio(panel, jobbar) {
         src.appendChild(up);
       }
       group.appendChild(src);
+      // Reference 2 slot (caps refs >= 2, 2026-12-03): the source slot is
+      // reference 1, this is the second reference — its own upload, and the
+      // order is the reference order (no roles, no swap). Rendered in both
+      // strips like the source slot; absent for every other workflow.
+      if ((curCaps().refs || 0) >= 2) {
+        const r2 = document.createElement('span');
+        r2.className = 'st-src st-ref2' + (ref2 ? ' has' : '');
+        r2.title = ref2 ? `reference 2: ${ref2.name}` : 'Reference 2';
+        if (ref2) {
+          const im2 = document.createElement('img');
+          im2.src = ref2.url; im2.alt = 'reference 2';
+          const x2 = document.createElement('span');
+          x2.className = 'st-src-x'; x2.textContent = '✕';
+          x2.title = 'Clear Reference 2';
+          x2.setAttribute('aria-label', 'Clear Reference 2');
+          x2.addEventListener('click', (e) => {
+            e.stopPropagation(); setRef2(null); say('reference 2 cleared');
+          });
+          r2.appendChild(im2);
+          r2.appendChild(x2);
+        } else {
+          const up2 = document.createElement('span');
+          up2.className = 'st-src-up'; up2.textContent = '＋';
+          up2.title = 'Upload Reference 2';
+          up2.setAttribute('aria-label', 'Upload Reference 2');
+          up2.addEventListener('click', (e) => { e.stopPropagation(); pickRef2(); });
+          r2.appendChild(up2);
+        }
+        r2.appendChild(srcLabel('Reference 2'));
+        group.appendChild(r2);
+      }
       target.appendChild(group);
     }
     el.strip.classList.toggle('st-running', busy);
@@ -1574,6 +1660,30 @@ export function mountStudio(panel, jobbar) {
     inputTs = st.ts;
     return inputName;  }
 
+  // Reference 2's prepared input (caps refs >= 2, 2026-12-03): the second
+  // prepareInput — the slot's own File goes straight to the ComfyUI input
+  // dir. Cached per File. The upload name carries a fixed prefix: the input
+  // dir is flat, and overwrite=true below would otherwise let a Reference 2
+  // sharing the working image's basename replace it — both slots would then
+  // read the same bytes.
+  let inputName2 = null, inputFile2 = null;
+  async function prepareInput2() {
+    if (!ref2) { inputName2 = null; inputFile2 = null; return null; }
+    if (inputFile2 === ref2.file && inputName2) return inputName2;   // cached per file
+    say('uploading reference 2…');
+    // Upload name from the picked file's name: only [A-Za-z0-9._-] survive,
+    // dot runs collapse (no ".."), and it never starts with "." or "-" — so
+    // the name the backend validates and ComfyUI stores is always clean.
+    const safe = (ref2.name || 'reference-2').replace(/[^\w.-]+/g, '_').replace(/\.{2,}/g, '.').slice(-60).replace(/^[.-]+/, '') || 'reference-2';
+    const fd = new FormData();
+    fd.append('image', new File([ref2.file], 'ee_ref2_' + safe, { type: ref2.file.type || 'image/png' }));
+    fd.append('overwrite', 'true');
+    const j = await api('/upload', { method: 'POST', body: fd });
+    inputName2 = j.subfolder ? `${j.subfolder}/${j.name}` : j.name;
+    inputFile2 = ref2.file;
+    return inputName2;
+  }
+
   async function generate() {
     if (busy) return;
     // Random mode runs the rolled cast prompt, not the typed one — the
@@ -1591,12 +1701,27 @@ export function mountStudio(panel, jobbar) {
       const wfId = composeWorkflow();
       const wfDef = wfDefs.find(w => w.id === wfId);
       const isEdit = !!(wfDef && wfDef.edit);
+      const caps = capsOf(wfId);
+      const alwaysRef = !!caps.always_reference;
+      const twoRef = (caps.refs || 0) >= 2;
       const st0 = studioState().get();
       // guard only for the Edit toggle's always-feed graphs: the klein
       // family shares gen/edit ids, so isEdit alone is true in Generate
       // mode and would refuse t2i without a working image (2026-11-21).
       if (isEdit && wfEdit && !st0.path) {
         say('edit workflows need a working image — set one from Gallery or a candidate first', true);
+        return;
+      }
+      // Reference-slot guards (2026-12-03): on a workflow whose caps keep
+      // references in every mode (or carry two slots), the working image IS
+      // Reference 1 and Reference 2 must be set — the graph's baked
+      // LoadImage defaults are never what the operator meant to render.
+      if ((alwaysRef || twoRef) && !st0.path) {
+        say('this workflow uses the working image as Reference 1 — set one from Gallery or a candidate first', true);
+        return;
+      }
+      if (twoRef && !ref2) {
+        say('this workflow needs Reference 2 — upload one in the slot beside the source', true);
         return;
       }
       // edit graphs consume the reference at any denoise — always inject.
@@ -1607,7 +1732,9 @@ export function mountStudio(panel, jobbar) {
       // otherwise a shared gen/edit id poisons Generate into always
       // injecting the working image even at denoise 1.0 (2026-11-21 bug:
       // workflow=klein denoise=1.0 input_image=<set>).
-      const useInput = (denoise < 1 || (isEdit && wfEdit)) ? await prepareInput() : null;
+      const useInput = (denoise < 1 || (isEdit && wfEdit) || alwaysRef || twoRef)
+        ? await prepareInput() : null;
+      const useInput2 = twoRef ? await prepareInput2() : null;   // Reference 2 (caps refs >= 2)
       let seed = nextSeed({ locked: el.lock.checked, current: el.seed.value });
       for (let i = 0; i < batch; i++) {
         if (i > 0 && !el.lock.checked) seed = String(Math.floor(Math.random() * 2 ** 31));
@@ -1624,11 +1751,17 @@ export function mountStudio(panel, jobbar) {
           workflow: wfId, prompt: promptText, width, height,
           loras: pins.payload(), suspended_loras: pins.suspendedPayload(),
           denoise, seed,
+          // Scale toggle (caps scale_mode, 2026-12-03): always sent like
+          // denoise — the backend acts on it only where the cap applies.
+          scale_mode: scaleMode,
           // reference conditioning is EDIT machinery (2026-11-21): Generate
           // may use an image as latent start (i2i) but never as reference.
-          reference: isEdit && wfEdit,
+          // Workflows whose caps keep references in every mode (or carry
+          // two slots) ask for them explicitly, whatever the Mode toggle.
+          reference: (isEdit && wfEdit) || alwaysRef || twoRef,
         };
         if (useInput) { body.input_image = useInput; body.parent_image = inputParent; }
+        if (useInput2) body.input_image2 = useInput2;
         say(`generating candidate ${i + 1}/${batch}…`);
         setFabProgress(i / batch, `${Math.round((i / batch) * 100)}%`);
         const j = await api('/generate', { method: 'POST',
@@ -1787,10 +1920,25 @@ export function mountStudio(panel, jobbar) {
     const m = v[wfModel] || Object.values(v)[0];
     return (wfEdit && m.edit) ? m.edit : m.gen;
   }
+  // Capabilities (WORKFLOW_CAPS, served per workflow by /config as `caps`):
+  // they follow the COMPOSED workflow — the model/mode toggles pick it — and
+  // are never stored here: the config payload is the only truth. A refs >= 2
+  // workflow shows the Reference 2 slot; a scale_mode one the Scale toggle.
+  function capsOf(wfId) {
+    const def = wfDefs.find(w => w.id === wfId);
+    return (def && def.caps) || {};
+  }
+  function curCaps() { return capsOf(composeWorkflow()); }
+  // Capability-gated controls re-sync whenever the composed workflow may
+  // have changed: config load, family/model/mode toggle, state restore.
+  function renderCaps() {
+    el.scalerow.hidden = !curCaps().scale_mode;
+    renderCandidates();
+  }
   function renderVariants() {
     const v = familyVariants();
     el.segrow.hidden = !v;
-    if (!v) { saveFamilyState(); return; }
+    if (!v) { saveFamilyState(); renderCaps(); return; }
     if (!v[wfModel]) wfModel = Object.keys(v)[0];
     // Per-model visibility: the variant picker (e.g. klein 9b/4b) only
     // renders when the family actually has more than one model — a single-
@@ -1816,6 +1964,7 @@ export function mountStudio(panel, jobbar) {
     }
     if (!editOk) wfEdit = false;
     saveFamilyState();
+    renderCaps();
   }
   el['seg-model'].addEventListener('click', e => {
     const b = e.target.closest('button[data-m]');
@@ -1833,6 +1982,24 @@ export function mountStudio(panel, jobbar) {
     renderVariants();
     say(wfEdit ? 'edit mode — working image will be used as the source'
                : 'generate mode — fresh t2i');
+  });
+  // Scale toggle (caps scale_mode, 2026-12-03): Rescale | Resize, default
+  // Rescale, rendered only for a workflow whose caps say scale_mode. No
+  // greying under img2img — the backend enforces the rule (denoise < 1
+  // always rescales) and the row's tooltip says so.
+  function setScale(mode) {
+    scaleMode = mode === 'resize' ? 'resize' : 'rescale';
+    for (const b of el['seg-scale'].querySelectorAll('button')) {
+      b.classList.toggle('on', b.dataset.s === scaleMode);
+    }
+  }
+  el['seg-scale'].addEventListener('click', e => {
+    const b = e.target.closest('button[data-s]');
+    if (!b) return;
+    setScale(b.dataset.s);
+    say(scaleMode === 'resize'
+      ? 'scale: resize — the size picker sets the output size (img2img always rescales)'
+      : 'scale: rescale — the output takes the fitted size of reference 1');
   });
   async function loadConfig() {
     try {
@@ -2356,6 +2523,9 @@ export function mountStudio(panel, jobbar) {
       loras: pins.payload(), suspended_loras: pins.suspendedPayload(),
       denoise: parseFloat(el.denoise.value),
       model: wfModel, edit: wfEdit,
+      // Scale toggle: remembered only where it applies (caps scale_mode), so
+      // every other workflow's presets and `_last` keep their old shape.
+      ...(curCaps().scale_mode ? { scale_mode: scaleMode } : {}),
     });
   }
   // A provenance recipe carries the *concrete* workflow id (e.g.
@@ -2408,6 +2578,7 @@ export function mountStudio(panel, jobbar) {
     pins.restoreFrom(st.loras, st.suspended_loras);
     renderLoras();
     setDenoise(st.denoise);
+    setScale(st.scale_mode);   // absent in states saved before the Scale toggle -> default Rescale
   }
   let savedPresets = [];
   async function loadPresets() {
