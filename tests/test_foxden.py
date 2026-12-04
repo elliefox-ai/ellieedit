@@ -16,8 +16,8 @@ from backend.routers import foxden
 # API/prompt-format klein skeleton with the VERIFIED ids (work order
 # amendment 2026-10-13). If the real file is reachable, tests also run on it.
 KLEIN = {
-    "743": {"class_type": "LoaderGGUF", "inputs": {"gguf_name": "flux-2-klein-9b-Q8_0.gguf"}},
-    "744": {"class_type": "ClipLoaderGGUF", "inputs": {"clip_name": "Qwen3-8B-Q8_0.gguf", "type": "flux2"}},
+    "743": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": "flux-2-klein-9b-Q8_0.gguf"}},
+    "744": {"class_type": "CLIPLoaderGGUF", "inputs": {"clip_name": "Qwen3-8B-Q8_0.gguf", "type": "flux2"}},
     "668": {"class_type": "YANC.MultilineString", "inputs": {"string": "old prompt"}},
     "669": {"class_type": "CLIPTextEncode", "inputs": {"text": ["668", 0], "clip": ["744", 0]}},
     "670": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["669", 0]}},
@@ -109,7 +109,7 @@ def test_prompt_seed_size_steps(g):
     for nid in ("729", "731"):                     # BOTH literal sites
         assert (wf[nid]["inputs"]["width"], wf[nid]["inputs"]["height"]) == (1024, 576)
     assert wf["731"]["inputs"]["steps"] == 8
-    assert wf["743"]["inputs"].get("gguf_name") == g["743"]["inputs"].get("gguf_name")
+    assert wf["743"]["inputs"].get("unet_name") == g["743"]["inputs"].get("unet_name")
     assert json.dumps(g, sort_keys=True) == before  # input untouched
     foxden.validate_graph(wf)
     json.dumps(wf)
@@ -206,7 +206,7 @@ def test_generate_submits_edited_graph(client, monkeypatch):
 
 def test_generate_node_errors_400(client, monkeypatch):
     fake_comfy(monkeypatch, {"/prompt": (400, {"error": {"message": "Prompt outputs failed validation"},
-        "node_errors": {"743": {"class_type": "LoaderGGUF", "errors": [{"message": "Value not in list", "details": "gguf_name"}]}}})})
+        "node_errors": {"743": {"class_type": "UnetLoaderGGUF", "errors": [{"message": "Value not in list", "details": "unet_name"}]}}})})
     r = client.post("/api/foxden/generate", json={"prompt": "x"})
     assert r.status_code == 400 and "node 743" in r.json()["detail"]
     # 200 with node_errors is still loud
