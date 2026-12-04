@@ -1736,6 +1736,33 @@ def test_stage4_mask_and_provenance_pins():
     assert "recipe: 'masked-inpaint'" in studio
 
 
+def test_studio_mask_store_failure_toast_pins():
+    """Studio mask run whose render failed to store (2026-12-04): the
+    backend returns render_path null, so the candidate previews from its
+    data URL but has no server path — ⬇ and saving stay unavailable.
+    The completion then says so plainly (red error toast + status line)
+    instead of pointing at a ⬇ that isn't there. When render_path is
+    present, the success toast and status line are exactly as before.
+    Pins only — no browser here."""
+    studio = (Path(__file__).parent.parent / "frontend" / "js" / "modules" / "studio.js").read_text()
+    shell = (Path(__file__).parent.parent / "frontend" / "js" / "shell.js").read_text()
+    mask_run = studio[studio.index("async function runMask"):studio.index("async function pollJob")]
+    # the branch: present path = success toast, null path = error toast
+    assert "if (data.render_path) {" in mask_run
+    assert "showToast(`Mask edit complete — seed ${data.seed}`);" in mask_run
+    assert "toast(`Mask edit complete — but the render could not be saved to the gallery, so it previews only; ⬇ and saving stay unavailable`, true);" in mask_run
+    # the shell toast is the failure-appropriate one: isErr=true renders it
+    # red; the Studio-local showToast has no error style of its own.
+    assert "export function toast(msg, isErr)" in shell
+    # the success toast fires only on the present-path branch, not
+    # unconditionally before it
+    assert mask_run.index("if (data.render_path) {") < mask_run.index("showToast(`Mask edit complete")
+    # the status line must not point at ⬇ in the failure branch, and the
+    # success status line is unchanged
+    assert "the render could not be saved to the gallery, so it previews only and ⬇ stays unavailable" in mask_run
+    assert "tap ⬇ by the source thumbnail to advance it to the working image" in mask_run
+
+
 def test_studio_reapply_last_mask_pins():
     """Studio 'reuse last mask' (2026-11-27), parity with Update's
     reapplyLastMask: one in-memory entry (global, not per source), kept when
