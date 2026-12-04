@@ -2076,6 +2076,53 @@ def test_stage4_save_over_targeted_refresh_pins():
     assert "if (mtime) item.mtime = mtime;" in gallery
 
 
+def test_viewer_navzones_inside_stage_pins():
+    """Viewer nav zones live inside the stage (2026-12-04): the zones
+    used to be absolutely positioned against the whole viewer
+    (`top: 60px; bottom: 0`), so they lay over the Prompt and
+    Provenance sections below the stage and their Copy + expand
+    controls were untappable behind the next zone. Now each stage
+    is the positioning context and the zones cover only the image
+    area, in both the Gallery and the Library viewer. Bindings,
+    appearance, and the zoomed-hide rules are unchanged. Pins only
+    — no browser here."""
+    mods = HERE.parent / "frontend" / "js" / "modules"
+    gal = (mods / "gallery.js").read_text()
+    lib = (mods / "library.js").read_text()
+
+    def check(src, v, stage_open, prev, nxt, prompt_div):
+        # the stage is the positioning context
+        assert f".{v} .stage {{ position: relative;" in src
+        # the zone rule is stage-relative now, appearance untouched
+        nz = src[src.index(f".{v} .navzone {{"):]
+        nz = nz[:nz.index("}")]
+        assert "top: 0;" in nz and "top: 60px" not in nz
+        assert "bottom: 0;" in nz and "width: 30%;" in nz
+        assert "font-size: 34px;" in nz
+        # both zones sit inside the stage markup, before the sections
+        region = src[src.index(stage_open):src.index(prompt_div)]
+        assert prev in region and nxt in region
+        # the zoomed-hide rule still applies (descendant selector,
+        # so it still matches zones inside the stage)
+        assert f".{v}.zoomed .navzone {{ display: none; }}" in src
+
+    check(gal, "gal-viewer",
+          '<div class="stage"><img data-id="viewer-img" alt="">',
+          '<div class="navzone left" data-act="prev">',
+          '<div class="navzone right" data-act="next">',
+          '<div data-id="viewer-prompt">')
+    check(lib, "lib-viewer",
+          '<div class="stage"><img id="libv-img" alt="">',
+          '<div class="navzone left" id="libv-prev">',
+          '<div class="navzone right" id="libv-next">',
+          '<div id="libv-prompt">')
+    # prev/next click bindings are untouched
+    assert "act('prev').addEventListener('click', () => this.nav(-1));" in gal
+    assert "act('next').addEventListener('click', () => this.nav(1));" in gal
+    assert "querySelector('#libv-prev').addEventListener('click', () => this.nav(-1));" in lib
+    assert "querySelector('#libv-next').addEventListener('click', () => this.nav(1));" in lib
+
+
 def test_gallery_library_replace_pins():
     """Explicit image Replace (2026-11-28, Alexander's word: an
     image-level replace — paste or browse, confirm naming the file,

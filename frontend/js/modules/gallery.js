@@ -156,7 +156,7 @@ function panelHTML() {
       background: #161628; border-bottom: 1px solid #2a2a44;
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .gal-viewer .details:empty { display: none; }
-    .gal-viewer .stage { flex: 1; display: flex; align-items: center; justify-content: center;
+    .gal-viewer .stage { position: relative; flex: 1; display: flex; align-items: center; justify-content: center;
       overflow: hidden; min-height: 0; touch-action: none; }
     .gal-viewer .stage img { max-width: 100%; max-height: 100%; object-fit: contain; touch-action: none; }
     .gal-viewer.zoomed .navzone { display: none; }
@@ -167,7 +167,11 @@ function panelHTML() {
       padding: 12px 20px; border-radius: 8px; border: 1px solid #4a4a6c;
       pointer-events: none;
     }
-    .gal-viewer .navzone { position: absolute; top: 60px; bottom: 0; width: 30%;
+    /* Nav zones live inside the stage (2026-12-04): positioned
+       against it, so they never cover the Prompt/Provenance
+       sections below the stage — their Copy + expand controls
+       were untappable behind the next zone. */
+    .gal-viewer .navzone { position: absolute; top: 0; bottom: 0; width: 30%;
       display: flex; align-items: center; justify-content: center; font-size: 34px;
       color: rgba(255,255,255,0.25); cursor: pointer; user-select: none; -webkit-user-select: none;
       touch-action: none; }
@@ -235,12 +239,13 @@ function panelHTML() {
       <button class="ee-btn" data-act="close">✕</button>
     </div>
     <div class="details" data-id="viewer-details"></div>
-    <div class="stage"><img data-id="viewer-img" alt=""></div>
+    <div class="stage"><img data-id="viewer-img" alt="">
+      <div class="navzone left" data-act="prev">‹</div>
+      <div class="navzone right" data-act="next">›</div>
+    </div>
     <div data-id="viewer-prompt"></div>
     <div data-id="viewer-prov"></div>
     <div class="moved-note" data-id="viewer-note">already moved — › for next</div>
-    <div class="navzone left" data-act="prev">‹</div>
-    <div class="navzone right" data-act="next">›</div>
   </div>`;
 }
 
