@@ -2582,9 +2582,17 @@ export function mountStudio(panel, jobbar) {
       el['img-a'].src = previewUrl;
       el['img-a'].addEventListener('load', () => fitFrame(), { once: true });
       syncComparer();
-      showToast(`Mask edit complete — seed ${data.seed}`);
+      // render_path is null when the store failed: the candidate still
+      // previews from its data URL, but ⬇ and saving stay unavailable —
+      // say so plainly instead of pointing at a ⬇ that isn't there.
+      if (data.render_path) {
+        showToast(`Mask edit complete — seed ${data.seed}`);
+        say(`mask edit done (seed ${data.seed}) — tap ⬇ by the source thumbnail to advance it to the working image`);
+      } else {
+        toast(`Mask edit complete — but the render could not be saved to the gallery, so it previews only; ⬇ and saving stay unavailable`, true);
+        say(`mask edit done (seed ${data.seed}) — the render could not be saved to the gallery, so it previews only and ⬇ stays unavailable`);
+      }
       openOverlayInImmersive();
-      say(`mask edit done (seed ${data.seed}) — tap ⬇ by the source thumbnail to advance it to the working image`);
     } catch (err) {
       say('mask run failed: ' + err.message, true);
     }
