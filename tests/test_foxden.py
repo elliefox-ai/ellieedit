@@ -434,6 +434,26 @@ def test_injected_saveimage_uses_scratch_prefix_not_output_root():
                 v["inputs"]["filename_prefix"]
 
 
+def test_workflow_owned_saveimage_rewritten_to_scratch_prefix():
+    """Pin (2026-11-29): a workflow that carries its OWN SaveImage must
+    not write to the output root either. The Klein 4B edit graph ships
+    SaveImage node 142 with a bare "foxden" prefix (verified from a real
+    output's embedded graph) — apply_edits used to leave it alone, so
+    every Klein edit dropped a file in the ComfyUI output root (=
+    Gallery root). The rewrite keeps the "foxden_" filename stem, so the
+    reconcile filter and type=output acceptance are unaffected."""
+    g = _klein4b_graph()
+    wf = foxden.apply_edits(g, "x", 1, denoise=1.0)
+    saves = [v for v in wf.values() if v["class_type"] == "SaveImage"]
+    assert len(saves) == 1  # rewritten in place, not duplicated by injection
+    assert saves[0]["inputs"]["filename_prefix"] == "ellieedit_tmp/foxden"
+    # the rest of the graph is untouched: same nodes, same sampler, same size
+    assert wf["142"]["inputs"]["images"] == ["109", 0]
+    assert wf["140"]["inputs"]["steps"] == 4
+    assert wf["138"]["inputs"]["value"] == 1024
+    foxden.validate_graph(wf)
+
+
 # ------------------------------------------- Task 5: reconcile + delivery
 
 def orphan_entry(pid, fname, prompt="a fox", seed=11, ts_ms=1_760_000_000_000,
