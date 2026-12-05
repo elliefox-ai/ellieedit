@@ -636,17 +636,33 @@ def apply_edits(wf: dict, prompt: str, seed: int, width=None, height=None,
 # ---------------------------------------------------------------- config
 
 _lora_scan_cache: dict[str, tuple[float, list[str]]] = {}
-_LORA_SCAN_TTL = 300.0   # seconds
+_LORA_SCAN_TTL = 120.0   # seconds before a background refresh kicks off
+_lora_scan_lock = threading.Lock()
+_lora_scan_refreshing: set[str] = set()
+
+
+def _scan_loras_root(root) -> list[str]:
+    """One walk, no stat calls: name-filtered, so directory entries are
+    never statted — the per-entry stat was the DrvFs tax."""
+    exts = tuple(LORA_EXTS)
+    out = []
+    for dirpath, _dirs, files in os.walk(root):
+        for f in files:
+            if f.lower().endswith(exts):
+                rel = os.path.relpath(os.path.join(dirpath, f), root)
+                out.append("\\".join(rel.split(os.sep)))
+    return sorted(out, key=str.lower)
 
 
 def scan_loras() -> list[str]:
     """ComfyUI-style names: subfolders joined with a BACKSLASH (the Windows
     server validates lora_name against os.sep, same as comfy.py's graph).
 
-    Cached per root for 5 minutes: the rglob crosses ~921 files on the
-    DrvFs models share and /config serves every Studio refresh — measured
-    43-60 s per call (2026-12-04), which left the workflow selector empty
-    that long. A fresh scan costs the same when the TTL lapses."""
+    Stale-while-revalidate (2026-12-04): every call returns the cached
+    list instantly; once it is older than _LORA_SCAN_TTL a background
+    thread refreshes it, so no request ever blocks on the ~921-file
+    DrvFs walk (measured 8.7 s/scan, and /config serves every Studio
+    refresh). The very first call still scans inline."""
     root = loras_dir()
     if not root.is_dir():
         return []
@@ -655,12 +671,26 @@ def scan_loras() -> list[str]:
     hit = _lora_scan_cache.get(key)
     if hit is not None and now - hit[0] < _LORA_SCAN_TTL:
         return hit[1]
-    out = []
-    for p in root.rglob("*"):
-        if p.is_file() and p.suffix.lower() in LORA_EXTS:
-            out.append("\\".join(p.relative_to(root).parts))
-    out = sorted(out, key=str.lower)
-    _lora_scan_cache[key] = (now, out)
+    if hit is not None:
+        with _lora_scan_lock:
+            if key not in _lora_scan_refreshing:
+                _lora_scan_refreshing.add(key)
+
+                def _refresh() -> None:
+                    try:
+                        out = _scan_loras_root(root)
+                        _lora_scan_cache[key] = (time.monotonic(), out)
+                    except OSError:
+                        pass
+                    finally:
+                        with _lora_scan_lock:
+                            _lora_scan_refreshing.discard(key)
+
+                threading.Thread(target=_refresh, daemon=True,
+                                 name="lora-scan").start()
+        return hit[1]
+    out = _scan_loras_root(root)
+    _lora_scan_cache[key] = (time.monotonic(), out)
     return out
 
 
