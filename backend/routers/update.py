@@ -479,10 +479,52 @@ def presets_endpoint():
 _jobs: dict[str, dict] = {}
 _jobs_lock = threading.Lock()
 
+# Memory retention (2026-12-05): _jobs used to grow without bound and
+# each finished job held its full render as a base64 data URL — the
+# backend hit 3.6 GB RSS in 21 hours. Finished jobs are now pruned on
+# every submit / poll / completion (amortized, lock-held): a finished
+# job is dropped once it is older than _JOBS_FINISHED_TTL_S, and the
+# finished set is capped at _JOBS_MAX_FINISHED (oldest first). Queued
+# and running jobs are never pruned. The two rules together bound the
+# retained payloads to the last ~50 finishes inside a 30-minute window;
+# a job nobody collects is still dropped by the same rules. A prune
+# pass only runs on job activity, so an idle backend keeps its last
+# finished set until the next submit/poll — the count cap is the hard
+# bound on that set.
+_JOBS_MAX_FINISHED = 50
+_JOBS_FINISHED_TTL_S = 30 * 60
+
+
+def _prune_jobs_locked(now: float | None = None) -> None:
+    """Drop finished jobs past the TTL, then oldest-first down to the
+    count cap. Caller must hold _jobs_lock."""
+    now = time.time() if now is None else now
+    finished = [jid for jid, job in _jobs.items()
+                if job.get("status") in ("done", "error")]
+    for jid in finished:
+        if now - job_finished_at(_jobs[jid]) > _JOBS_FINISHED_TTL_S:
+            _jobs.pop(jid, None)
+    finished = [jid for jid, job in _jobs.items()
+                if job.get("status") in ("done", "error")]
+    if len(finished) > _JOBS_MAX_FINISHED:
+        finished.sort(key=lambda jid: job_finished_at(_jobs[jid]))
+        for jid in finished[:len(finished) - _JOBS_MAX_FINISHED]:
+            _jobs.pop(jid, None)
+
+
+def job_finished_at(job: dict) -> float:
+    """When a job finished (done/error); 0.0 when it never did, so an
+    unfinished job sorts first and is never TTL-pruned."""
+    try:
+        return float(job.get("finished_at") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
 
 def _job_new() -> str:
     jid = uuid.uuid4().hex[:16]
     with _jobs_lock:
+        _prune_jobs_locked()
         _jobs[jid] = {"status": "queued"}
     return jid
 
@@ -495,13 +537,19 @@ def _job_run(jid: str, fn) -> None:
     except HTTPException as e:
         with _jobs_lock:
             _jobs[jid] = {"status": "error",
-                          "error": str(e.detail)[:2000]}
+                          "error": str(e.detail)[:2000],
+                          "finished_at": time.time()}
     except Exception as e:
         with _jobs_lock:
-            _jobs[jid] = {"status": "error", "error": str(e)[:2000]}
+            _jobs[jid] = {"status": "error", "error": str(e)[:2000],
+                          "finished_at": time.time()}
     else:
         with _jobs_lock:
-            _jobs[jid] = {"status": "done", "result": result}
+            _jobs[jid] = {"status": "done", "result": result,
+                          "finished_at": time.time()}
+    finally:
+        with _jobs_lock:
+            _prune_jobs_locked()
 
 
 def _start_job(fn) -> str:
@@ -516,9 +564,24 @@ def job_status(job_id: str):
         raise HTTPException(400, "bad job id")
     with _jobs_lock:
         job = _jobs.get(job_id)
-    if job is None:
-        raise HTTPException(404, f"unknown job: {job_id}")
-    return {"job_id": job_id, **job}
+        if job is None:
+            raise HTTPException(404, f"unknown job: {job_id}")
+        # First delivery hands the poller the full result — both live
+        # consumers (Update's pollJob, Studio's runMask) use data.image
+        # as the canvas/candidate URL on that first done poll — then
+        # the base64 payload is dropped from the stored job so it is
+        # never retained past delivery. render_path (the filename)
+        # stays, so a later poll can still name the file on disk. The
+        # response keeps the pre-strip result: the stored dict is
+        # replaced, never mutated, so the returned payload is intact.
+        response = {"job_id": job_id, **job}
+        if job.get("status") == "done":
+            result = job.get("result")
+            if isinstance(result, dict) and "image" in result:
+                job["result"] = {k: v for k, v in result.items()
+                                 if k != "image"}
+        _prune_jobs_locked()
+    return response
 
 
 def _execute_run(body: RunBody) -> dict:

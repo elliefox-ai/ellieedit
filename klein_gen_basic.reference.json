@@ -164,9 +164,9 @@
   },
   "743": {
     "inputs": {
-      "gguf_name": "_Flux\\flux-2-klein-9b-Q8_0.gguf"
+      "unet_name": "_Flux\\flux-2-klein-9b-Q8_0.gguf"
     },
-    "class_type": "LoaderGGUF",
+    "class_type": "UnetLoaderGGUF",
     "_meta": {
       "title": "GGUF Loader"
     }
@@ -177,7 +177,7 @@
       "type": "stable_diffusion",
       "device": "default"
     },
-    "class_type": "ClipLoaderGGUF",
+    "class_type": "CLIPLoaderGGUF",
     "_meta": {
       "title": "GGUF CLIP Loader"
     }

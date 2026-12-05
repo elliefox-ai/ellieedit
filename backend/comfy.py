@@ -108,9 +108,9 @@ def build_repaint_workflow(image_b64, mask_b64, prompt, denoise=0.5, seed=0):
 # repaint at full strength). Klein's negative is ConditioningZeroOut of
 # the positive, exactly as in the basic graph.
 KLEIN_REPAINT_GRAPH = {
-    "380": {"class_type": "LoaderGGUF",
-            "inputs": {"gguf_name": "_Flux\\flux-2-klein-9b-Q8_0.gguf"}},
-    "381": {"class_type": "ClipLoaderGGUF",
+    "380": {"class_type": "UnetLoaderGGUF",
+            "inputs": {"unet_name": "_Flux\\flux-2-klein-9b-Q8_0.gguf"}},
+    "381": {"class_type": "CLIPLoaderGGUF",
             "inputs": {"clip_name": "Qwen3-8B-Q8_0.gguf", "type": "stable_diffusion", "device": "default"}},
     "382": {"class_type": "VAELoader",
             "inputs": {"vae_name": "flux2-vae.safetensors"}},
@@ -166,9 +166,9 @@ def build_klein_repaint_workflow(image_b64, mask_b64, prompt, denoise=0.45, seed
 # result back over the original host-side (see composite_back), so
 # unmasked pixels are pixel-exact by construction.
 KLEIN_INPAINT_GRAPH = {
-    "380": {"class_type": "LoaderGGUF",
-            "inputs": {"gguf_name": "_Flux\\flux-2-klein-9b-Q8_0.gguf"}},
-    "381": {"class_type": "ClipLoaderGGUF",
+    "380": {"class_type": "UnetLoaderGGUF",
+            "inputs": {"unet_name": "_Flux\\flux-2-klein-9b-Q8_0.gguf"}},
+    "381": {"class_type": "CLIPLoaderGGUF",
             "inputs": {"clip_name": "Qwen3-8B-Q8_0.gguf", "type": "stable_diffusion", "device": "default"}},
     "382": {"class_type": "VAELoader",
             "inputs": {"vae_name": "flux2-vae.safetensors"}},

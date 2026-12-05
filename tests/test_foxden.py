@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from backend import provenance as _prov
@@ -16,8 +17,8 @@ from backend.routers import foxden
 # API/prompt-format klein skeleton with the VERIFIED ids (work order
 # amendment 2026-10-13). If the real file is reachable, tests also run on it.
 KLEIN = {
-    "743": {"class_type": "LoaderGGUF", "inputs": {"gguf_name": "flux-2-klein-9b-Q8_0.gguf"}},
-    "744": {"class_type": "ClipLoaderGGUF", "inputs": {"clip_name": "Qwen3-8B-Q8_0.gguf", "type": "flux2"}},
+    "743": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": "flux-2-klein-9b-Q8_0.gguf"}},
+    "744": {"class_type": "CLIPLoaderGGUF", "inputs": {"clip_name": "Qwen3-8B-Q8_0.gguf", "type": "flux2"}},
     "668": {"class_type": "YANC.MultilineString", "inputs": {"string": "old prompt"}},
     "669": {"class_type": "CLIPTextEncode", "inputs": {"text": ["668", 0], "clip": ["744", 0]}},
     "670": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["669", 0]}},
@@ -81,6 +82,7 @@ def env(tmp_path, monkeypatch):
     foxden._logged.clear()
     foxden._delivered.clear()
     monkeypatch.setattr(foxden, "_last_reconcile", 0.0)
+    monkeypatch.setattr(foxden, "_recent_cache", None)
     return tmp_path
 
 
@@ -109,7 +111,7 @@ def test_prompt_seed_size_steps(g):
     for nid in ("729", "731"):                     # BOTH literal sites
         assert (wf[nid]["inputs"]["width"], wf[nid]["inputs"]["height"]) == (1024, 576)
     assert wf["731"]["inputs"]["steps"] == 8
-    assert wf["743"]["inputs"].get("gguf_name") == g["743"]["inputs"].get("gguf_name")
+    assert wf["743"]["inputs"].get("unet_name") == g["743"]["inputs"].get("unet_name")
     assert json.dumps(g, sort_keys=True) == before  # input untouched
     foxden.validate_graph(wf)
     json.dumps(wf)
@@ -206,7 +208,7 @@ def test_generate_submits_edited_graph(client, monkeypatch):
 
 def test_generate_node_errors_400(client, monkeypatch):
     fake_comfy(monkeypatch, {"/prompt": (400, {"error": {"message": "Prompt outputs failed validation"},
-        "node_errors": {"743": {"class_type": "LoaderGGUF", "errors": [{"message": "Value not in list", "details": "gguf_name"}]}}})})
+        "node_errors": {"743": {"class_type": "UnetLoaderGGUF", "errors": [{"message": "Value not in list", "details": "unet_name"}]}}})})
     r = client.post("/api/foxden/generate", json={"prompt": "x"})
     assert r.status_code == 400 and "node 743" in r.json()["detail"]
     # 200 with node_errors is still loud
@@ -281,6 +283,56 @@ def test_status_endpoint_logs_recent_once(client, env, monkeypatch):
     assert len(items) == 1 and items[0]["urls"][0].startswith("/api/foxden/view")
 
 
+# ------------------------------------------- recent.jsonl tail cache (2026-12-05)
+
+def _recent_row(pid, ts):
+    return {"prompt_id": pid, "ts": ts, "prompt": "p", "workflow": "klein",
+            "seed": 1, "width": 64, "height": 64, "steps": 4, "loras": [],
+            "outputs": [{"filename": f"{pid}.png", "subfolder": "",
+                         "type": "output"}]}
+
+
+def _write_recent(env, rows):
+    p = env / "data" / "recent.jsonl"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return p
+
+
+def test_recent_tail_parse_appends_only_new(client, env, monkeypatch):
+    """GET /recent parses only the appended tail after the first call —
+    the 12.9 MB log used to be re-read and re-parsed on every call."""
+    rows_path = _write_recent(env, [_recent_row(f"pid-{i}", 100 + i)
+                                    for i in range(3)])
+    calls = []
+    orig = _prov._parse_tail_bytes
+    monkeypatch.setattr(_prov, "_parse_tail_bytes",
+                        lambda tail, require_path=True:
+                        calls.append(1) or orig(tail, require_path=require_path))
+    r = client.get("/api/foxden/recent?limit=10")
+    assert r.status_code == 200, r.text
+    assert r.json()["total"] == 3
+    assert len(calls) == 0  # first call is a full parse, no tail read
+    with rows_path.open("a") as fh:
+        fh.write(json.dumps(_recent_row("pid-3", 103)) + "\n")
+    r = client.get("/api/foxden/recent?limit=10")
+    assert r.json()["total"] == 4
+    assert [it["prompt_id"] for it in r.json()["items"]] == [
+        "pid-3", "pid-2", "pid-1", "pid-0"]  # newest first
+    assert len(calls) == 1  # ... and only the appended line was parsed
+
+
+def test_recent_truncated_log_reparses(client, env):
+    """A truncated recent.jsonl is fully re-parsed: stale rows must not
+    survive a rewrite."""
+    _write_recent(env, [_recent_row(f"pid-{i}", 100 + i) for i in range(3)])
+    assert client.get("/api/foxden/recent?limit=10").json()["total"] == 3
+    _write_recent(env, [_recent_row("pid-z", 200)])
+    r = client.get("/api/foxden/recent?limit=10").json()
+    assert r["total"] == 1
+    assert r["items"][0]["prompt_id"] == "pid-z"
+
+
 def test_status_unknown_young_is_queued_old_is_error(client, monkeypatch):
     fake_comfy(monkeypatch, {"/history/": (200, {}), "/queue": (200, {"queue_running": [], "queue_pending": []})})
     r = client.get("/api/foxden/status/never-seen").json()
@@ -299,11 +351,11 @@ def test_config_scans_loras_and_reports_reachability(client, monkeypatch):
     assert {w["id"]: w["available"] for w in c["workflows"]} == {
         "klein": True, "krea2": False, "zengorestyle": False, "qwen21": False,
         "moss": False, "klein-4b": False,
-        "moss-edit": False, "klein-9b-mask": False}  # restyle 2026-10-20, qwen21 2026-10-23, moss 2026-10-26, moss-edit 2026-11-14, klein-4b denoise-gated swap 2026-11-17, klein-9b-mask 2026-11-18 (jsons live in data workflows dir, not the test fixture)
+        "moss-edit": False, "klein-9b-mask": False, "klein_9b_v2": False}  # restyle 2026-10-20, qwen21 2026-10-23, moss 2026-10-26, moss-edit 2026-11-14, klein-4b denoise-gated swap 2026-11-17, klein-9b-mask 2026-11-18, klein_9b_v2 two-reference 2026-12-03 (jsons live in data workflows dir, not the test fixture)
     assert {w["id"]: w["edit"] for w in c["workflows"]} == {
         "klein": True, "krea2": False, "zengorestyle": False, "qwen21": False,
         "moss": False,
-        "klein-4b": True, "moss-edit": True, "klein-9b-mask": True}  # klein gen/edit share one denoise-gated id (2026-11-17); 9b-mask is an always-feed edit (2026-11-18)
+        "klein-4b": True, "moss-edit": True, "klein-9b-mask": True, "klein_9b_v2": True}  # klein gen/edit share one denoise-gated id (2026-11-17); 9b-mask is an always-feed edit (2026-11-18); klein_9b_v2 carries the edit role so the Edit toggle exists (2026-12-03)
 
 
 def test_config_comfy_unreachable_is_graceful(client, monkeypatch):
@@ -380,6 +432,26 @@ def test_injected_saveimage_uses_scratch_prefix_not_output_root():
         if v["class_type"] == "SaveImage":
             assert v["inputs"]["filename_prefix"].startswith("ellieedit_tmp/"), \
                 v["inputs"]["filename_prefix"]
+
+
+def test_workflow_owned_saveimage_rewritten_to_scratch_prefix():
+    """Pin (2026-11-29): a workflow that carries its OWN SaveImage must
+    not write to the output root either. The Klein 4B edit graph ships
+    SaveImage node 142 with a bare "foxden" prefix (verified from a real
+    output's embedded graph) — apply_edits used to leave it alone, so
+    every Klein edit dropped a file in the ComfyUI output root (=
+    Gallery root). The rewrite keeps the "foxden_" filename stem, so the
+    reconcile filter and type=output acceptance are unaffected."""
+    g = _klein4b_graph()
+    wf = foxden.apply_edits(g, "x", 1, denoise=1.0)
+    saves = [v for v in wf.values() if v["class_type"] == "SaveImage"]
+    assert len(saves) == 1  # rewritten in place, not duplicated by injection
+    assert saves[0]["inputs"]["filename_prefix"] == "ellieedit_tmp/foxden"
+    # the rest of the graph is untouched: same nodes, same sampler, same size
+    assert wf["142"]["inputs"]["images"] == ["109", 0]
+    assert wf["140"]["inputs"]["steps"] == 4
+    assert wf["138"]["inputs"]["value"] == 1024
+    foxden.validate_graph(wf)
 
 
 # ------------------------------------------- Task 5: reconcile + delivery
@@ -1041,3 +1113,330 @@ def test_klein4b_registry_swap(env):
     assert foxden.WORKFLOW_FAMILY_ALIASES["klein-edit"] == "klein-4b"
     assert foxden.WORKFLOW_FAMILY_ALIASES["klein-4b-edit"] == "klein-4b"
     assert "klein-4b" not in foxden.EDIT_WORKFLOWS
+
+
+# --------------------------- Klein 9B v2: two references + Rescale/Resize (2026-12-03)
+
+def _klein9b_v2_graph():
+    """Skeleton of the operator's amended two-reference graph (API format,
+    "2-image f2k9b" example 2, 2026-12-01), node for node and WITHOUT _meta
+    titles — the wiring must be found structurally, never by title:
+      LoadImage 34 -> ImageResizeKJv2 122 (fit 1024) -> VAEEncode 130
+        -> ReferenceLatent 131  (the FIRST in the conditioning chain)
+      LoadImage 143 -> ImageResizeKJv2 144 -> VAEEncode 146
+        -> ReferenceLatent 145  (fed by 131) -> KSampler 140.positive
+      KSampler 140.latent_image <- Switch 149 "Rescale / Resize"
+        on_true  = Switch 139 "I2I / Empty Latent" (on_true = VAEEncode 130,
+                   on_false = EmptyFlux2LatentImage 112 at reference-1 scale)
+        on_false = EmptyFlux2LatentImage 150 at a literal 1280x768.
+    The operator's file ships #149.boolean = false; the registered baseline
+    flips exactly that one value to true."""
+    return {
+        "34": {"class_type": "LoadImage", "inputs": {"image": "ref1_default.png"}},
+        "109": {"class_type": "VAEDecode", "inputs": {"samples": ["140", 0], "vae": ["116", 0]}},
+        "111": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["113", 0]}},
+        "112": {"class_type": "EmptyFlux2LatentImage",
+                "inputs": {"width": ["122", 1], "height": ["122", 2], "batch_size": 1}},
+        "113": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["117", 0]}},
+        "116": {"class_type": "VAELoader", "inputs": {"vae_name": "flux2-vae.safetensors"}},
+        "117": {"class_type": "CLIPLoaderGGUF", "inputs": {"clip_name": "Qwen3-8B-Q8_0.gguf", "type": "flux2"}},
+        "118": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": "_Flux\\flux-2-klein-9b-Q8_0.gguf"}},
+        "122": {"class_type": "ImageResizeKJv2",
+                "inputs": {"width": ["138", 0], "height": ["138", 0], "image": ["34", 0],
+                           "upscale_method": "bicubic", "keep_proportion": "resize",
+                           "divisible_by": 2, "device": "cpu"}},
+        "123": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "euler_ancestral"}},
+        "130": {"class_type": "VAEEncode", "inputs": {"pixels": ["122", 0], "vae": ["116", 0]}},
+        "131": {"class_type": "ReferenceLatent", "inputs": {"conditioning": ["113", 0], "latent": ["130", 0]}},
+        "138": {"class_type": "INTConstant", "inputs": {"value": 1024}},
+        "139": {"class_type": "Switch latent [Crystools]",
+                "inputs": {"boolean": False, "on_true": ["130", 0], "on_false": ["112", 0]}},
+        "140": {"class_type": "KSampler",
+                "inputs": {"seed": 42, "steps": 6, "cfg": 1, "sampler_name": "euler_ancestral",
+                           "scheduler": "simple", "denoise": 1, "model": ["118", 0],
+                           "positive": ["145", 0], "negative": ["111", 0],
+                           "latent_image": ["149", 0]}},
+        "142": {"class_type": "SaveImage", "inputs": {"images": ["109", 0],
+                                                        "filename_prefix": "ellieedit_tmp/foxden"}},
+        "143": {"class_type": "LoadImage", "inputs": {"image": "ref2_default.png"}},
+        "144": {"class_type": "ImageResizeKJv2",
+                "inputs": {"width": ["138", 0], "height": ["138", 0], "image": ["143", 0],
+                           "upscale_method": "bicubic", "keep_proportion": "resize",
+                           "divisible_by": 2, "device": "cpu"}},
+        "145": {"class_type": "ReferenceLatent", "inputs": {"conditioning": ["131", 0], "latent": ["146", 0]}},
+        "146": {"class_type": "VAEEncode", "inputs": {"pixels": ["144", 0], "vae": ["116", 0]}},
+        "149": {"class_type": "Switch latent [Crystools]",
+                "inputs": {"boolean": False, "on_true": ["139", 0], "on_false": ["150", 0]}},
+        "150": {"class_type": "EmptyFlux2LatentImage", "inputs": {"width": 1280, "height": 768, "batch_size": 1}},
+    }
+
+
+@pytest.fixture
+def two_ref(env):
+    """The two-reference skeleton registered under its real id, in the test's
+    own workflows dir (registry pattern: inline graph in a tmp dir). The
+    registry mapping itself is pinned by test_klein9b_v2_registry_and_caps,
+    which deliberately does NOT use this fixture."""
+    assert foxden.WORKFLOW_FILES["klein_9b_v2"] == "klein_9b_v2.json"   # precondition, not the pin
+    (env / "wf" / "klein_9b_v2.json").write_text(json.dumps(_klein9b_v2_graph()))
+    return env
+
+
+def _v2(scale="rescale", denoise=1.0, width=1280, height=720, **kw):
+    """apply_edits on the two-reference skeleton with both references given."""
+    return foxden.apply_edits(_klein9b_v2_graph(), "a fox", 7, width, height,
+                              input_image="ref1.png", input_image2="ref2.png",
+                              scale_mode=scale, denoise=denoise,
+                              workflow="klein_9b_v2", **kw)
+
+
+# (a) registry + caps. No `two_ref` fixture here on purpose: this pins the
+# REAL registry, so the mapping cannot be satisfied by the fixture itself.
+
+def test_klein9b_v2_registry_and_caps(client, env, monkeypatch):
+    fake_comfy(monkeypatch, {"/system_stats": (200, {"system": {}})})
+    assert foxden.WORKFLOW_FILES["klein_9b_v2"] == "klein_9b_v2.json"
+    assert foxden.WORKFLOW_CAPS == {
+        "klein_9b_v2": {"refs": 2, "scale_mode": True, "always_reference": True}}
+    assert foxden.WORKFLOW_FAMILIES["klein"]["models"]["9b-v2"] == {
+        "gen": "klein_9b_v2", "edit": "klein_9b_v2"}       # klein family; the edit role enables the Edit toggle
+    assert foxden.workflow_caps("klein_9b_v2") == foxden.WORKFLOW_CAPS["klein_9b_v2"]
+    assert foxden.workflow_caps("klein") == {}                  # no entry: every default rule holds
+    assert foxden.workflow_caps("nope") == {} and foxden.workflow_caps(None) == {}
+    from backend.workflow_schema import workflow_is_edit
+    assert workflow_is_edit("klein_9b_v2") is True
+    workflows = client.get("/api/foxden/config").json()["workflows"]
+    by_id = {w["id"]: w for w in workflows}
+    assert by_id["klein_9b_v2"]["caps"] == {"refs": 2, "scale_mode": True, "always_reference": True}
+    assert by_id["klein_9b_v2"]["family"] == "klein" and by_id["klein_9b_v2"]["edit"] is True
+    assert all(w["caps"] == {} for w in workflows if w["id"] != "klein_9b_v2")
+
+
+# (b) injection by role — never a splice
+
+def test_klein9b_v2_injection_routes_by_role_and_never_splices(two_ref):
+    g = _klein9b_v2_graph()
+    out = foxden.apply_edits(g, "a fox", 7, 1280, 720, input_image="ref1.png", input_image2="ref2.png",
+                             workflow="klein_9b_v2")
+    assert out["34"]["inputs"]["image"] == "ref1.png"        # reference 1 -> the FIRST ReferenceLatent's image
+    assert out["143"]["inputs"]["image"] == "ref2.png"       # reference 2 -> the second
+    assert set(_by_class(out, "LoadImage")) == {"34", "143"}    # both ADOPTED
+    assert set(out) == set(g)                                     # nothing spliced, nothing dropped
+    assert out["140"]["inputs"]["latent_image"] == ["149", 0]   # the sampler still eats the scale switch
+    assert out["113"]["inputs"]["text"] == "a fox" and out["140"]["inputs"]["seed"] == 7
+    foxden.validate_graph(out)
+    assert g["34"]["inputs"]["image"] == "ref1_default.png"     # the input graph is untouched
+
+
+def test_klein9b_v2_never_splices_when_the_graph_lacks_two_slots(two_ref):
+    g = _klein9b_v2_graph()
+    for nid in ("143", "144", "145", "146"):           # drop reference 2's whole branch
+        del g[nid]
+    g["140"]["inputs"]["positive"] = ["131", 0]
+    (two_ref / "wf" / "klein_9b_v2.json").write_text(json.dumps(g))
+    with pytest.raises(HTTPException) as e:
+        foxden.apply_edits(foxden.load_workflow("klein_9b_v2"), "a fox", 7,
+                           input_image="ref1.png", input_image2="ref2.png", workflow="klein_9b_v2")
+    assert e.value.status_code == 400 and "two reference slots" in e.value.detail
+
+
+def test_klein9b_v2_second_reference_is_optional(client, two_ref, monkeypatch):
+    """Reference 2 became optional (Alexander 2026-12-04): reference 1
+    alone rewires past the second ReferenceLatent; no reference at all
+    is still refused — baked defaults would render."""
+    g = _klein9b_v2_graph()
+    with pytest.raises(HTTPException) as e:
+        foxden.apply_edits(g, "a fox", 7, workflow="klein_9b_v2")
+    assert e.value.status_code == 400 and "needs reference 1" in e.value.detail
+    out = foxden.apply_edits(g, "a fox", 7, workflow="klein_9b_v2",
+                             input_image="ref1.png")
+    assert out["140"]["inputs"]["positive"] == ["131", 0]
+    calls = fake_comfy(monkeypatch, {})
+    r = client.post("/api/foxden/generate",
+                    json={"prompt": "a", "workflow": "klein_9b_v2"})
+    assert r.status_code == 400 and "needs reference 1" in r.json()["detail"]
+    assert calls == []
+
+
+def test_input_image2_needs_reference_1_on_every_workflow(client, monkeypatch):
+    """Reference order is fixed: a second reference without a first is a
+    client mistake, refused loudly for single-reference workflows too."""
+    calls = fake_comfy(monkeypatch, {})
+    r = client.post("/api/foxden/generate", json={"prompt": "a", "input_image2": "b.png"})
+    assert r.status_code == 400 and "reference 1" in r.json()["detail"]
+    for bad in ("../x.png", "/etc/passwd", "C:\\x.png", "  "):
+        assert client.post("/api/foxden/generate", json={
+            "prompt": "a", "input_image": "a.png", "input_image2": bad}).status_code == 400
+    assert client.post("/api/foxden/generate",
+                       json={"prompt": "a", "scale_mode": "stretch"}).status_code == 400
+    assert calls == []
+
+
+def test_single_image_workflows_ignore_the_new_fields():
+    """The new GenerateBody fields are inert wherever the caps do not ask for
+    them: a single-reference graph comes out IDENTICAL with or without them,
+    and its i2i/size behavior is the pre-existing one."""
+    plain = foxden.apply_edits(_klein4b_graph(), "a fox", 7, 512, 512, denoise=1.0)
+    with_new = foxden.apply_edits(_klein4b_graph(), "a fox", 7, 512, 512, denoise=1.0,
+                                  scale_mode="resize", input_image2="unused.png", workflow="klein-4b")
+    assert with_new == plain
+    i2i = foxden.apply_edits(_klein4b_graph(), "a fox", 7, 1000, 600, denoise=0.6, input_image="in.png")
+    i2i_new = foxden.apply_edits(_klein4b_graph(), "a fox", 7, 1000, 600, denoise=0.6, input_image="in.png",
+                                 scale_mode="resize", workflow="klein-4b")
+    assert i2i_new == i2i
+    # ...and that behavior is the pre-existing one: the long side bounds the
+    # reference fit, the switch selects I2I, the one LoadImage is adopted
+    assert i2i_new[foxden._only(i2i_new, "INTConstant")]["inputs"]["value"] == 1008
+    assert i2i_new[foxden._only(i2i_new, "Switch latent [Crystools]")]["inputs"]["boolean"] is True
+    assert i2i_new[foxden._only(i2i_new, "LoadImage")]["inputs"]["image"] == "in.png"
+    assert len(_by_class(i2i_new, "LoadImage")) == 1 and len(i2i_new) == len(_klein4b_graph())
+
+
+# (c) the latent switch chain. The switch feeding the KSampler is the I2I
+# switch unless its on_true is another switch — then the outer one is the
+# Rescale/Resize switch and the inner one the I2I switch.
+
+def test_latent_switches_are_found_structurally():
+    assert foxden._latent_switches(_klein9b_v2_graph()) == ("149", "139")   # nested: outer = scale, inner = i2i
+    assert foxden._latent_switches(_klein4b_graph()) == (None, "139")       # one switch: the i2i one, as before
+    assert foxden._latent_switches(KLEIN) == (None, None)                   # no switch behind the sampler
+    titled = _klein9b_v2_graph()                                            # titles are never consulted
+    for n in titled.values():
+        n["_meta"] = {"title": "renamed"}
+    assert foxden._latent_switches(titled) == ("149", "139")
+
+
+def test_sampler_switch_without_a_nested_switch_keeps_the_single_switch_rule():
+    """The operator's SUPERSEDED routing (example 1): the sampler ate the I2I
+    switch directly and the Rescale/Resize switch hung off its on_false. No
+    switch nested on on_true -> exactly the single-switch rule: the sampler's
+    switch is the I2I one, and nothing else is identified."""
+    g = _klein9b_v2_graph()
+    g["140"]["inputs"]["latent_image"] = ["139", 0]
+    g["139"]["inputs"]["on_false"] = ["149", 0]
+    g["149"]["inputs"] = {"boolean": False, "on_true": ["112", 0], "on_false": ["150", 0]}
+    assert foxden._latent_switches(g) == (None, "139")
+
+
+def test_klein9b_v2_scale_rescale_leaves_every_size_alone(two_ref):
+    out = _v2("rescale", 1.0)
+    assert out["149"]["inputs"]["boolean"] is True          # Rescale path
+    assert out["139"]["inputs"]["boolean"] is False         # denoise 1: empty latent, no i2i
+    assert (out["150"]["inputs"]["width"], out["150"]["inputs"]["height"]) == (1280, 768)   # baked value untouched
+    assert out["138"]["inputs"]["value"] == 1024            # reference 1 still fits to 1024: its fitted dims rule
+
+
+def test_klein9b_v2_scale_resize_at_denoise_1_sizes_the_resize_latent(two_ref):
+    out = _v2("resize", 1.0)
+    assert out["149"]["inputs"]["boolean"] is False         # Resize path
+    assert out["139"]["inputs"]["boolean"] is False
+    assert (out["150"]["inputs"]["width"], out["150"]["inputs"]["height"]) == (1280, 720)   # the body's size, input_image notwithstanding
+    assert out["138"]["inputs"]["value"] == 1024            # the reference fit is not the output size
+
+
+def test_klein9b_v2_scale_resize_under_img2img_rescales(two_ref):
+    out = _v2("resize", 0.7)
+    assert out["149"]["inputs"]["boolean"] is True          # a resize request is inert under img2img
+    assert out["139"]["inputs"]["boolean"] is True          # i2i: the encoded reference 1
+    assert out["140"]["inputs"]["denoise"] == 0.7
+    assert (out["150"]["inputs"]["width"], out["150"]["inputs"]["height"]) == (1280, 768)   # not the resize path: untouched
+
+
+def test_klein9b_v2_resize_snaps_to_16_like_every_size_write(two_ref):
+    out = _v2("resize", 1.0, 1000, 570)
+    assert (out["150"]["inputs"]["width"], out["150"]["inputs"]["height"]) == (1008, 576)
+
+
+def test_klein9b_v2_scale_mode_defaults_to_rescale(two_ref):
+    out = foxden.apply_edits(_klein9b_v2_graph(), "a fox", 7, input_image="ref1.png",
+                             input_image2="ref2.png", workflow="klein_9b_v2")      # scale_mode omitted
+    assert out["149"]["inputs"]["boolean"] is True and out["139"]["inputs"]["boolean"] is False
+
+
+# (d) reference conditioning survives every mode for an always_reference workflow
+
+def test_klein9b_v2_reference_latents_survive_generate_mode(two_ref):
+    out = foxden.apply_edits(_klein9b_v2_graph(), "a fox", 7, input_image="ref1.png",
+                             input_image2="ref2.png", use_reference=False, workflow="klein_9b_v2")
+    assert out["131"]["inputs"]["latent"] == ["130", 0]
+    assert out["145"]["inputs"]["latent"] == ["146", 0]
+    assert out["140"]["inputs"]["positive"] == ["145", 0]
+    assert len(_by_class(out, "ReferenceLatent")) == 2
+    # ...where the single-reference rule still strips: klein-4b at denoise 1
+    out4 = foxden.apply_edits(_klein4b_graph(), "a fox", 7, denoise=1.0)
+    assert "latent" not in out4["131"]["inputs"]
+
+
+def test_klein9b_v2_denoise_below_1_without_references_is_refused(two_ref):
+    with pytest.raises(HTTPException) as e:
+        foxden.apply_edits(_klein9b_v2_graph(), "a fox", 7, denoise=0.6, workflow="klein_9b_v2")
+    assert e.value.status_code == 400 and "needs reference 1" in e.value.detail
+
+
+# ------------------------------------------------------------ through the API
+
+def test_klein9b_v2_generate_roundtrip_records_both_references(client, two_ref, monkeypatch):
+    # output names no real render can share: the provenance embed writes into
+    # the file at GALLERY_ROOT/<name> whenever one exists there
+    im_v2 = dict(IM, filename="foxden_v2test_00001_.png")
+    im_1 = dict(IM, filename="foxden_v2test_00002_.png")
+    calls = fake_comfy(monkeypatch, {
+        "/prompt": (200, {"prompt_id": "pid-v2", "node_errors": {}}),
+        "/history/pid-v2": (200, {"pid-v2": hist(outputs={"142": {"images": [im_v2]}})}),
+        "/view?": (200, b"PNGBYTES"),
+    })
+    r = client.post("/api/foxden/generate", json={
+        "prompt": "a fox", "seed": 3, "workflow": "klein_9b_v2", "width": 1024, "height": 576,
+        "input_image": "ref1.png", "input_image2": "ref2.png", "scale_mode": "resize", "denoise": 1.0})
+    assert r.status_code == 200, r.text
+    sent = json.loads(calls[0][1])["prompt"]
+    assert (sent["34"]["inputs"]["image"], sent["143"]["inputs"]["image"]) == ("ref1.png", "ref2.png")
+    assert sent["149"]["inputs"]["boolean"] is False and sent["139"]["inputs"]["boolean"] is False
+    assert (sent["150"]["inputs"]["width"], sent["150"]["inputs"]["height"]) == (1024, 576)
+    meta = foxden._pending_meta["pid-v2"]                         # mirrored in the submission meta
+    assert (meta["input_image"], meta["input_image2"], meta["scale_mode"]) == ("ref1.png", "ref2.png", "resize")
+    assert client.get("/api/foxden/status/pid-v2").json()["state"] == "done"
+    e = json.loads((two_ref / "data" / "recent.jsonl").read_text().splitlines()[0])
+    assert (e["input_image"], e["input_image2"], e["scale_mode"]) == ("ref1.png", "ref2.png", "resize")
+    recs = [x for x in _prov.read_records() if x.get("path") == im_v2["filename"]]
+    assert len(recs) == 1                                          # recipe save: the provenance record
+    assert (recs[0].get("input_image"), recs[0].get("input_image2"), recs[0].get("scale_mode")) == (
+        "ref1.png", "ref2.png", "resize")
+    # a single-reference render records neither field: its rows keep their shape
+    fake_comfy(monkeypatch, {
+        "/prompt": (200, {"prompt_id": "pid-1", "node_errors": {}}),
+        "/history/pid-1": (200, {"pid-1": hist(outputs={"736": {"images": [im_1]}})}),
+        "/view?": (200, b"PNGBYTES"),
+    })
+    assert client.post("/api/foxden/generate", json={"prompt": "a", "seed": 1}).status_code == 200
+    assert client.get("/api/foxden/status/pid-1").json()["state"] == "done"
+    e1 = json.loads((two_ref / "data" / "recent.jsonl").read_text().splitlines()[-1])
+    assert "input_image2" not in e1 and "scale_mode" not in e1
+    rec1 = [x for x in _prov.read_records() if x.get("path") == im_1["filename"]]
+    assert len(rec1) == 1 and "input_image2" not in rec1[0] and "scale_mode" not in rec1[0]
+
+
+def test_reconcile_recovers_both_references_and_scale_mode(client, two_ref, monkeypatch):
+    m = foxden._meta_from_graph(_v2("resize", 1.0))
+    assert (m["input_image"], m["input_image2"], m["scale_mode"]) == ("ref1.png", "ref2.png", "resize")
+    m2 = foxden._meta_from_graph(_v2("resize", 0.7))       # the mode the switch was actually left on
+    assert m2["scale_mode"] == "rescale" and m2["input_image2"] == "ref2.png"
+    m3 = foxden._meta_from_graph(foxden.apply_edits(KLEIN, "p", 2, 1024, 576, denoise=0.7, input_image="fox.png"))
+    assert m3["input_image"] == "fox.png" and "input_image2" not in m3 and "scale_mode" not in m3
+    # end to end: a finished-but-unobserved two-reference render joins the
+    # recent list and the provenance log with both references and the mode
+    pid = "pid-orphan-v2"
+    im = dict(IM, filename="foxden_v2test_00003_.png")
+    e = hist(outputs={"142": {"images": [im]}},
+             messages=[["execution_start", {"prompt_id": pid, "timestamp": 1_760_000_000_000 - 5000}],
+                       ["execution_success", {"prompt_id": pid, "timestamp": 1_760_000_000_000}]])
+    e["prompt"] = [3, pid, _v2("resize", 1.0), {}, ["142"]]
+    fake_history(monkeypatch, {pid: e})
+    assert client.post("/api/foxden/recent/reconcile?force=true").json()["added"] == 1
+    row = json.loads((two_ref / "data" / "recent.jsonl").read_text().splitlines()[-1])
+    assert row["reconciled"] is True
+    assert (row["input_image"], row["input_image2"], row["scale_mode"]) == ("ref1.png", "ref2.png", "resize")
+    recs = [x for x in _prov.read_records() if x.get("path") == im["filename"]]
+    assert len(recs) == 1 and recs[0]["reconciled"] is True
+    assert (recs[0].get("input_image2"), recs[0].get("scale_mode")) == ("ref2.png", "resize")
+

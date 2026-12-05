@@ -100,6 +100,71 @@ def test_read_records_cache_scoped_per_path(prov_path, tmp_path, monkeypatch):
     assert [r["path"] for r in prov.read_records()] == ["a.png"]
 
 
+# ------------------------------------------- incremental tail cache (2026-12-05)
+
+def test_read_records_tail_parse_appends_only_new(prov_path, monkeypatch):
+    """read_records parses only the appended tail after the first read:
+    appending must not re-parse the whole log (the old mtime cache did,
+    because every append bumped the mtime)."""
+    monkeypatch.setattr(prov, "_records_cache", None)
+    calls = []
+    orig_parse = prov._parse_records
+    monkeypatch.setattr(prov, "_parse_records",
+                        lambda text: calls.append(1) or orig_parse(text))
+    for name in ("a.png", "b.png", "c.png"):
+        prov.append_record(prov.build_record(name, "foxden", seed=1))
+    first = prov.read_records()
+    assert [r["path"] for r in first] == ["a.png", "b.png", "c.png"]
+    assert len(calls) == 1
+    st = prov_path.stat()
+    os.utime(prov_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+    prov.append_record(prov.build_record("d.png", "foxden", seed=2))
+    second = prov.read_records()
+    assert [r["path"] for r in second] == ["a.png", "b.png", "c.png", "d.png"]
+    assert second is first  # extended in place, not re-parsed
+    assert len(calls) == 1  # ... and the full parser never ran again
+
+
+def test_read_records_truncated_log_reparses(prov_path, monkeypatch):
+    """A truncated log (smaller size) is fully re-parsed, not tail-read:
+    the old records must not survive a rewrite."""
+    monkeypatch.setattr(prov, "_records_cache", None)
+    for name in ("a.png", "b.png", "c.png"):
+        prov.append_record(prov.build_record(name, "foxden", seed=1))
+    assert len(prov.read_records()) == 3
+    prov_path.write_text(json.dumps(
+        prov.build_record("z.png", "foxden", seed=9)) + "\n")
+    assert [r["path"] for r in prov.read_records()] == ["z.png"]
+
+
+def test_read_records_rotated_log_reparses(prov_path, monkeypatch, tmp_path):
+    """A replaced log (new inode) is fully re-parsed."""
+    monkeypatch.setattr(prov, "_records_cache", None)
+    prov.append_record(prov.build_record("a.png", "foxden", seed=1))
+    assert [r["path"] for r in prov.read_records()] == ["a.png"]
+    other = tmp_path / "rotated.jsonl"
+    other.write_text(json.dumps(
+        prov.build_record("r.png", "update", seed=5)) + "\n")
+    os.replace(other, prov_path)
+    assert [r["path"] for r in prov.read_records()] == ["r.png"]
+
+
+def test_read_records_torn_line_reread(prov_path, monkeypatch):
+    """A line appended without its newline is not parsed until it is
+    complete: the offset stops before it, so the next read retries it
+    instead of losing the record."""
+    monkeypatch.setattr(prov, "_records_cache", None)
+    prov.append_record(prov.build_record("a.png", "foxden", seed=1))
+    assert [r["path"] for r in prov.read_records()] == ["a.png"]
+    partial = json.dumps(prov.build_record("b.png", "foxden", seed=2))
+    with prov_path.open("a", encoding="utf-8") as fh:
+        fh.write(partial)  # no trailing newline — torn write
+    assert [r["path"] for r in prov.read_records()] == ["a.png"]
+    with prov_path.open("a", encoding="utf-8") as fh:
+        fh.write("\n")
+    assert [r["path"] for r in prov.read_records()] == ["a.png", "b.png"]
+
+
 # ------------------------------------------------------------------ helper
 
 def test_build_record_absent_fields_are_none_not_invented():

@@ -160,8 +160,8 @@ def test_repaint_deletes_intermediate(no_http, tmp_path, monkeypatch):
 def test_klein_graph_shape():
     g = comfy.KLEIN_REPAINT_GRAPH
     # adapted from the verified basic gen graph
-    assert "klein" in g["380"]["inputs"]["gguf_name"].lower()
-    assert g["381"]["class_type"] == "ClipLoaderGGUF"
+    assert "klein" in g["380"]["inputs"]["unet_name"].lower()
+    assert g["381"]["class_type"] == "CLIPLoaderGGUF"
     assert g["382"]["inputs"]["vae_name"] == "flux2-vae.safetensors"
     # the denoise lesson applies here too: BasicScheduler, NOT Flux2Scheduler
     assert g["115"]["class_type"] == "BasicScheduler"

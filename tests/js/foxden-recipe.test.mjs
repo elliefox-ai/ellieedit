@@ -47,6 +47,24 @@ assert.ok(!/prompt/.test(lines));
 assert.deepEqual(recipeLines({ workflow: 'w' }), ['workflow: w']);
 assert.deepEqual(recipeLines(null), []);
 
+// Two-reference / scale-mode recipes (Klein 9B v2, 2026-12-03): the
+// provenance record's input_image2 + scale_mode survive the merge, a recent
+// entry fills the gap when the record is silent, each renders one line, and
+// records that predate the fields render neither.
+const rec2 = { ...rec, input_image2: 'ee_ref2_style.png', scale_mode: 'resize' };
+const s2 = recipeSettings(entry, rec2);
+assert.equal(s2.input_image2, 'ee_ref2_style.png');
+assert.equal(s2.scale_mode, 'resize');
+assert.equal(s2.input_image, 'in.png');            // reference 1 still its own line
+assert.match(recipeLines(s2).join('\n'), /\nref 2: ee_ref2_style\.png\n/);
+assert.match(recipeLines(s2).join('\n'), /\nscale: resize$/);
+const fromEntry = recipeSettings({ prompt: 'p', input_image2: 'b.png', scale_mode: 'rescale' }, { prompt: 'p' });
+assert.equal(fromEntry.input_image2, 'b.png');
+assert.equal(fromEntry.scale_mode, 'rescale');
+assert.ok(!/ref 2|scale:/.test(recipeLines(s).join('\n')), 'no lines for fields neither source knows');
+assert.ok(!/ref 2|scale:/.test(recipeLines(recipeSettings(entry, { ...rec, input_image2: '', scale_mode: 'stretch' })).join('\n')),
+  'garbage is not knowledge');
+
 // clipboard helper: writes through the injected navigator
 const writes = [];
 const nav = { clipboard: { writeText: async t => { writes.push(t); } } };

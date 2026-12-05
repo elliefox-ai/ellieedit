@@ -15,7 +15,8 @@ import { planFaceCycleHandoff } from '../handoff.js';
 import { createSendMenu } from '../components/send-menu.js';
 import { askTag, loadTagMemory, recordTag, tagChips } from '../components/tag-picker.js';
 import { studioState } from './studio-state.js';
-import { planMarkBatch } from './marking-batch.js';
+import { planMarkBatch, toggleMark, markRangeKeys } from './marking-batch.js';
+import { loadBookmarks, saveBookmarks, toggleBookmark, loadLastDir, saveLastDir } from '../components/folder-memory.js';
 import { crumbsFor, joinDir, isBrowsableDir } from './gallery-path.js';
 import { bindViewerZoom } from './zoom-viewer.js';
 import { diffManifest, planManifestChange, pickSurvivor, scrollDeltaFor } from './gallery-scroll.js';
@@ -43,6 +44,23 @@ function panelHTML() {
     .gal-crumbs .crumb:hover { color: #e0e0f0; background: #22223a; }
     .gal-crumbs .crumb:last-child { color: #e0e0f0; font-weight: 600; }
     .gal-crumbs .csep { color: #4a4a6c; font-size: 12px; }
+    /* Folder bookmarks (2026-11-29): jump chips + a toggle for the
+       current folder, under the crumbs. */
+    .gal-bookmarks { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .gal-bookmarks .bmark {
+      background: transparent; border: 1px solid #4a4a6c; color: #8a8ab0; font-size: 12px;
+      padding: 4px 8px; min-height: 32px; cursor: pointer; border-radius: 4px;
+    }
+    .gal-bookmarks .bmark:hover { color: #e0e0f0; background: #22223a; }
+    .gal-bookmarks .bmark.cur { color: #e0e0f0; border-color: #7a6aaa; font-weight: 600; }
+    .gal-bookmarks .bmark .bx { color: #6c6c8e; margin-left: 6px; }
+    .gal-bookmarks .bmark .bx:hover { color: #e87a7a; }
+    .gal-bookmarks .bmark-toggle {
+      background: transparent; border: none; color: #8a8ab0; font-size: 12px;
+      padding: 6px 6px; min-height: 32px; cursor: pointer; border-radius: 4px;
+    }
+    .gal-bookmarks .bmark-toggle:hover { color: #e0e0f0; background: #22223a; }
+    .gal-bookmarks .bmark-toggle.on { color: #ffd479; }
     .gal-header select {
       background: #22223a; color: #d4d4e0; border: 1px solid #4a4a6c;
       border-radius: 4px; padding: 4px 8px; font-size: 12px; max-width: 220px;
@@ -156,7 +174,7 @@ function panelHTML() {
       background: #161628; border-bottom: 1px solid #2a2a44;
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .gal-viewer .details:empty { display: none; }
-    .gal-viewer .stage { flex: 1; display: flex; align-items: center; justify-content: center;
+    .gal-viewer .stage { position: relative; flex: 1; display: flex; align-items: center; justify-content: center;
       overflow: hidden; min-height: 0; touch-action: none; }
     .gal-viewer .stage img { max-width: 100%; max-height: 100%; object-fit: contain; touch-action: none; }
     .gal-viewer.zoomed .navzone { display: none; }
@@ -167,7 +185,11 @@ function panelHTML() {
       padding: 12px 20px; border-radius: 8px; border: 1px solid #4a4a6c;
       pointer-events: none;
     }
-    .gal-viewer .navzone { position: absolute; top: 60px; bottom: 0; width: 30%;
+    /* Nav zones live inside the stage (2026-12-04): positioned
+       against it, so they never cover the Prompt/Provenance
+       sections below the stage — their Copy + expand controls
+       were untappable behind the next zone. */
+    .gal-viewer .navzone { position: absolute; top: 0; bottom: 0; width: 30%;
       display: flex; align-items: center; justify-content: center; font-size: 34px;
       color: rgba(255,255,255,0.25); cursor: pointer; user-select: none; -webkit-user-select: none;
       touch-action: none; }
@@ -178,6 +200,7 @@ function panelHTML() {
   <div class="gal-header">
     <h1>Gallery <span class="subtitle">— generated images</span></h1>
     <div class="gal-crumbs" data-id="crumbs"></div>
+    <div class="gal-bookmarks" data-id="bookmarks"></div>
     <select data-act="bank" title="Gallery bank — primary is the Comfy output folder; extra banks are read-only unless marked writable"></select>
     <select data-act="sort" title="Sort — server-side, applies to the whole folder listing and its paging">
       <option value="new">Newest first</option>
@@ -235,12 +258,13 @@ function panelHTML() {
       <button class="ee-btn" data-act="close">✕</button>
     </div>
     <div class="details" data-id="viewer-details"></div>
-    <div class="stage"><img data-id="viewer-img" alt=""></div>
+    <div class="stage"><img data-id="viewer-img" alt="">
+      <div class="navzone left" data-act="prev">‹</div>
+      <div class="navzone right" data-act="next">›</div>
+    </div>
     <div data-id="viewer-prompt"></div>
     <div data-id="viewer-prov"></div>
     <div class="moved-note" data-id="viewer-note">already moved — › for next</div>
-    <div class="navzone left" data-act="prev">‹</div>
-    <div class="navzone right" data-act="next">›</div>
   </div>`;
 }
 
@@ -251,6 +275,7 @@ export class Gallery {
     this.el = {
       grid: panel.querySelector('[data-id="grid"]'),
       crumbs: panel.querySelector('[data-id="crumbs"]'),
+      bookmarks: panel.querySelector('[data-id="bookmarks"]'),
       status: panel.querySelector('[data-id="status"]'),
       selectBtn: panel.querySelector('[data-act="select-mode"]'),
       deleteBtn: panel.querySelector('[data-act="delete-mode"]'),
@@ -292,11 +317,17 @@ export class Gallery {
     }
     this.items = [];
     this.cursor = null;
-    this.dir = '';
+    // Folder bookmarks + last folder (2026-11-29): the last-opened
+    // folder is restored on reload ('' = root); bookmarks are plain
+    // folder paths in localStorage, bank-agnostic like the restore.
+    this.dir = loadLastDir();
+    this.bookmarks = loadBookmarks();
     this.bank = 'primary';
     this.sort = 'new';   // Chunk D: server-side sort (new|old|name|name_desc)
     this.banks = [];
     this.lastSelKey = null;   // shift-click range anchor (keyOf)
+    this.lastMarkKey = null;  // shift-click range anchor for delete-marking (keyOf) — separate from select mode
+    this.lastMarkDir = null;  // direction of the anchor's last plain-click toggle — the range follows it
     this.dupePoll = null;
     this.viewIdx = -1;
     this.viewFilter = 'active';    // all | active | pending (server-side filter)
@@ -330,6 +361,7 @@ export class Gallery {
     this.bindViewer();
     this.bindCrossModule();
     this.renderCrumbs();
+    this.renderBookmarks();
     this.syncManifest();
     this.reload();  // initial listing — never rely on syncManifest's changed-path
   }
@@ -395,7 +427,9 @@ export class Gallery {
     if (this.bank === bank) return;
     this.bank = bank;
     this.dir = '';
+    saveLastDir('');
     this.renderCrumbs();
+    this.renderBookmarks();
     this.reload();
   }
 
@@ -574,6 +608,7 @@ export class Gallery {
     }
     this.items = this.items.filter(i => !set.has(keyOf(i)));
     for (const p of set) this.selected.delete(p);
+    if (set.has(this.lastMarkKey)) { this.lastMarkKey = null; this.lastMarkDir = null; }
     if (viewing) {
       if (!set.has(viewing.path)) this.viewIdx = this.items.indexOf(viewing);
       else if (!this.items.length) this.closeViewer();
@@ -665,7 +700,7 @@ export class Gallery {
     this.el.grid.classList.toggle('marking', on);
     this.el.markingBar.classList.toggle('on', on);
     if (on) this.setSelectMode(false);
-    else this.flushMarkBatch();
+    else { this.lastMarkKey = null; this.lastMarkDir = null; this.flushMarkBatch(); }
     // MARKING badge on the Gallery tab
     const tab = document.querySelector('#tabbar .tab[data-name="gallery"]');
     let badge = tab && tab.querySelector('.marking-badge');
@@ -711,6 +746,26 @@ export class Gallery {
   updateMarkCount() {
     const n = this.panel.querySelectorAll('.gal-cell.marked').length;
     this.el.markCount.textContent = n;
+  }
+
+  // Visible grid order for delete-marking ranges: DOM order of the image
+  // cells as the user sees them. Folder cards have no dataset.path, so
+  // they never enter a range; server-side filtering (view/tag/search)
+  // only ever changes which cells exist, so the order is always current.
+  visibleMarkKeys() {
+    return [...this.el.grid.children]
+      .map(c => c.dataset.path)
+      .filter(Boolean);
+  }
+
+  // One place that flips a cell's mark visuals AND records the desired
+  // state for the deferred flush — plain clicks and shift-click ranges
+  // share it, so a range mark is the same state a plain click produces.
+  setCellMarked(cell, key, on) {
+    cell.classList.toggle('marked', on);
+    const check = cell.querySelector('.check');
+    if (check) check.textContent = on ? '✕' : '';
+    this.markTouched.set(key, on);
   }
 
   clearSelection() {
@@ -1075,11 +1130,56 @@ export class Gallery {
     });
   }
 
+  // Folder bookmarks + last folder (2026-11-29): a toggle for the
+  // current folder (not at root — the '/' crumb already is root) plus
+  // a jump chip per bookmark, each with a ✕ to remove it. The row stays
+  // empty at root with no bookmarks, so it adds no visual noise there.
+  renderBookmarks() {
+    const host = this.el.bookmarks;
+    if (!host) return;
+    host.innerHTML = '';
+    if (!this.bookmarks.length && !this.dir) return;
+    if (this.dir) {
+      const on = this.bookmarks.includes(this.dir);
+      const t = document.createElement('button');
+      t.className = 'bmark-toggle' + (on ? ' on' : '');
+      t.textContent = on ? '★ Bookmarked' : '☆ Bookmark this folder';
+      t.title = on ? 'Remove this folder from bookmarks' : 'Bookmark this folder';
+      t.addEventListener('click', () => {
+        this.bookmarks = toggleBookmark(this.bookmarks, this.dir);
+        saveBookmarks(this.bookmarks);
+        this.renderBookmarks();
+      });
+      host.appendChild(t);
+    }
+    for (const d of this.bookmarks) {
+      const b = document.createElement('button');
+      b.className = 'bmark' + (d === this.dir ? ' cur' : '');
+      b.title = d;
+      b.textContent = d;
+      const x = document.createElement('span');
+      x.className = 'bx'; x.textContent = '✕'; x.title = 'Remove bookmark';
+      x.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.bookmarks = toggleBookmark(this.bookmarks, d);
+        saveBookmarks(this.bookmarks);
+        this.renderBookmarks();
+      });
+      b.appendChild(x);
+      b.addEventListener('click', () => { this.setDir(d); });
+      host.appendChild(b);
+    }
+  }
+
   setDir(dir) {
     if (this.dir === dir) return;
     this.dir = dir;
+    saveLastDir(dir);
     this.lastSelKey = null;
+    this.lastMarkKey = null;
+    this.lastMarkDir = null;
     this.renderCrumbs();
+    this.renderBookmarks();
     this.reload();
   }
 
@@ -1096,6 +1196,8 @@ export class Gallery {
     this.items = []; this.cursor = null;
     this.selected.clear();
     this.lastSelKey = null;
+    this.lastMarkKey = null;
+    this.lastMarkDir = null;
     await this.loadMore();
     if (keep) {
       while (this.cursor && this.items.length < keep.n) {
@@ -1230,11 +1332,35 @@ export class Gallery {
           this.toast(`${item.bank_label || 'This bank'} is read-only — cannot mark for deletion`, true);
           return;
         }
-        // Deferred: visual flip only — no fetch, no re-render, no grid swap.
-        const on = !cell.classList.contains('marked');
-        cell.classList.toggle('marked', on);
-        check.textContent = on ? '✕' : '';
-        this.markTouched.set(keyOf(item), on);
+        const key = keyOf(item);
+        // Shift-click range: apply the anchor's toggle direction to every
+        // visible item between the anchor (the last plain-clicked item)
+        // and this one, in visible grid order. The anchor is NOT moved, so
+        // repeated shift-clicks keep extending from the same anchor
+        // (select-mode precedent). No anchor, or anchor no longer visible
+        // → plain click below.
+        if (e.shiftKey && this.lastMarkKey) {
+          const range = markRangeKeys(this.visibleMarkKeys(), this.lastMarkKey, key);
+          if (range.length) {
+            for (const k of range) {
+              const c = this.cellForKey(k);
+              if (!c) continue;
+              const it = this.items.find(i => keyOf(i) === k);
+              if (it && it.writable === false) continue;   // read-only bank: never marked
+              this.setCellMarked(c, k, this.lastMarkDir);
+            }
+            this.updateMarkCount();
+            return;
+          }
+        }
+        // Plain click: toggle this one item (deferred: visual flip only —
+        // no fetch, no re-render, no grid swap), set the range anchor, and
+        // remember the toggle direction — the next shift-click range
+        // follows it.
+        const on = toggleMark(cell.classList.contains('marked'));
+        this.setCellMarked(cell, key, on);
+        this.lastMarkKey = key;
+        this.lastMarkDir = on;
         this.updateMarkCount();
         return;
       }
@@ -1445,6 +1571,9 @@ export class Gallery {
     if (this.bank !== bank || this.dir !== dir) {
       this.bank = bank;
       this.dir = dir;
+      saveLastDir(dir);
+      this.renderCrumbs();
+      this.renderBookmarks();
       await this.reload();
     }
     const match = (i) => relOf(i) === r.path && (i.bank || 'primary') === bank;

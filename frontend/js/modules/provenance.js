@@ -144,25 +144,30 @@ export function renderProvenanceSection(container, data) {
     return;
   }
   const rec = data.record;
+  // Collapsed by default (2026-12-04, matching the Prompt section's
+  // 2026-11-28 pattern): the image comes first and provenance takes
+  // one line until expanded. A tap sticks for this viewer open only.
+  let expanded = false;
+  const body = document.createElement('div');
   const src = document.createElement('div');
   src.className = 'settings';
   src.textContent = data.source === 'embedded'
     ? 'Recipe embedded in this file'
     : 'Recipe from the provenance log — the file itself carries no embedded record.';
-  root.appendChild(src);
+  body.appendChild(src);
   const settings = settingsLine(rec);
   if (settings) {
     const s = document.createElement('div');
     s.className = 'settings';
     s.textContent = settings;
-    root.appendChild(s);
+    body.appendChild(s);
   }
-  if (rec.prompt) collapsible(root, rec.prompt, 'Prompt (as recorded)');
+  if (rec.prompt) collapsible(body, rec.prompt, 'Prompt (as recorded)');
   if (rec.parent_image) {
     const line = document.createElement('div');
     line.className = 'settings';
     line.textContent = `Made from ${rec.parent_image}`;
-    root.appendChild(line);
+    body.appendChild(line);
   }
   const meta = [];
   if (rec.source_module) meta.push(rec.source_module);
@@ -172,8 +177,38 @@ export function renderProvenanceSection(container, data) {
     const m = document.createElement('div');
     m.className = 'quiet';
     m.textContent = meta.join(' · ');
-    root.appendChild(m);
+    body.appendChild(m);
   }
+  const head = document.createElement('div');
+  head.className = 'phead';
+  const lab = document.createElement('span');
+  lab.className = 'label';
+  lab.textContent = 'Provenance';
+  head.appendChild(lab);
+  const summary = settings || (data.source === 'embedded' ? 'embedded in file' : 'from the log');
+  if (summary) {
+    const sum = document.createElement('span');
+    sum.className = 'psummary';
+    sum.textContent = summary;
+    sum.title = summary;
+    head.appendChild(sum);
+  }
+  const toggle = document.createElement('button');
+  toggle.className = 'linkbtn';
+  toggle.type = 'button';
+  const syncToggle = () => {
+    toggle.textContent = expanded ? '▴' : '▾';
+    toggle.title = expanded ? 'Hide provenance' : 'Show provenance';
+    body.style.display = expanded ? '' : 'none';
+  };
+  toggle.addEventListener('click', () => {
+    expanded = !expanded;
+    syncToggle();
+  });
+  head.appendChild(toggle);
+  syncToggle();
+  root.appendChild(head);
+  root.appendChild(body);
 }
 
 function fileUrl(r) {

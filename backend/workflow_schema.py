@@ -39,6 +39,17 @@ COMMON_INPUTS = [
     {"name": "input_image", "type": "string", "required": False,
      "note": "name from /api/foxden/inputs or /upload; "
              "REQUIRED for edit workflows (see per-workflow edit flag)"},
+    {"name": "input_image2", "type": "string", "required": False,
+     "note": "reference 2, name from /api/foxden/inputs or /upload; "
+             "REQUIRED for workflows whose /api/foxden/config caps say "
+             "refs >= 2 (a missing one is a 400), unread by every other "
+             "workflow; needs input_image — the order is fixed"},
+    {"name": "scale_mode", "type": "string", "required": False,
+     "choices": ["rescale", "resize"], "default": "rescale",
+     "note": "latent sizing, consumed only by workflows whose "
+             "/api/foxden/config caps say scale_mode: rescale = reference "
+             "1's fitted dims, resize = width/height; resize applies at "
+             "denoise 1.0 only (img2img always rescales)"},
     {"name": "parent_image", "type": "string", "required": False,
      "note": "optional provenance link (gallery/library path)"},
     {"name": "loras", "type": "array[{name,strength_model}]", "required": False,

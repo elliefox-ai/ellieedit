@@ -36,7 +36,9 @@ def _png_bytes(color=(10, 120, 200)):
 
 
 @pytest.fixture(autouse=True)
-def _fresh_caches():
+def _fresh_caches(tmp_path, monkeypatch):
+    monkeypatch.setenv("ELLIEEDIT_PROVENANCE_INDEX_PATH",
+                       str(tmp_path / "index.db"))
     pidx.clear_caches()
     yield
     pidx.clear_caches()
@@ -50,6 +52,8 @@ def env(tmp_path, monkeypatch):
     library.mkdir()
     log = tmp_path / "data" / "provenance.jsonl"
     monkeypatch.setenv("ELLIEEDIT_PROVENANCE_PATH", str(log))
+    monkeypatch.setenv("ELLIEEDIT_PROVENANCE_INDEX_PATH",
+                       str(tmp_path / "index.db"))
     monkeypatch.setattr(prov, "_records_cache", None)
     monkeypatch.setattr(gallery_mod, "GALLERY_ROOT", gallery)
     monkeypatch.setattr(library_mod, "LIBRARY_ROOT", library)
@@ -186,3 +190,26 @@ def test_gallery_provenance_log_fallback_after_move(env):
                 params={"path": "renamed.png"}).json()
     assert out["has_record"] is True and out["source"] == "log"
     assert out["record"]["prompt"] == "jsonl only"
+
+# ------------------------------------------------------- refresh endpoint
+
+def test_refresh_rebuilds_and_search_stays_stale_until_then(env):
+    """Search serves the persisted sidecar and never walks: a file
+    added after the first search stays invisible until an explicit
+    POST /api/provenance/refresh rebuilds."""
+    gallery, _library = _seed(env)
+    c = TestClient(app, raise_server_exceptions=False)
+    assert c.get("/api/provenance/search",
+                 params={"q": "wisp"}).json()["count"] == 2
+    _embed(gallery, "wisp3.png", "a third wisp at the market", 44,
+           workflow="krea-base")
+    assert c.get("/api/provenance/search",
+                 params={"q": "wisp"}).json()["count"] == 2
+    r = c.post("/api/provenance/refresh")
+    assert r.status_code == 200, r.text
+    assert r.json()["indexed"] == 4 and r.json()["files"] == 5
+    out = c.get("/api/provenance/search",
+                params={"q": "wisp"}).json()
+    assert out["count"] == 3
+    assert {row["path"] for row in out["results"]} == {
+        "wisp.png", "wisp2.png", "wisp3.png"}

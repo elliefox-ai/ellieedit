@@ -2,6 +2,7 @@
 // Run: node tests/js/foxden-state.test.mjs
 import assert from 'node:assert/strict';
 import { normalizeState, presetState, debounce, cleanName, nextSeed, sizeFor, SIZES } from '../../frontend/js/modules/foxden-state.js';
+import * as stateModule from '../../frontend/js/modules/foxden-state.js';
 
 const full = { workflow: 'klein', prompt: 'a fox', aspect: 'portrait', seed: 42,
   loras: [{ name: 'a', strength_model: 0.5 }], suspended_loras: [{ name: 'b', strength_model: 1.25 }],
@@ -81,6 +82,35 @@ d(); d.flush(); assert.equal(calls, 2); assert.equal(d.pending(), false);
 assert.equal(cleanName('  couch   fox  '), 'couch fox');
 assert.equal(cleanName(null), '');
 assert.equal(cleanName('x'.repeat(80)).length, 60);
+
+// Second reference + Scale toggle (Klein 9B v2, 2026-12-03): optional
+// pass-through. Kept when saved and valid, dropped when garbage, absent when
+// never saved — old presets and `_last` need no migration, and the form's
+// default (rescale) applies wherever it is absent.
+const twoRef = { input_image2: 'ee_ref2_style.png', scale_mode: 'resize' };
+const bare = { workflow: '', prompt: '', aspect: 'landscape', seed: null, loras: [], suspended_loras: [], denoise: 1 };
+assert.deepEqual(normalizeState(twoRef), { ...bare, ...twoRef });
+assert.deepEqual(normalizeState({ ...full, ...twoRef }), { ...full, ...twoRef });
+assert.equal(normalizeState({ scale_mode: 'rescale' }).scale_mode, 'rescale');
+for (const bad of ['Rescale', 'stretch', 'resize ', 1, true, null]) {
+  assert.ok(!('scale_mode' in normalizeState({ scale_mode: bad })), `scale_mode ${String(bad)} dropped`);
+}
+for (const bad of ['', 7, {}, null, ['x.png']]) {
+  assert.ok(!('input_image2' in normalizeState({ input_image2: bad })), `input_image2 ${JSON.stringify(bad)} dropped`);
+}
+// names pass through UNTOUCHED, exactly like input_image — whitespace
+// included: the backend validates names (a blank one is a 400), the form
+// state never edits them. Pinned so the two fields cannot drift apart.
+assert.equal(normalizeState({ input_image2: ' a b.png ' }).input_image2, ' a b.png ');
+assert.equal(normalizeState({ input_image: ' a b.png ' }).input_image, ' a b.png ');
+assert.ok(!('scale_mode' in normalizeState({})) && !('input_image2' in normalizeState({})));
+assert.ok(!('scale_mode' in normalizeState(null)));
+// both ride a preset untouched
+const preset = presetState({ ...full, ...twoRef }, true);
+assert.equal(preset.input_image2, 'ee_ref2_style.png');
+assert.equal(preset.scale_mode, 'resize');
+// Reference order is selection order — there is no swap helper to export
+assert.ok(!('exchangedRefs' in stateModule), 'no reference-swap helper in the state module');
 
 console.log('foxden-state: all contracts hold');
 
