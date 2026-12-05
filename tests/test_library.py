@@ -142,7 +142,11 @@ def test_index_append_discipline(client, env):
     assert len(lines) == 2  # appended, one record per promote
     assert [r["tags"][0] for r in lines] == ["flatdeep", "zengosoft"]
     for r in lines:
-        assert set(r) == {"path", "tags", "promoted_from", "ts", "sha256"}
+        # 'provenance' is best-effort: present only when the source
+        # carried a record — loose.png (synthetic) has none, a.png does.
+        allowed = {"path", "tags", "promoted_from", "ts", "sha256",
+                   "provenance"}
+        assert set(r) <= allowed
         assert len(r["sha256"]) == 64
     # Retag appends a third record; latest wins.
     r = client.post("/api/library/retag",
