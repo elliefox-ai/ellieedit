@@ -15,7 +15,7 @@ import { planFaceCycleHandoff } from '../handoff.js';
 import { createSendMenu } from '../components/send-menu.js';
 import { askTag, loadTagMemory, recordTag, tagChips } from '../components/tag-picker.js';
 import { studioState } from './studio-state.js';
-import { planMarkBatch } from './marking-batch.js';
+import { planMarkBatch, toggleMark, markRangeKeys } from './marking-batch.js';
 import { crumbsFor, joinDir, isBrowsableDir } from './gallery-path.js';
 import { bindViewerZoom } from './zoom-viewer.js';
 import { diffManifest, planManifestChange, pickSurvivor, scrollDeltaFor } from './gallery-scroll.js';
@@ -302,6 +302,8 @@ export class Gallery {
     this.sort = 'new';   // Chunk D: server-side sort (new|old|name|name_desc)
     this.banks = [];
     this.lastSelKey = null;   // shift-click range anchor (keyOf)
+    this.lastMarkKey = null;  // shift-click range anchor for delete-marking (keyOf) — separate from select mode
+    this.lastMarkDir = null;  // direction of the anchor's last plain-click toggle — the range follows it
     this.dupePoll = null;
     this.viewIdx = -1;
     this.viewFilter = 'active';    // all | active | pending (server-side filter)
@@ -579,6 +581,7 @@ export class Gallery {
     }
     this.items = this.items.filter(i => !set.has(keyOf(i)));
     for (const p of set) this.selected.delete(p);
+    if (set.has(this.lastMarkKey)) { this.lastMarkKey = null; this.lastMarkDir = null; }
     if (viewing) {
       if (!set.has(viewing.path)) this.viewIdx = this.items.indexOf(viewing);
       else if (!this.items.length) this.closeViewer();
@@ -670,7 +673,7 @@ export class Gallery {
     this.el.grid.classList.toggle('marking', on);
     this.el.markingBar.classList.toggle('on', on);
     if (on) this.setSelectMode(false);
-    else this.flushMarkBatch();
+    else { this.lastMarkKey = null; this.lastMarkDir = null; this.flushMarkBatch(); }
     // MARKING badge on the Gallery tab
     const tab = document.querySelector('#tabbar .tab[data-name="gallery"]');
     let badge = tab && tab.querySelector('.marking-badge');
@@ -716,6 +719,26 @@ export class Gallery {
   updateMarkCount() {
     const n = this.panel.querySelectorAll('.gal-cell.marked').length;
     this.el.markCount.textContent = n;
+  }
+
+  // Visible grid order for delete-marking ranges: DOM order of the image
+  // cells as the user sees them. Folder cards have no dataset.path, so
+  // they never enter a range; server-side filtering (view/tag/search)
+  // only ever changes which cells exist, so the order is always current.
+  visibleMarkKeys() {
+    return [...this.el.grid.children]
+      .map(c => c.dataset.path)
+      .filter(Boolean);
+  }
+
+  // One place that flips a cell's mark visuals AND records the desired
+  // state for the deferred flush — plain clicks and shift-click ranges
+  // share it, so a range mark is the same state a plain click produces.
+  setCellMarked(cell, key, on) {
+    cell.classList.toggle('marked', on);
+    const check = cell.querySelector('.check');
+    if (check) check.textContent = on ? '✕' : '';
+    this.markTouched.set(key, on);
   }
 
   clearSelection() {
@@ -1084,6 +1107,8 @@ export class Gallery {
     if (this.dir === dir) return;
     this.dir = dir;
     this.lastSelKey = null;
+    this.lastMarkKey = null;
+    this.lastMarkDir = null;
     this.renderCrumbs();
     this.reload();
   }
@@ -1101,6 +1126,8 @@ export class Gallery {
     this.items = []; this.cursor = null;
     this.selected.clear();
     this.lastSelKey = null;
+    this.lastMarkKey = null;
+    this.lastMarkDir = null;
     await this.loadMore();
     if (keep) {
       while (this.cursor && this.items.length < keep.n) {
@@ -1220,11 +1247,35 @@ export class Gallery {
           this.toast(`${item.bank_label || 'This bank'} is read-only — cannot mark for deletion`, true);
           return;
         }
-        // Deferred: visual flip only — no fetch, no re-render, no grid swap.
-        const on = !cell.classList.contains('marked');
-        cell.classList.toggle('marked', on);
-        check.textContent = on ? '✕' : '';
-        this.markTouched.set(keyOf(item), on);
+        const key = keyOf(item);
+        // Shift-click range: apply the anchor's toggle direction to every
+        // visible item between the anchor (the last plain-clicked item)
+        // and this one, in visible grid order. The anchor is NOT moved, so
+        // repeated shift-clicks keep extending from the same anchor
+        // (select-mode precedent). No anchor, or anchor no longer visible
+        // → plain click below.
+        if (e.shiftKey && this.lastMarkKey) {
+          const range = markRangeKeys(this.visibleMarkKeys(), this.lastMarkKey, key);
+          if (range.length) {
+            for (const k of range) {
+              const c = this.cellForKey(k);
+              if (!c) continue;
+              const it = this.items.find(i => keyOf(i) === k);
+              if (it && it.writable === false) continue;   // read-only bank: never marked
+              this.setCellMarked(c, k, this.lastMarkDir);
+            }
+            this.updateMarkCount();
+            return;
+          }
+        }
+        // Plain click: toggle this one item (deferred: visual flip only —
+        // no fetch, no re-render, no grid swap), set the range anchor, and
+        // remember the toggle direction — the next shift-click range
+        // follows it.
+        const on = toggleMark(cell.classList.contains('marked'));
+        this.setCellMarked(cell, key, on);
+        this.lastMarkKey = key;
+        this.lastMarkDir = on;
         this.updateMarkCount();
         return;
       }
