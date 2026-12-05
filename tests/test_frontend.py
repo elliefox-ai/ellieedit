@@ -659,6 +659,66 @@ def test_puppet_v15_gallery_banks_and_ux_wiring():
     assert 'Backspace' not in onkey
 
 
+def test_gallery_delete_mode_shift_click_range_select():
+    """Gallery delete mode (2026-11-29): shift-click marks the contiguous
+    range between the anchor (last plain-clicked item) and the shift-clicked
+    item, in the currently visible/filtered grid order — the same mark state
+    a plain click produces. No anchor behaves as a plain click."""
+    mods = HERE.parent / "frontend" / "js" / "modules"
+    gal = (mods / "gallery.js").read_text()
+    batch = (mods / "marking-batch.js").read_text()
+    # Pure range helper lives with the other delete-marking pure helpers.
+    assert "export function markRangeKeys(visibleKeys, anchorKey, targetKey)" in batch
+    assert "visibleKeys.indexOf(anchorKey)" in batch
+    assert "visibleKeys.slice(lo, hi + 1)" in batch
+    assert "import { planMarkBatch, toggleMark, markRangeKeys } from './marking-batch.js';" in gal
+    # Anchor is delete-mode-only state, separate from select-mode lastSelKey.
+    assert "this.lastMarkKey = null;  // shift-click range anchor for delete-marking" in gal
+    assert "this.lastSelKey = null;   // shift-click range anchor (keyOf)" in gal
+    # The range follows the anchor's toggle direction (2026-11-29): the
+    # plain click remembers its direction alongside the anchor, and the
+    # shift-click range applies that direction to the whole range — so
+    # unmarking the anchor then shift-clicking unmarks the range too.
+    assert "this.lastMarkDir = null;  // direction of the anchor's last plain-click toggle" in gal
+    assert "this.lastMarkDir = on;" in gal
+    # Visible order comes from the grid DOM as the user sees it: folder
+    # cards carry no dataset.path, so they can never enter a range.
+    assert "visibleMarkKeys() {" in gal
+    assert ".map(c => c.dataset.path)" in gal
+    assert ".filter(Boolean)" in gal
+    # One shared flip: plain clicks and range marks record the same state.
+    assert "setCellMarked(cell, key, on) {" in gal
+    assert "cell.classList.toggle('marked', on);" in gal
+    assert "this.markTouched.set(key, on);" in gal
+    # Delete-mode click handler: shift-click branch, then plain-click fallthrough.
+    branch = gal.split("if (this.deleteMode) {")[1].split("if (this.selectMode) {")[0]
+    assert "if (e.shiftKey && this.lastMarkKey) {" in branch
+    assert "markRangeKeys(this.visibleMarkKeys(), this.lastMarkKey, key)" in branch
+    # Range applies the anchor's direction (not always ON) and skips
+    # read-only-bank items.
+    assert "this.setCellMarked(c, k, this.lastMarkDir);" in branch
+    assert "this.setCellMarked(c, k, true);" not in branch
+    assert "if (it && it.writable === false) continue;" in branch
+    # Anchor is set only on the plain-click path, AFTER the shift branch —
+    # so a shift-click never moves the anchor, and a shift-click with no
+    # anchor (or an anchor no longer visible, range []) falls through to
+    # the plain-click toggle below it.
+    assert branch.index("markRangeKeys(this.visibleMarkKeys()") < branch.index("this.lastMarkKey = key")
+    assert "const on = toggleMark(cell.classList.contains('marked'));" in branch
+    assert "this.setCellMarked(cell, key, on);" in branch
+    assert branch.count("this.lastMarkKey = key") == 1
+    assert branch.count("this.lastMarkDir = on") == 1
+    # Anchor and direction are cleared together when the view changes or
+    # delete mode exits, so a stale anchor can never range-select across
+    # a reload/folder/exit.
+    assert gal.count("this.lastMarkKey = null") >= 3
+    assert gal.count("this.lastMarkDir = null") >= 3
+    # Delete mode still exits through the batched flush; queue/flush and
+    # non-delete-mode clicks are untouched.
+    assert "else { this.lastMarkKey = null; this.lastMarkDir = null; this.flushMarkBatch(); }" in gal
+    assert "planMarkBatch(this.pendingSet, this.markTouched)" in gal
+
+
 def test_puppet_v15_key_guards_shared():
     """Shortcut guards workorder: one shared helper, used by every
     document-level keydown handler with letter shortcuts; Backspace
@@ -1315,6 +1375,51 @@ def test_stage4_fullscreen_chrome_pins():
     assert "min-height: 44px" in studio
 
 
+def test_stage4_candidates_tab_follows_drawer():
+    """Studio fullscreen candidates tab follows the drawer (2026-11-29):
+    the fixed tab used to sit at the bottom on top of the open drawer,
+    covering its lower content including the .ov-actions save buttons.
+    When the drawer is open the tab now rides 8px above the drawer's
+    top edge; when closed it returns to the bottom. The lift is derived
+    from the drawer's actual rendered height, never a fixed offset — a
+    short drawer (few candidates) lifts the tab only a short way."""
+    studio = (Path(__file__).parent.parent / "frontend" / "js" / "modules" / "studio.js").read_text()
+    # the sync derives the tab position from the drawer's live height,
+    # plus a small gap so the open tab never touches the drawer border
+    assert "const TAB_DRAWER_GAP = 8;" in studio
+    assert "function syncBottomHandle" in studio
+    sync = studio[studio.index("function syncBottomHandle"):]
+    sync = sync[:sync.index("\n  function setImmersive")]
+    assert "el.candoverlay.offsetHeight" in sync
+    assert "el.bottomhandle.style.bottom = `${el.candoverlay.offsetHeight + TAB_DRAWER_GAP}px`;" in sync
+    assert "45vh" not in sync  # no fixed max-height offset: short drawers stay short
+    assert "el.bottomhandle.style.bottom = '';" in sync  # closed: CSS default (safe-area bottom) again
+    # the tab travels with the drawer's .25s slide instead of jumping
+    assert "transition: bottom .25s ease" in studio
+    assert ".st-candoverlay.open { transform: translateY(0); }" in studio
+    # toggle wiring unchanged: click still toggles the open class, then syncs
+    assert "el.bottomhandle.addEventListener('click', () => { el.candoverlay.classList.toggle('open'); syncBottomHandle(); });" in studio
+    # every other open/close path syncs too: completion auto-open, backdrop
+    # tap, exiting immersive, and strip rebuilds / resizes while open
+    assert "el.candoverlay.classList.add('open');\n    syncBottomHandle();" in studio
+    assert "el.candoverlay.classList.remove('open'); syncBottomHandle(); }" in studio
+    assert "window.addEventListener('resize', syncBottomHandle);" in studio
+    assert "new ResizeObserver(syncBottomHandle).observe(el.candoverlay)" in studio
+    assert "syncBottomHandle();\n  }\n\n  // ── generate:" in studio  # end of renderCandidates()
+    # centering and touch target kept: translateX(-50%) still centers the
+    # tab, min-height 44px still on the tab itself
+    handle = studio[studio.index(".st-bottomhandle {"):]
+    handle = handle[:handle.index("}")]
+    assert "transform: translateX(-50%)" in handle
+    assert "min-height: 44px" in handle
+    assert "bottom: env(safe-area-inset-bottom, 0px)" in handle  # closed position keeps the safe-area offset
+    # non-immersive behavior unchanged: tab hidden unless immersive
+    assert "display: none" in handle
+    assert ".st-root.st-immersive .st-bottomhandle { display: block; }" in studio
+    # the drawer itself is untouched: still a bottom sheet, still 45vh max
+    assert "max-height: 45vh" in studio
+
+
 def test_stage4_save_module_pins():
     """Stage 4 (decision §7.1): ONE comprehensive save component — three
     targets (save over original / save as new file / save to Library) —
@@ -1421,6 +1526,41 @@ def test_stage4_wide_sliders_hide_mask_pins():
     # paint/erase disabled while hidden, re-enabled on show
     assert "el['mask-paint'].disabled = maskHidden;" in studio
     assert "el['mask-erase'].disabled = maskHidden;" in studio
+
+
+def test_stage4_mask_turns_back_on_pins():
+    """Mask turns back on (2026-11-29, Claude/Echo split): after a
+    transfer-to-source promotion the mask comes back if it was hidden,
+    and a paint gesture on the canvas turns it back on too — the user
+    can't paint what they can't see. The explicit Hide toggle is
+    untouched: it still flips maskHidden, and the mask data is never
+    cleared by any of this."""
+    studio = (Path(__file__).parent.parent / "frontend" / "js" / "modules" / "studio.js").read_text()
+    # one shared turn-on: clears the Hide flag, never touches mask data
+    assert "function showMask() {" in studio
+    show = studio[studio.index("function showMask()"):]
+    show = show[:show.index("\n  }\n")]
+    assert "if (!maskHidden) return;" in show
+    assert "maskHidden = false;" in show
+    assert "syncMaskHide();" in show
+    assert "maskCanvas = null" not in show and "fillRect" not in show
+    # transfer-to-source (promoteCandidate) turns it back on, after the
+    # mask reset for the new working image
+    promote = studio[studio.index("function promoteCandidate(c) {"):]
+    promote = promote[:promote.index("\n  function renderCandidates()")]
+    assert "showMask();" in promote
+    assert promote.index("if (verb === 'mask') initMaskForSource();") < promote.index("showMask();")
+    # a canvas paint gesture turns it back on, then arms the stroke: the
+    # arming branch no longer requires the mask to be visible first
+    arm = studio[studio.index("el.canvasarea.addEventListener('pointerdown'"):]
+    arm = arm[:arm.index("el.canvasarea.addEventListener('pointermove'")]
+    assert "} else if (verb === 'mask' && !!maskCanvas) {" in arm
+    assert "maskVisible()" not in arm
+    assert arm.index("showMask();") < arm.index("masking = true; _maskLastPt = null;")
+    # the explicit Hide toggle still just flips the flag; the maskVisible
+    # predicate itself is unchanged
+    assert "el['mask-hide'].addEventListener('click', () => { maskHidden = !maskHidden; syncMaskHide(); });" in studio
+    assert "return verb === 'mask' && !!maskCanvas && !maskHidden;" in studio
 
 
 def test_stage4_canvas_aspect_compare_pins():
@@ -1734,6 +1874,33 @@ def test_stage4_mask_and_provenance_pins():
     assert "promoteCandidate(previewed)" in studio
     assert "setViewedAsBase(stack)" in studio
     assert "recipe: 'masked-inpaint'" in studio
+
+
+def test_studio_mask_store_failure_toast_pins():
+    """Studio mask run whose render failed to store (2026-12-04): the
+    backend returns render_path null, so the candidate previews from its
+    data URL but has no server path — ⬇ and saving stay unavailable.
+    The completion then says so plainly (red error toast + status line)
+    instead of pointing at a ⬇ that isn't there. When render_path is
+    present, the success toast and status line are exactly as before.
+    Pins only — no browser here."""
+    studio = (Path(__file__).parent.parent / "frontend" / "js" / "modules" / "studio.js").read_text()
+    shell = (Path(__file__).parent.parent / "frontend" / "js" / "shell.js").read_text()
+    mask_run = studio[studio.index("async function runMask"):studio.index("async function pollJob")]
+    # the branch: present path = success toast, null path = error toast
+    assert "if (data.render_path) {" in mask_run
+    assert "showToast(`Mask edit complete — seed ${data.seed}`);" in mask_run
+    assert "toast(`Mask edit complete — but the render could not be saved to the gallery, so it previews only; ⬇ and saving stay unavailable`, true);" in mask_run
+    # the shell toast is the failure-appropriate one: isErr=true renders it
+    # red; the Studio-local showToast has no error style of its own.
+    assert "export function toast(msg, isErr)" in shell
+    # the success toast fires only on the present-path branch, not
+    # unconditionally before it
+    assert mask_run.index("if (data.render_path) {") < mask_run.index("showToast(`Mask edit complete")
+    # the status line must not point at ⬇ in the failure branch, and the
+    # success status line is unchanged
+    assert "the render could not be saved to the gallery, so it previews only and ⬇ stays unavailable" in mask_run
+    assert "tap ⬇ by the source thumbnail to advance it to the working image" in mask_run
 
 
 def test_studio_reapply_last_mask_pins():
@@ -2123,6 +2290,51 @@ def test_gallery_folder_bookmarks_last_folder():
     bank = bank[:bank.index("\n  // ---- in-gallery dupe review queue")]
     assert "saveLastDir('');" in bank
     assert "this.renderBookmarks();" in bank
+def test_viewer_navzones_inside_stage_pins():
+    """Viewer nav zones live inside the stage (2026-12-04): the zones
+    used to be absolutely positioned against the whole viewer
+    (`top: 60px; bottom: 0`), so they lay over the Prompt and
+    Provenance sections below the stage and their Copy + expand
+    controls were untappable behind the next zone. Now each stage
+    is the positioning context and the zones cover only the image
+    area, in both the Gallery and the Library viewer. Bindings,
+    appearance, and the zoomed-hide rules are unchanged. Pins only
+    — no browser here."""
+    mods = HERE.parent / "frontend" / "js" / "modules"
+    gal = (mods / "gallery.js").read_text()
+    lib = (mods / "library.js").read_text()
+
+    def check(src, v, stage_open, prev, nxt, prompt_div):
+        # the stage is the positioning context
+        assert f".{v} .stage {{ position: relative;" in src
+        # the zone rule is stage-relative now, appearance untouched
+        nz = src[src.index(f".{v} .navzone {{"):]
+        nz = nz[:nz.index("}")]
+        assert "top: 0;" in nz and "top: 60px" not in nz
+        assert "bottom: 0;" in nz and "width: 30%;" in nz
+        assert "font-size: 34px;" in nz
+        # both zones sit inside the stage markup, before the sections
+        region = src[src.index(stage_open):src.index(prompt_div)]
+        assert prev in region and nxt in region
+        # the zoomed-hide rule still applies (descendant selector,
+        # so it still matches zones inside the stage)
+        assert f".{v}.zoomed .navzone {{ display: none; }}" in src
+
+    check(gal, "gal-viewer",
+          '<div class="stage"><img data-id="viewer-img" alt="">',
+          '<div class="navzone left" data-act="prev">',
+          '<div class="navzone right" data-act="next">',
+          '<div data-id="viewer-prompt">')
+    check(lib, "lib-viewer",
+          '<div class="stage"><img id="libv-img" alt="">',
+          '<div class="navzone left" id="libv-prev">',
+          '<div class="navzone right" id="libv-next">',
+          '<div id="libv-prompt">')
+    # prev/next click bindings are untouched
+    assert "act('prev').addEventListener('click', () => this.nav(-1));" in gal
+    assert "act('next').addEventListener('click', () => this.nav(1));" in gal
+    assert "querySelector('#libv-prev').addEventListener('click', () => this.nav(-1));" in lib
+    assert "querySelector('#libv-next').addEventListener('click', () => this.nav(1));" in lib
 
 
 def test_gallery_library_replace_pins():

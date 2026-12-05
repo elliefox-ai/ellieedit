@@ -16,6 +16,10 @@
         "9b": {
           "edit": "klein",
           "gen": "klein"
+        },
+        "9b-v2": {
+          "edit": "klein_9b_v2",
+          "gen": "klein_9b_v2"
         }
       }
     },
@@ -88,6 +92,23 @@
         {
           "name": "input_image",
           "note": "name from /api/foxden/inputs or /upload; REQUIRED for edit workflows (see per-workflow edit flag)",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "name": "input_image2",
+          "note": "reference 2, name from /api/foxden/inputs or /upload; REQUIRED for workflows whose /api/foxden/config caps say refs >= 2 (a missing one is a 400), unread by every other workflow; needs input_image \u2014 the order is fixed",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "choices": [
+            "rescale",
+            "resize"
+          ],
+          "default": "rescale",
+          "name": "scale_mode",
+          "note": "latent sizing, consumed only by workflows whose /api/foxden/config caps say scale_mode: rescale = reference 1's fitted dims, resize = width/height; resize applies at denoise 1.0 only (img2img always rescales)",
           "required": false,
           "type": "string"
         },
@@ -177,6 +198,23 @@
           "type": "string"
         },
         {
+          "name": "input_image2",
+          "note": "reference 2, name from /api/foxden/inputs or /upload; REQUIRED for workflows whose /api/foxden/config caps say refs >= 2 (a missing one is a 400), unread by every other workflow; needs input_image \u2014 the order is fixed",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "choices": [
+            "rescale",
+            "resize"
+          ],
+          "default": "rescale",
+          "name": "scale_mode",
+          "note": "latent sizing, consumed only by workflows whose /api/foxden/config caps say scale_mode: rescale = reference 1's fitted dims, resize = width/height; resize applies at denoise 1.0 only (img2img always rescales)",
+          "required": false,
+          "type": "string"
+        },
+        {
           "name": "parent_image",
           "note": "optional provenance link (gallery/library path)",
           "required": false,
@@ -259,6 +297,23 @@
           "type": "string"
         },
         {
+          "name": "input_image2",
+          "note": "reference 2, name from /api/foxden/inputs or /upload; REQUIRED for workflows whose /api/foxden/config caps say refs >= 2 (a missing one is a 400), unread by every other workflow; needs input_image \u2014 the order is fixed",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "choices": [
+            "rescale",
+            "resize"
+          ],
+          "default": "rescale",
+          "name": "scale_mode",
+          "note": "latent sizing, consumed only by workflows whose /api/foxden/config caps say scale_mode: rescale = reference 1's fitted dims, resize = width/height; resize applies at denoise 1.0 only (img2img always rescales)",
+          "required": false,
+          "type": "string"
+        },
+        {
           "name": "parent_image",
           "note": "optional provenance link (gallery/library path)",
           "required": false,
@@ -279,6 +334,105 @@
       ],
       "model": null,
       "role": "edit"
+    },
+    "klein_9b_v2": {
+      "aliases": [],
+      "available": true,
+      "edit": true,
+      "family": "klein",
+      "inputs": [
+        {
+          "name": "prompt",
+          "note": "non-empty; injected into the positive conditioning literal",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "name": "seed",
+          "note": "omit for a random seed; response carries the seed used",
+          "range": [
+            0,
+            2147483647
+          ],
+          "required": false,
+          "type": "int"
+        },
+        {
+          "name": "width",
+          "note": "graph may be size-link-driven and ignore it; snapped to /16",
+          "required": false,
+          "type": "int"
+        },
+        {
+          "name": "height",
+          "note": "graph may be size-link-driven and ignore it; snapped to /16",
+          "required": false,
+          "type": "int"
+        },
+        {
+          "name": "steps",
+          "range": [
+            1,
+            150
+          ],
+          "required": false,
+          "type": "int"
+        },
+        {
+          "default": 1.0,
+          "name": "denoise",
+          "note": "always sent; whether the graph consumes it is wire_denoise's business",
+          "range": [
+            0.0,
+            1.0
+          ],
+          "required": true,
+          "type": "float"
+        },
+        {
+          "name": "input_image",
+          "note": "name from /api/foxden/inputs or /upload; REQUIRED for edit workflows (see per-workflow edit flag)",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "name": "input_image2",
+          "note": "reference 2, name from /api/foxden/inputs or /upload; REQUIRED for workflows whose /api/foxden/config caps say refs >= 2 (a missing one is a 400), unread by every other workflow; needs input_image \u2014 the order is fixed",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "choices": [
+            "rescale",
+            "resize"
+          ],
+          "default": "rescale",
+          "name": "scale_mode",
+          "note": "latent sizing, consumed only by workflows whose /api/foxden/config caps say scale_mode: rescale = reference 1's fitted dims, resize = width/height; resize applies at denoise 1.0 only (img2img always rescales)",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "name": "parent_image",
+          "note": "optional provenance link (gallery/library path)",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "name": "loras",
+          "note": "max 8; strength_model -4.0..4.0",
+          "required": false,
+          "type": "array[{name,strength_model}]"
+        },
+        {
+          "name": "suspended_loras",
+          "note": "never reach the graph; recorded for ReUse only",
+          "required": false,
+          "type": "array[{name,strength_model}]"
+        }
+      ],
+      "model": "9b-v2",
+      "role": "gen"
     },
     "krea2": {
       "aliases": [],
@@ -337,6 +491,23 @@
         {
           "name": "input_image",
           "note": "name from /api/foxden/inputs or /upload; REQUIRED for edit workflows (see per-workflow edit flag)",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "name": "input_image2",
+          "note": "reference 2, name from /api/foxden/inputs or /upload; REQUIRED for workflows whose /api/foxden/config caps say refs >= 2 (a missing one is a 400), unread by every other workflow; needs input_image \u2014 the order is fixed",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "choices": [
+            "rescale",
+            "resize"
+          ],
+          "default": "rescale",
+          "name": "scale_mode",
+          "note": "latent sizing, consumed only by workflows whose /api/foxden/config caps say scale_mode: rescale = reference 1's fitted dims, resize = width/height; resize applies at denoise 1.0 only (img2img always rescales)",
           "required": false,
           "type": "string"
         },
@@ -423,6 +594,23 @@
           "type": "string"
         },
         {
+          "name": "input_image2",
+          "note": "reference 2, name from /api/foxden/inputs or /upload; REQUIRED for workflows whose /api/foxden/config caps say refs >= 2 (a missing one is a 400), unread by every other workflow; needs input_image \u2014 the order is fixed",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "choices": [
+            "rescale",
+            "resize"
+          ],
+          "default": "rescale",
+          "name": "scale_mode",
+          "note": "latent sizing, consumed only by workflows whose /api/foxden/config caps say scale_mode: rescale = reference 1's fitted dims, resize = width/height; resize applies at denoise 1.0 only (img2img always rescales)",
+          "required": false,
+          "type": "string"
+        },
+        {
           "name": "parent_image",
           "note": "optional provenance link (gallery/library path)",
           "required": false,
@@ -501,6 +689,23 @@
         {
           "name": "input_image",
           "note": "name from /api/foxden/inputs or /upload; REQUIRED for edit workflows (see per-workflow edit flag)",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "name": "input_image2",
+          "note": "reference 2, name from /api/foxden/inputs or /upload; REQUIRED for workflows whose /api/foxden/config caps say refs >= 2 (a missing one is a 400), unread by every other workflow; needs input_image \u2014 the order is fixed",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "choices": [
+            "rescale",
+            "resize"
+          ],
+          "default": "rescale",
+          "name": "scale_mode",
+          "note": "latent sizing, consumed only by workflows whose /api/foxden/config caps say scale_mode: rescale = reference 1's fitted dims, resize = width/height; resize applies at denoise 1.0 only (img2img always rescales)",
           "required": false,
           "type": "string"
         },
@@ -587,6 +792,23 @@
           "type": "string"
         },
         {
+          "name": "input_image2",
+          "note": "reference 2, name from /api/foxden/inputs or /upload; REQUIRED for workflows whose /api/foxden/config caps say refs >= 2 (a missing one is a 400), unread by every other workflow; needs input_image \u2014 the order is fixed",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "choices": [
+            "rescale",
+            "resize"
+          ],
+          "default": "rescale",
+          "name": "scale_mode",
+          "note": "latent sizing, consumed only by workflows whose /api/foxden/config caps say scale_mode: rescale = reference 1's fitted dims, resize = width/height; resize applies at denoise 1.0 only (img2img always rescales)",
+          "required": false,
+          "type": "string"
+        },
+        {
           "name": "parent_image",
           "note": "optional provenance link (gallery/library path)",
           "required": false,
@@ -665,6 +887,23 @@
         {
           "name": "input_image",
           "note": "name from /api/foxden/inputs or /upload; REQUIRED for edit workflows (see per-workflow edit flag)",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "name": "input_image2",
+          "note": "reference 2, name from /api/foxden/inputs or /upload; REQUIRED for workflows whose /api/foxden/config caps say refs >= 2 (a missing one is a 400), unread by every other workflow; needs input_image \u2014 the order is fixed",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "choices": [
+            "rescale",
+            "resize"
+          ],
+          "default": "rescale",
+          "name": "scale_mode",
+          "note": "latent sizing, consumed only by workflows whose /api/foxden/config caps say scale_mode: rescale = reference 1's fitted dims, resize = width/height; resize applies at denoise 1.0 only (img2img always rescales)",
           "required": false,
           "type": "string"
         },

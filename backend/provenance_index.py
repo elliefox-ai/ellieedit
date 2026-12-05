@@ -28,6 +28,8 @@
 # A file with no record in any of those is not in the index at all —
 # the per-file endpoint reports that honestly instead.
 
+import json
+import threading
 import hashlib
 import logging
 from pathlib import Path
@@ -40,16 +42,47 @@ log = logging.getLogger("ellieedit.provenance_index")
 IMAGE_EXTS = {".png", ".jpg", ".jpeg"}
 SKIP_DIRS = {"ellieedit_tmp"}  # gallery scratch — never shown, never indexed
 _CACHE_MAX = 4096
+# Memory retention (2026-12-05): the count cap alone does not bound
+# the cache — each entry holds a full embedded record dict, and a
+# pathological prompt/LoRA list makes one entry arbitrarily large.
+# The cache is now capped on approximate retained bytes as well
+# (64 MB — a normal library of a few thousand ~2 KB records stays
+# far under it). Eviction is oldest-first on both caps; a single
+# entry larger than the whole budget is still stored (it cannot be
+# split), after evicting everything else. Sizes are tracked in a
+# parallel dict under the same lock — the lock discipline from the
+# f3baf5a fix is unchanged.
+_FILE_CACHE_MAX_BYTES = 64 * 1024 * 1024
 
 # (path, mtime_ns, size) -> (sha256, embedded record or None)
 _file_cache: dict = {}
+_file_cache_sizes: dict = {}  # key -> approximate retained bytes
+_file_cache_bytes = 0  # running total of _file_cache_sizes, same lock
+_file_cache_lock = threading.Lock()
 # fingerprint -> {"entries": {sha256: entry}, "indexed": int, "files": int}
 _index_cache: dict | None = None
 
 
+def _entry_bytes(facts) -> int:
+    """Approximate retained bytes of one _file_facts value: the sha256
+    plus the embedded record serialised. json.dumps length is the
+    honest measure for text-heavy records; repr is the fallback."""
+    sha, record = facts
+    n = len(sha) if isinstance(sha, str) else 0
+    if record is None:
+        return n
+    try:
+        n += len(json.dumps(record, ensure_ascii=False, default=str))
+    except (TypeError, ValueError):
+        n += len(repr(record))
+    return n
+
+
 def clear_caches():
     _file_cache.clear()
-    global _index_cache
+    _file_cache_sizes.clear()
+    global _file_cache_bytes, _index_cache
+    _file_cache_bytes = 0
     _index_cache = None
 
 
@@ -93,16 +126,35 @@ def _sha256_file(path: Path) -> str | None:
 
 
 def _file_facts(path: Path, mtime_ns: int, size: int):
-    """(sha256, embedded record) for one file, cached by path+mtime+size."""
+    """(sha256, embedded record) for one file, cached by path+mtime+size.
+
+    The cache is module-global and requests run in a threadpool, so the
+    get/evict/set sequence is lock-guarded: without it, two concurrent
+    searches race `next(iter(_file_cache))` against an insert and one
+    dies with 'dictionary changed size during iteration' (seen live
+    2026-12-04 16:48 as a Studio workflow-selection failure)."""
     key = (str(path), mtime_ns, size)
-    hit = _file_cache.get(key)
-    if hit is not None:
-        return hit
-    facts = (_sha256_file(path), read_embedded_record(path))
-    if len(_file_cache) >= _CACHE_MAX:
-        _file_cache.pop(next(iter(_file_cache)))
-    _file_cache[key] = facts
-    return facts
+    global _file_cache_bytes
+    with _file_cache_lock:
+        hit = _file_cache.get(key)
+        if hit is not None:
+            return hit
+        facts = (_sha256_file(path), read_embedded_record(path))
+        nbytes = _entry_bytes(facts)
+        # Evict oldest-first until BOTH caps admit the new entry.
+        # The byte total is a running counter, so eviction is
+        # O(evicted), not O(cache).
+        while ((_file_cache and len(_file_cache) >= _CACHE_MAX)
+               or (_file_cache_bytes + nbytes > _FILE_CACHE_MAX_BYTES)):
+            oldest = next(iter(_file_cache))
+            _file_cache.pop(oldest)
+            _file_cache_bytes -= _file_cache_sizes.pop(oldest, 0)
+            if not _file_cache:
+                break
+        _file_cache[key] = facts
+        _file_cache_sizes[key] = nbytes
+        _file_cache_bytes += nbytes
+        return facts
 
 
 def _jsonl_maps():

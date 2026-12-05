@@ -163,7 +163,7 @@ function panelHTML() {
     .lib-viewer .bar .ee-btn.danger { border-color: #7a3a3a; color: #e87a7a; }
     .lib-viewer .bar .ee-btn.danger.confirming {
       background: #6a2020; color: #ffd0d0; box-shadow: 0 0 8px rgba(220,60,60,0.6); }
-    .lib-viewer .stage { flex: 1; display: flex; align-items: center; justify-content: center;
+    .lib-viewer .stage { position: relative; flex: 1; display: flex; align-items: center; justify-content: center;
       overflow: hidden; min-height: 0; touch-action: none; }
     .lib-viewer .stage img { max-width: 100%; max-height: 100%; object-fit: contain; touch-action: none; }
     .lib-viewer.zoomed .navzone { display: none; }
@@ -173,7 +173,11 @@ function panelHTML() {
       padding: 12px 20px; border-radius: 8px; border: 1px solid #4a4a6c;
       pointer-events: none;
     }
-    .lib-viewer .navzone { position: absolute; top: 60px; bottom: 0; width: 30%;
+    /* Nav zones live inside the stage (2026-12-04): positioned
+       against it, so they never cover the Prompt/Provenance
+       sections below the stage — their Copy + expand controls
+       were untappable behind the next zone. */
+    .lib-viewer .navzone { position: absolute; top: 0; bottom: 0; width: 30%;
       display: flex; align-items: center; justify-content: center; font-size: 34px;
       color: rgba(255,255,255,0.25); cursor: pointer; user-select: none; -webkit-user-select: none;
       touch-action: none; }
@@ -281,12 +285,13 @@ function panelHTML() {
         <button class="ee-btn" id="libv-close">✕</button>
       </div>
       <div class="details" id="libv-details"></div>
-      <div class="stage"><img id="libv-img" alt=""></div>
+      <div class="stage"><img id="libv-img" alt="">
+        <div class="navzone left" id="libv-prev">‹</div>
+        <div class="navzone right" id="libv-next">›</div>
+      </div>
       <div id="libv-prompt"></div>
       <div id="libv-prov"></div>
       <div class="gone-note" id="libv-note">already queued — › for next</div>
-      <div class="navzone left" id="libv-prev">‹</div>
-      <div class="navzone right" id="libv-next">›</div>
     </div>
   </div>`;
 }

@@ -38,6 +38,11 @@ export function recipeFromRecord(record) {
     input_image: typeof record.input_image === 'string' && record.input_image
       ? record.input_image : null,
   };
+  // Second reference + Scale toggle (2026-12-01): optional, copied only
+  // when the record carries them — the recipe shape is unchanged for every
+  // record that predates them.
+  if (typeof record.input_image2 === 'string' && record.input_image2) r.input_image2 = record.input_image2;
+  if (record.scale_mode === 'rescale' || record.scale_mode === 'resize') r.scale_mode = record.scale_mode;
   const usable = r.prompt || r.workflow || r.seed != null || r.loras.length;
   return usable ? r : null;
 }

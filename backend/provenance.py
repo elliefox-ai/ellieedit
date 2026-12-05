@@ -152,10 +152,21 @@ def append_record(record: dict) -> bool:
         return False
 
 
-# One parse per provenance-log mtime (perf audit finding #2 — the same
-# pattern as dupe.py's _library_lookup). /api/foxden/inputs used to re-read
-# the whole log per request; now a stat decides.
-_records_cache: tuple[str, list] | None = None   # (path:mtime key, records)
+# Incremental tail cache (2026-12-05): the log is append-only and
+# 12.9 MB, and the old mtime-keyed cache re-parsed the WHOLE log after
+# every render — each render appends, which bumps the mtime and so
+# defeated the cache on the very next read. The cache now keeps the
+# parsed records plus the byte offset they were read to: when the file
+# has only grown (same path, same inode), only the appended tail is
+# parsed and the cached list is extended in place. A truncated,
+# replaced, or rewritten log (smaller size, new inode, or a different
+# path) falls back to a full re-parse, so lookups stay correct across
+# rotation. Only newline-terminated lines advance the offset, so a
+# torn write caught mid-line is re-read on the next call instead of
+# lost. The cached list is still returned by identity when nothing
+# changed — callers must treat it as read-only (they only iterate).
+_records_cache: dict | None = None
+# {"path", "ino", "mtime_ns", "size", "offset", "records"}
 
 
 def _parse_records(text: str) -> list[dict]:
@@ -174,19 +185,78 @@ def _parse_records(text: str) -> list[dict]:
     return out
 
 
+def _parse_tail_bytes(tail: bytes, require_path: bool = True):
+    """Parse the appended tail of a JSONL log -> (records, consumed).
+
+    Only newline-terminated lines are consumed, so a final
+    unterminated line (a torn append) is left for the next read.
+    require_path keeps provenance's "a record names a path" rule;
+    FoxDen's recent log reuses this with require_path=False, where any
+    parsed JSON value is a row."""
+    records = []
+    consumed = 0
+    start = 0
+    while True:
+        nl = tail.find(b"\n", start)
+        if nl == -1:
+            break
+        line = tail[start:nl].strip()
+        consumed = nl + 1
+        start = nl + 1
+        if not line:
+            continue
+        try:
+            rec = json.loads(line.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            continue
+        if require_path and not (isinstance(rec, dict) and rec.get("path")):
+            continue
+        records.append(rec)
+    return records, consumed
+
+
 def read_records() -> list[dict]:
     """All records, oldest first; corrupt lines are skipped, never fatal.
-    Cached on the log's mtime (path in the key: tmp roots must not collide).
-    append_record's write bumps the mtime, so the cache self-invalidates."""
+    Incremental: only bytes appended since the last read are parsed.
+    append_record's write grows the file, so the cache extends itself;
+    a smaller file or a new inode (rotation/rewrite) re-parses fully."""
     global _records_cache
     p = provenance_path()
     try:
-        mt = p.stat().st_mtime
+        st = p.stat()
     except OSError:
-        mt = -1.0                    # absent file caches as empty, like dupe.py
-    ck = f"{p}:{mt}"
-    if _records_cache and _records_cache[0] == ck:
-        return _records_cache[1]
+        st = None                    # absent file caches as empty, like dupe.py
+    if st is None:
+        _records_cache = {"path": str(p), "ino": None, "mtime_ns": -1,
+                          "size": -1, "offset": 0, "records": []}
+        return _records_cache["records"]
+    key = (str(p), st.st_ino, st.st_mtime_ns, st.st_size)
+    cached = _records_cache
+    if (cached is not None and cached["path"] == key[0]
+            and cached["ino"] == key[1]):
+        if st.st_size == cached["size"]:
+            # No new bytes: nothing to parse, whatever the mtime says.
+            # (An append-only log cannot gain records without growing.)
+            cached["mtime_ns"] = key[2]
+            return cached["records"]
+        if st.st_size > cached["offset"] and st.st_size >= cached["size"]:
+            # Only grown since the last read: parse the appended tail.
+            # A shrink (rotation/truncation) falls through to a full
+            # re-parse below, even if the new size is still past the
+            # old offset — those bytes are no longer the old tail.
+            try:
+                with p.open("rb") as fh:
+                    fh.seek(cached["offset"])
+                    tail = fh.read()
+            except OSError:
+                tail = b""
+            new_recs, consumed = _parse_tail_bytes(tail)
+            cached["records"].extend(new_recs)
+            cached["offset"] += consumed
+            cached["mtime_ns"] = key[2]
+            cached["size"] = st.st_size
+            return cached["records"]
+        # else: shrank (truncation/rotation) — fall through to full parse
     text = ""
     if p.is_file():
         try:
@@ -194,7 +264,9 @@ def read_records() -> list[dict]:
         except OSError:
             text = ""
     out = _parse_records(text)
-    _records_cache = (ck, out)
+    _records_cache = {"path": key[0], "ino": key[1], "mtime_ns": key[2],
+                      "size": key[3], "offset": len(text.encode("utf-8")),
+                      "records": out}
     return out
 
 

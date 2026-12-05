@@ -8,7 +8,7 @@
 // absent — never invented.
 
 const RECIPE_FIELDS = ['prompt', 'workflow', 'seed', 'steps', 'width', 'height',
-  'loras', 'denoise', 'input_image'];
+  'loras', 'denoise', 'input_image', 'input_image2', 'scale_mode'];
 
 function keep(v) {
   if (v === null || v === undefined || v === '') return null;
@@ -49,6 +49,10 @@ export function recipeLines(settings) {
     lines.push(`denoise: ${Number(s.denoise).toFixed(2)}`);
   }
   if (s.input_image) lines.push(`input: ${s.input_image}`);
+  // Two-reference / scale-mode recipes (2026-12-01): a line each, only when
+  // the sources know the field — like every other line here.
+  if (s.input_image2) lines.push(`ref 2: ${s.input_image2}`);
+  if (s.scale_mode === 'rescale' || s.scale_mode === 'resize') lines.push(`scale: ${s.scale_mode}`);
   return lines;
 }
 

@@ -686,3 +686,98 @@ def test_update_sidebar_layout_stage_painting():
     # The stage mask canvas sits inside the stage, after the comparer.
     stage = upd[upd.index('upd-stage'):]
     assert 'upd-mask-canvas' in stage
+
+
+# ---------------------------------------------------------------------------
+# Job retention (2026-12-05): finished jobs are pruned, and the base64
+# payload is dropped after its first delivery — the backend held every
+# finished render as base64 forever (3.6 GB RSS in 21 h).
+
+
+def _seed_jobs(prefix, n_done=0, n_error=0, age_s=0.0):
+    """Fake finished jobs straight into _jobs (no Comfy): finished_at
+    is now - age_s. Returns the job ids, oldest first."""
+    import time as _t
+    now = _t.time() - age_s
+    ids = []
+    for i in range(n_done + n_error):
+        jid = f"{prefix}{i:03d}"
+        if i < n_done:
+            update_mod._jobs[jid] = {
+                "status": "done",
+                "result": {"ok": True, "render_path": f"r{i}.png",
+                           "image": "data:image/png;base64,AAAA"},
+                "finished_at": now}
+        else:
+            update_mod._jobs[jid] = {"status": "error", "error": "boom",
+                                     "finished_at": now}
+        ids.append(jid)
+    return ids
+
+
+def test_jobs_prune_finished_count_cap():
+    """Finished jobs past the ~50 cap are dropped oldest-first, and a
+    running job is never pruned."""
+    update_mod._jobs.clear()
+    try:
+        update_mod._jobs["running1"] = {"status": "running"}
+        _seed_jobs("seed", n_done=54, n_error=1)
+        update_mod._job_new()  # a submit runs a prune pass
+        assert "running1" in update_mod._jobs
+        finished = [j for j, v in update_mod._jobs.items()
+                    if v.get("status") in ("done", "error")]
+        assert len(finished) == update_mod._JOBS_MAX_FINISHED
+        assert "seed000" not in update_mod._jobs  # oldest done, gone
+        assert "seed054" in update_mod._jobs      # newest (error), kept
+    finally:
+        update_mod._jobs.clear()
+
+
+def test_jobs_prune_finished_ttl():
+    """A finished job older than ~30 minutes is dropped; a fresh one
+    survives. A job nobody ever collects is pruned by the same rule."""
+    update_mod._jobs.clear()
+    try:
+        _seed_jobs("old", n_done=1, age_s=31 * 60)
+        _seed_jobs("new", n_done=1, age_s=60)
+        update_mod._job_new()
+        assert "old000" not in update_mod._jobs
+        assert "new000" in update_mod._jobs
+    finally:
+        update_mod._jobs.clear()
+
+
+def test_jobs_base64_dropped_after_first_delivery(roots, client, monkeypatch):
+    """The first done poll hands the poller the full result (both live
+    consumers use data.image as the canvas/candidate URL on that poll);
+    the stored job then drops the base64 payload, and a later poll sees
+    done + render_path but no image."""
+    groot, _lroot = roots
+    (groot / "src.png").write_bytes(_png_bytes())
+    (groot / "out.png").write_bytes(_png_bytes())
+    monkeypatch.setattr(update_mod._comfy, "_comfy_upload", lambda b, n: "src.png")
+    monkeypatch.setattr(update_mod, "comfy_submit", lambda wf: "pid1")
+    monkeypatch.setattr(update_mod, "comfy_poll",
+                        lambda pid: {"filename": "out.png", "subfolder": "", "type": "output"})
+    monkeypatch.setattr(update_mod, "comfy_fetch_image", lambda im: _png_bytes())
+    update_mod._jobs.clear()
+    try:
+        r = client.post("/api/update/run-async", json={
+            "preset": "plain-transform.json", "path": "src.png",
+            "prompt": "a cat", "random": False, "seed": 7})
+        assert r.status_code == 200, r.text
+        jid = r.json()["job_id"]
+        first = _poll_job(client, jid)
+        assert first["status"] == "done"
+        assert first["result"]["image"].startswith("data:image/png;base64,")
+        second = client.get(f"/api/update/jobs/{jid}").json()
+        assert second["status"] == "done"
+        assert "image" not in second["result"]
+        assert second["result"]["render_path"] == "out.png"
+        assert second["result"]["seed"] == 7
+        # Still there on a third poll — dropped by count/TTL only, not
+        # by delivery.
+        third = client.get(f"/api/update/jobs/{jid}").json()
+        assert third["status"] == "done" and "image" not in third["result"]
+    finally:
+        update_mod._jobs.clear()

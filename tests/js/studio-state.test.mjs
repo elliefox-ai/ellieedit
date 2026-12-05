@@ -174,6 +174,21 @@ test('recipeFromRecord: usable record normalizes to the ReUse recipe shape', () 
   });
 });
 
+test('recipeFromRecord: two-reference + scale-mode fields ride along only when the record has them', () => {
+  // Klein 9B v2 (2026-12-03): a record naming both references and its scale
+  // mode re-applies them; records that predate the fields keep the old shape.
+  const base = { prompt: 'a fox', workflow: 'klein_9b_v2', input_image: 'ref1.png' };
+  const r = recipeFromRecord({ ...base, input_image2: 'ee_ref2_style.png', scale_mode: 'resize' });
+  assert.equal(r.input_image, 'ref1.png');
+  assert.equal(r.input_image2, 'ee_ref2_style.png');
+  assert.equal(r.scale_mode, 'resize');
+  assert.equal(recipeFromRecord({ ...base, scale_mode: 'rescale' }).scale_mode, 'rescale');
+  const g = recipeFromRecord({ ...base, input_image2: 7, scale_mode: 'stretch' });
+  assert.ok(!('input_image2' in g) && !('scale_mode' in g), 'garbage dropped, never crashed on');
+  const old = recipeFromRecord(base);
+  assert.ok(!('input_image2' in old) && !('scale_mode' in old), 'records predating the fields keep the old shape');
+});
+
 test('recipeFromRecord: nothing usable -> null; junk input -> null', () => {
   assert.equal(recipeFromRecord(null), null);
   assert.equal(recipeFromRecord({}), null);

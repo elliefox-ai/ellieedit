@@ -293,6 +293,66 @@ def test_rmbg_unknown_job_404(client):
     assert client.get("/api/puppet/rmbg/deadbeefdeadbeef").status_code == 404
 
 
+# ------------------------------------------- rmbg job retention (2026-12-05)
+
+def _seed_rmbg_jobs(prefix, n_done=0, n_error=0, age_s=0.0):
+    """Fake finished rmbg jobs straight into _jobs (no rembg): each
+    done job holds a base64 payload, like a real cutout."""
+    now = time.time() - age_s
+    for i in range(n_done + n_error):
+        jid = f"{prefix}{i:03d}"
+        if i < n_done:
+            puppet._jobs[jid] = {
+                "state": "done", "image_b64": b64(b"fake-png-bytes"),
+                "width": 8, "height": 8, "finished_at": now}
+        else:
+            puppet._jobs[jid] = {"state": "error", "error": "boom",
+                                 "finished_at": now}
+
+
+def test_rmbg_jobs_prune_finished_count_and_ttl(client):
+    """Finished rmbg jobs past the 32 cap are dropped oldest-first, and
+    a job older than ~30 minutes is dropped; a running job is never
+    pruned. A job nobody collects is pruned by the same rules."""
+    puppet._jobs.clear()
+    try:
+        puppet._jobs["running1"] = {"state": "running"}
+        _seed_rmbg_jobs("old", n_done=1, age_s=31 * 60)
+        _seed_rmbg_jobs("seed", n_done=33)
+        with puppet._jobs_lock:
+            puppet._prune_jobs_locked()
+        assert "running1" in puppet._jobs
+        assert "old000" not in puppet._jobs  # TTL
+        finished = [j for j, v in puppet._jobs.items()
+                    if v.get("state") in ("done", "error")]
+        assert len(finished) == puppet.JOB_MAX
+        assert "seed000" not in puppet._jobs  # oldest, cap-evicted
+        assert "seed032" in puppet._jobs      # newest, kept
+    finally:
+        puppet._jobs.clear()
+
+
+def test_rmbg_base64_dropped_after_first_delivery(client):
+    """The first done poll hands the poller the full result (the Cut Out
+    flow returns s.image_b64 on that poll); the stored job then drops
+    the base64 payload, and a later poll sees done with width/height
+    but no image. There is no render file to keep instead — the base64
+    IS the result — so the first delivery is the only copy."""
+    puppet._jobs.clear()
+    try:
+        _seed_rmbg_jobs("job", n_done=1)
+        first = client.get("/api/puppet/rmbg/job000").json()
+        assert first["state"] == "done"
+        assert first["image_b64"] == b64(b"fake-png-bytes")
+        assert first["width"] == 8 and first["height"] == 8
+        second = client.get("/api/puppet/rmbg/job000").json()
+        assert second["state"] == "done"
+        assert "image_b64" not in second
+        assert second["width"] == 8 and second["height"] == 8
+    finally:
+        puppet._jobs.clear()
+
+
 def _poll_job(client, job_id, timeout=30):
     t0 = time.time()
     while time.time() - t0 < timeout:
