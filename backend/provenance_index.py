@@ -28,6 +28,7 @@
 # A file with no record in any of those is not in the index at all —
 # the per-file endpoint reports that honestly instead.
 
+import threading
 import hashlib
 import logging
 from pathlib import Path
@@ -43,6 +44,7 @@ _CACHE_MAX = 4096
 
 # (path, mtime_ns, size) -> (sha256, embedded record or None)
 _file_cache: dict = {}
+_file_cache_lock = threading.Lock()
 # fingerprint -> {"entries": {sha256: entry}, "indexed": int, "files": int}
 _index_cache: dict | None = None
 
@@ -93,16 +95,23 @@ def _sha256_file(path: Path) -> str | None:
 
 
 def _file_facts(path: Path, mtime_ns: int, size: int):
-    """(sha256, embedded record) for one file, cached by path+mtime+size."""
+    """(sha256, embedded record) for one file, cached by path+mtime+size.
+
+    The cache is module-global and requests run in a threadpool, so the
+    get/evict/set sequence is lock-guarded: without it, two concurrent
+    searches race `next(iter(_file_cache))` against an insert and one
+    dies with 'dictionary changed size during iteration' (seen live
+    2026-12-04 16:48 as a Studio workflow-selection failure)."""
     key = (str(path), mtime_ns, size)
-    hit = _file_cache.get(key)
-    if hit is not None:
-        return hit
-    facts = (_sha256_file(path), read_embedded_record(path))
-    if len(_file_cache) >= _CACHE_MAX:
-        _file_cache.pop(next(iter(_file_cache)))
-    _file_cache[key] = facts
-    return facts
+    with _file_cache_lock:
+        hit = _file_cache.get(key)
+        if hit is not None:
+            return hit
+        facts = (_sha256_file(path), read_embedded_record(path))
+        if len(_file_cache) >= _CACHE_MAX:
+            _file_cache.pop(next(iter(_file_cache)))
+        _file_cache[key] = facts
+        return facts
 
 
 def _jsonl_maps():
