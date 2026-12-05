@@ -327,6 +327,42 @@ def white_mask_b64(w: int, h: int) -> str:
 _jobs: dict[str, dict] = {}
 _jobs_lock = threading.Lock()
 JOB_MAX = 32
+# Memory retention (2026-12-05): the count cap alone does not bound
+# this store — each finished job holds a full alpha PNG as base64
+# (unlike update.py's _jobs, there is no render file to keep instead:
+# the base64 IS the result). Finished jobs are now pruned like
+# update.py's: dropped once older than _JOBS_FINISHED_TTL_S, and the
+# finished set capped at JOB_MAX (oldest first). Queued/running jobs
+# are never pruned by this pass; the submit-time JOB_MAX backstop
+# below is unchanged. Pruning runs on submit, on poll, and on job
+# completion, all lock-held.
+_JOBS_FINISHED_TTL_S = 30 * 60
+
+
+def _prune_jobs_locked(now: float | None = None) -> None:
+    """Drop finished jobs past the TTL, then oldest-first down to the
+    JOB_MAX finished cap. Caller must hold _jobs_lock."""
+    now = time.time() if now is None else now
+    finished = [jid for jid, job in _jobs.items()
+                if job.get("state") in ("done", "error")]
+    for jid in finished:
+        if now - job_finished_at(_jobs[jid]) > _JOBS_FINISHED_TTL_S:
+            _jobs.pop(jid, None)
+    finished = [jid for jid, job in _jobs.items()
+                if job.get("state") in ("done", "error")]
+    if len(finished) > JOB_MAX:
+        finished.sort(key=lambda jid: job_finished_at(_jobs[jid]))
+        for jid in finished[:len(finished) - JOB_MAX]:
+            _jobs.pop(jid, None)
+
+
+def job_finished_at(job: dict) -> float:
+    """When a job finished (done/error); 0.0 when it never did, so an
+    unfinished job sorts first and is never TTL-pruned."""
+    try:
+        return float(job.get("finished_at") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def rmbg_model_path() -> Path:
@@ -379,12 +415,17 @@ def _run_rmbg(job_id: str, raw: bytes) -> None:
             has_alpha = im.mode in ("RGBA", "LA") or "transparency" in im.info
         with _jobs_lock:
             _jobs[job_id].update(state="done", image_b64=base64.b64encode(out).decode(),
-                                 width=w, height=h)
+                                 width=w, height=h,
+                                 finished_at=time.time())
     except Exception as e:
         log.warning("puppet rmbg job %s failed: %s", job_id, e)
         with _jobs_lock:
             if job_id in _jobs:
-                _jobs[job_id].update(state="error", error=str(e))
+                _jobs[job_id].update(state="error", error=str(e),
+                                     finished_at=time.time())
+    finally:
+        with _jobs_lock:
+            _prune_jobs_locked()
 
 
 class RmbgBody(BaseModel):
@@ -398,6 +439,7 @@ def rmbg_submit(body: RmbgBody):
     raw = _decode_image(body.image_b64, "rmbg input")
     job_id = uuid.uuid4().hex[:16]
     with _jobs_lock:
+        _prune_jobs_locked()
         if len(_jobs) >= JOB_MAX:
             _jobs.pop(next(iter(_jobs)))
         _jobs[job_id] = {"state": "running"}
@@ -409,10 +451,22 @@ def rmbg_submit(body: RmbgBody):
 @router.get("/rmbg/{job_id}")
 def rmbg_poll(job_id: str):
     with _jobs_lock:
-        job = dict(_jobs.get(job_id) or {})
-    if not job:
-        raise HTTPException(404, "no such rmbg job")
-    return job
+        job = _jobs.get(job_id)
+        if job is None:
+            raise HTTPException(404, "no such rmbg job")
+        # First delivery hands the poller the full result — the Cut Out
+        # flow returns s.image_b64 on its first done poll and never
+        # polls again — then the base64 payload is dropped from the
+        # stored job so it is never retained past delivery. There is no
+        # render file to keep instead (the base64 IS the result); a
+        # later poll still sees state done with width/height. The
+        # response is a copy, so stripping the stored dict leaves the
+        # returned payload intact.
+        response = dict(job)
+        if job.get("state") == "done" and "image_b64" in job:
+            job.pop("image_b64", None)
+        _prune_jobs_locked()
+    return response
 
 
 # ------------------------------------------------------------------- config

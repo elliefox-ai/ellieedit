@@ -82,6 +82,7 @@ def env(tmp_path, monkeypatch):
     foxden._logged.clear()
     foxden._delivered.clear()
     monkeypatch.setattr(foxden, "_last_reconcile", 0.0)
+    monkeypatch.setattr(foxden, "_recent_cache", None)
     return tmp_path
 
 
@@ -280,6 +281,56 @@ def test_status_endpoint_logs_recent_once(client, env, monkeypatch):
     assert e["prompt"] == "a fox" and e["seed"] == 5 and e["outputs"][0]["filename"] == IM["filename"]
     items = client.get("/api/foxden/recent").json()["items"]
     assert len(items) == 1 and items[0]["urls"][0].startswith("/api/foxden/view")
+
+
+# ------------------------------------------- recent.jsonl tail cache (2026-12-05)
+
+def _recent_row(pid, ts):
+    return {"prompt_id": pid, "ts": ts, "prompt": "p", "workflow": "klein",
+            "seed": 1, "width": 64, "height": 64, "steps": 4, "loras": [],
+            "outputs": [{"filename": f"{pid}.png", "subfolder": "",
+                         "type": "output"}]}
+
+
+def _write_recent(env, rows):
+    p = env / "data" / "recent.jsonl"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return p
+
+
+def test_recent_tail_parse_appends_only_new(client, env, monkeypatch):
+    """GET /recent parses only the appended tail after the first call —
+    the 12.9 MB log used to be re-read and re-parsed on every call."""
+    rows_path = _write_recent(env, [_recent_row(f"pid-{i}", 100 + i)
+                                    for i in range(3)])
+    calls = []
+    orig = _prov._parse_tail_bytes
+    monkeypatch.setattr(_prov, "_parse_tail_bytes",
+                        lambda tail, require_path=True:
+                        calls.append(1) or orig(tail, require_path=require_path))
+    r = client.get("/api/foxden/recent?limit=10")
+    assert r.status_code == 200, r.text
+    assert r.json()["total"] == 3
+    assert len(calls) == 0  # first call is a full parse, no tail read
+    with rows_path.open("a") as fh:
+        fh.write(json.dumps(_recent_row("pid-3", 103)) + "\n")
+    r = client.get("/api/foxden/recent?limit=10")
+    assert r.json()["total"] == 4
+    assert [it["prompt_id"] for it in r.json()["items"]] == [
+        "pid-3", "pid-2", "pid-1", "pid-0"]  # newest first
+    assert len(calls) == 1  # ... and only the appended line was parsed
+
+
+def test_recent_truncated_log_reparses(client, env):
+    """A truncated recent.jsonl is fully re-parsed: stale rows must not
+    survive a rewrite."""
+    _write_recent(env, [_recent_row(f"pid-{i}", 100 + i) for i in range(3)])
+    assert client.get("/api/foxden/recent?limit=10").json()["total"] == 3
+    _write_recent(env, [_recent_row("pid-z", 200)])
+    r = client.get("/api/foxden/recent?limit=10").json()
+    assert r["total"] == 1
+    assert r["items"][0]["prompt_id"] == "pid-z"
 
 
 def test_status_unknown_young_is_queued_old_is_error(client, monkeypatch):

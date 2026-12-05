@@ -1134,16 +1134,64 @@ def _log_recent(pid: str, images: list[dict]) -> None:
 
 
 def _read_rows() -> list[dict]:
+    """All recent.jsonl rows, oldest first; corrupt lines skipped.
+
+    Incremental tail cache (2026-12-05): /recent used to re-read and
+    re-parse the whole 12.9 MB log on every call. The log is
+    append-only, so the parsed rows are kept with the byte offset they
+    were read to, and only appended bytes are parsed on growth — the
+    same discipline as provenance.read_records, whose
+    _parse_tail_bytes this reuses (require_path=False: a recent row is
+    any parsed JSON value). A smaller file or a new inode (rotation /
+    rewrite) falls back to a full re-parse. A COPY is returned: /recent
+    sorts the rows and stamps a "urls" key onto them, and that must
+    never reorder or annotate the cached list itself."""
+    global _recent_cache
+    p = data_dir() / "recent.jsonl"
+    try:
+        st = p.stat()
+    except OSError:
+        st = None
+    if st is None:
+        _recent_cache = {"path": str(p), "ino": None, "size": -1,
+                         "offset": 0, "rows": []}
+        return []
+    cached = _recent_cache
+    if (cached is not None and cached["path"] == str(p)
+            and cached["ino"] == st.st_ino):
+        if st.st_size == cached["size"]:
+            return list(cached["rows"])
+        if st.st_size > cached["offset"] and st.st_size >= cached["size"]:
+            try:
+                with p.open("rb") as fh:
+                    fh.seek(cached["offset"])
+                    tail = fh.read()
+            except OSError:
+                tail = b""
+            new_rows, consumed = _prov._parse_tail_bytes(
+                tail, require_path=False)
+            cached["rows"].extend(new_rows)
+            cached["offset"] += consumed
+            cached["size"] = st.st_size
+            return list(cached["rows"])
+        # else: shrank — fall through to a full re-parse
     rows = []
     try:
-        for line in (data_dir() / "recent.jsonl").read_text().splitlines():
-            try:
-                rows.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
-    except FileNotFoundError:
-        pass
-    return rows
+        raw = p.read_bytes()
+    except OSError:
+        raw = b""
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    _recent_cache = {"path": str(p), "ino": st.st_ino,
+                     "size": st.st_size, "offset": len(raw),
+                     "rows": rows}
+    return list(rows)
+
+
+_recent_cache: dict | None = None  # {"path", "ino", "size", "offset", "rows"}
 
 
 @router.get("/provenance")

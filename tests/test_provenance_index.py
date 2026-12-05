@@ -294,3 +294,29 @@ def test_record_for_file_honest_no_record(roots, prov_path):
     out = pidx.record_for_file(p)
     assert out == {"has_record": False, "source": "none",
                    "record": None, "sha256": _sha(p)}
+
+
+# ------------------------------------------- _file_cache byte budget (2026-12-05)
+
+def test_file_cache_byte_budget_evicts_oldest(roots, monkeypatch):
+    """Byte budget: the count cap alone does not bound the cache, since
+    each entry holds a full embedded record dict. With a budget between
+    one and two entries' sizes, inserting a second file evicts the
+    first — and search stays correct (evicted facts are re-read from
+    disk on demand)."""
+    gallery, library = roots
+    p1 = _embed(gallery, "a.png", "first " + "x" * 120, 1)
+    p2 = _embed(gallery, "b.png", "second " + "y" * 120, 2)
+    st1 = p1.stat()
+    pidx._file_facts(p1, st1.st_mtime_ns, st1.st_size)
+    # One entry fits, two do not.
+    monkeypatch.setattr(pidx, "_FILE_CACHE_MAX_BYTES",
+                        pidx._file_cache_bytes + 10)
+    st2 = p2.stat()
+    pidx._file_facts(p2, st2.st_mtime_ns, st2.st_size)
+    assert len(pidx._file_cache) == 1
+    assert (str(p2), st2.st_mtime_ns, st2.st_size) in pidx._file_cache
+    assert pidx._file_cache_bytes <= pidx._FILE_CACHE_MAX_BYTES
+    # Search still finds both files: the evicted entry is re-read.
+    assert pidx.search(_roots_list(gallery, library), q="first")["count"] == 1
+    assert pidx.search(_roots_list(gallery, library), q="second")["count"] == 1
