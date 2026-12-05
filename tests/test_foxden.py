@@ -1169,24 +1169,21 @@ def test_klein9b_v2_never_splices_when_the_graph_lacks_two_slots(two_ref):
     assert e.value.status_code == 400 and "two reference slots" in e.value.detail
 
 
-def test_klein9b_v2_requires_both_references(client, two_ref, monkeypatch):
+def test_klein9b_v2_second_reference_is_optional(client, two_ref, monkeypatch):
+    """Reference 2 became optional (Alexander 2026-12-04): reference 1
+    alone rewires past the second ReferenceLatent; no reference at all
+    is still refused — baked defaults would render."""
     g = _klein9b_v2_graph()
-    cases = ((dict(input_image="ref1.png"), "input_image2 (reference 2)"),
-             (dict(input_image2="ref2.png"), "input_image (reference 1)"),
-             (dict(), "input_image (reference 1)"))
-    for sent, missing in cases:
-        with pytest.raises(HTTPException) as e:
-            foxden.apply_edits(g, "a fox", 7, workflow="klein_9b_v2", **sent)
-        assert e.value.status_code == 400
-        assert "needs two references" in e.value.detail and missing in e.value.detail
-    # through the API: 400 every time, and nothing reaches ComfyUI
+    with pytest.raises(HTTPException) as e:
+        foxden.apply_edits(g, "a fox", 7, workflow="klein_9b_v2")
+    assert e.value.status_code == 400 and "needs reference 1" in e.value.detail
+    out = foxden.apply_edits(g, "a fox", 7, workflow="klein_9b_v2",
+                             input_image="ref1.png")
+    assert out["140"]["inputs"]["positive"] == ["131", 0]
     calls = fake_comfy(monkeypatch, {})
-    for body, detail in (({"input_image": "a.png"}, "input_image2 (reference 2)"),
-                         ({}, "input_image (reference 1), input_image2 (reference 2)")):
-        r = client.post("/api/foxden/generate",
-                        json={"prompt": "a", "workflow": "klein_9b_v2", **body})
-        assert r.status_code == 400, r.text
-        assert "needs two references" in r.json()["detail"] and detail in r.json()["detail"]
+    r = client.post("/api/foxden/generate",
+                    json={"prompt": "a", "workflow": "klein_9b_v2"})
+    assert r.status_code == 400 and "needs reference 1" in r.json()["detail"]
     assert calls == []
 
 
@@ -1302,7 +1299,7 @@ def test_klein9b_v2_reference_latents_survive_generate_mode(two_ref):
 def test_klein9b_v2_denoise_below_1_without_references_is_refused(two_ref):
     with pytest.raises(HTTPException) as e:
         foxden.apply_edits(_klein9b_v2_graph(), "a fox", 7, denoise=0.6, workflow="klein_9b_v2")
-    assert e.value.status_code == 400 and "input_image (reference 1)" in e.value.detail
+    assert e.value.status_code == 400 and "needs reference 1" in e.value.detail
 
 
 # ------------------------------------------------------------ through the API

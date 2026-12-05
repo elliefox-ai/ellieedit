@@ -452,11 +452,12 @@ def inject_input_image(wf: dict, name: str, name2: str | None = None,
         # through to the single-image rules below — a splice here would
         # bypass both latent switches.
         slots = _ref_image_slots(wf)
-        if len(slots) < 2 or not name2:
+        if len(slots) < 2 or not name:
             raise HTTPException(400, "workflow needs two reference slots "
                                      "(a LoadImage -> ReferenceLatent chain)")
         wf[slots[0]]["inputs"]["image"] = name
-        wf[slots[1]]["inputs"]["image"] = name2
+        if name2:
+            wf[slots[1]]["inputs"]["image"] = name2
         return
     if len(loads) == 1:
         wf[loads[0]]["inputs"]["image"] = name
@@ -496,17 +497,14 @@ def apply_edits(wf: dict, prompt: str, seed: int, width=None, height=None,
     cap; None keeps every default."""
     wf = copy.deepcopy(wf)
     caps = workflow_caps(workflow)
-    # A two-reference workflow needs BOTH references: left unset, its
+    # A two-reference workflow still needs reference 1: left unset, its
     # LoadImage nodes fall back to the images baked into the graph — never
-    # what a caller meant to render. The order is fixed: input_image is
-    # reference 1, input_image2 is reference 2.
-    if caps.get("refs", 0) >= 2:
-        missing = [label for label, v in (
-            ("input_image (reference 1)", input_image),
-            ("input_image2 (reference 2)", input_image2)) if not v]
-        if missing:
-            raise HTTPException(400, f"{workflow} needs two references; "
-                                     f"missing: {', '.join(missing)}")
+    # what a caller meant to render. Reference 2 is optional (Alexander,
+    # 2026-12-04): sent alone, reference 1 drives a single-reference
+    # render — the rewire below skips the second ReferenceLatent hop.
+    if caps.get("refs", 0) >= 2 and not input_image:
+        raise HTTPException(400, f"{workflow} needs reference 1 "
+                                 f"(input_image); reference 2 is optional")
     s = find_slots(wf)
     pid, pkey = s["prompt"]
     wf[pid]["inputs"][pkey] = prompt
@@ -553,6 +551,24 @@ def apply_edits(wf: dict, prompt: str, seed: int, width=None, height=None,
             if n["class_type"] == "ReferenceLatent" and is_link(
                     n["inputs"].get("latent")):
                 del n["inputs"]["latent"]
+    # Optional reference 2 (Alexander 2026-12-04): a two-reference graph
+    # sent with reference 1 only falls back to single-reference — the
+    # sampler's positive rewires past the second ReferenceLatent hop
+    # (chain order walking back: RL2, RL1, encoder), keeping reference 1.
+    if (caps.get("refs", 0) >= 2 and input_image and not input_image2
+            and want_ref):
+        rl_seen: list[str] = []
+        cur = wf[s["guider"]]["inputs"].get("positive")
+        while isinstance(cur, list):
+            nid = str(cur[0])
+            node = wf.get(nid)
+            if node is None:
+                break
+            if node["class_type"] == "ReferenceLatent":
+                rl_seen.append(nid)
+            cur = node["inputs"].get("conditioning")
+        if len(rl_seen) >= 2:
+            wf[s["guider"]]["inputs"]["positive"] = [rl_seen[-1], 0]
     # Latent switches behind the KSampler (klein-4b 2026-11-17, Klein 9B v2
     # 2026-12-03): _latent_switches names the I2I switch and, when the
     # sampler's switch nests another one, the Rescale/Resize switch outside
@@ -619,17 +635,33 @@ def apply_edits(wf: dict, prompt: str, seed: int, width=None, height=None,
 
 # ---------------------------------------------------------------- config
 
+_lora_scan_cache: dict[str, tuple[float, list[str]]] = {}
+_LORA_SCAN_TTL = 300.0   # seconds
+
+
 def scan_loras() -> list[str]:
     """ComfyUI-style names: subfolders joined with a BACKSLASH (the Windows
-    server validates lora_name against os.sep, same as comfy.py's graph)."""
+    server validates lora_name against os.sep, same as comfy.py's graph).
+
+    Cached per root for 5 minutes: the rglob crosses ~921 files on the
+    DrvFs models share and /config serves every Studio refresh — measured
+    43-60 s per call (2026-12-04), which left the workflow selector empty
+    that long. A fresh scan costs the same when the TTL lapses."""
     root = loras_dir()
     if not root.is_dir():
         return []
+    key = str(root)
+    now = time.monotonic()
+    hit = _lora_scan_cache.get(key)
+    if hit is not None and now - hit[0] < _LORA_SCAN_TTL:
+        return hit[1]
     out = []
     for p in root.rglob("*"):
         if p.is_file() and p.suffix.lower() in LORA_EXTS:
             out.append("\\".join(p.relative_to(root).parts))
-    return sorted(out, key=str.lower)
+    out = sorted(out, key=str.lower)
+    _lora_scan_cache[key] = (now, out)
+    return out
 
 
 def reachable() -> bool:
