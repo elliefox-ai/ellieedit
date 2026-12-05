@@ -2243,6 +2243,53 @@ def test_stage4_save_over_targeted_refresh_pins():
     assert "if (mtime) item.mtime = mtime;" in gallery
 
 
+def test_gallery_folder_bookmarks_last_folder():
+    """Gallery folder bookmarks + last folder (2026-11-29, Claude/Echo
+    split): bookmarked folders are jumpable from a row under the crumbs,
+    and the last-opened folder is restored on reload. Persistence is
+    localStorage via components/folder-memory.js — the same injectable-
+    storage pattern as tag-memory.js, no new mechanism. Pins only."""
+    mods = HERE.parent / "frontend" / "js" / "modules"
+    comps = HERE.parent / "frontend" / "js" / "components"
+    gal = (mods / "gallery.js").read_text()
+    mem = (comps / "folder-memory.js").read_text()
+    # the memory module: keys, pure helpers, injectable storage
+    assert "export const FOLDER_BOOKMARKS_KEY = 'ellieedit.gallery.bookmarks';" in mem
+    assert "export const FOLDER_LAST_DIR_KEY = 'ellieedit.gallery.lastDir';" in mem
+    assert "export function normalizeBookmarks(list)" in mem
+    assert "export function loadBookmarks(storage = defStorage())" in mem
+    assert "export function saveBookmarks(list, storage = defStorage())" in mem
+    assert "export function toggleBookmark(list, dir)" in mem
+    assert "export function loadLastDir(storage = defStorage())" in mem
+    assert "export function saveLastDir(dir, storage = defStorage())" in mem
+    assert "globalThis.localStorage" in mem
+    # gallery wires it in: import, bookmarks row, restore on construct
+    assert "from '../components/folder-memory.js';" in gal
+    assert 'data-id="bookmarks"' in gal
+    assert "this.dir = loadLastDir();" in gal
+    assert "this.bookmarks = loadBookmarks();" in gal
+    assert "this.renderBookmarks();" in gal
+    # every navigation saves the last folder and re-renders the row
+    nav = gal[gal.index("setDir(dir) {"):]
+    nav = nav[:nav.index("\n  // keepPosition:")]
+    assert "saveLastDir(dir);" in nav
+    assert "this.renderBookmarks();" in nav
+    # the row: toggle for the current folder (never at root), jump chips
+    # with a remove ✕ each; a jump goes through setDir
+    assert "renderBookmarks() {" in gal
+    assert "if (!this.bookmarks.length && !this.dir) return;" in gal
+    assert "if (this.dir) {" in gal
+    assert "'☆ Bookmark this folder'" in gal and "'★ Bookmarked'" in gal
+    assert "toggleBookmark(this.bookmarks, this.dir)" in gal
+    assert "saveBookmarks(this.bookmarks);" in gal
+    assert "b.addEventListener('click', () => { this.setDir(d); });" in gal
+    assert "e.stopPropagation();" in gal
+    # bank switch resets to root and remembers that, so a reload after a
+    # switch lands at root rather than a folder from the other bank
+    bank = gal[gal.index("setBank(bank) {"):]
+    bank = bank[:bank.index("\n  // ---- in-gallery dupe review queue")]
+    assert "saveLastDir('');" in bank
+    assert "this.renderBookmarks();" in bank
 def test_viewer_navzones_inside_stage_pins():
     """Viewer nav zones live inside the stage (2026-12-04): the zones
     used to be absolutely positioned against the whole viewer
