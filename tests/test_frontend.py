@@ -1315,6 +1315,51 @@ def test_stage4_fullscreen_chrome_pins():
     assert "min-height: 44px" in studio
 
 
+def test_stage4_candidates_tab_follows_drawer():
+    """Studio fullscreen candidates tab follows the drawer (2026-11-29):
+    the fixed tab used to sit at the bottom on top of the open drawer,
+    covering its lower content including the .ov-actions save buttons.
+    When the drawer is open the tab now rides 8px above the drawer's
+    top edge; when closed it returns to the bottom. The lift is derived
+    from the drawer's actual rendered height, never a fixed offset — a
+    short drawer (few candidates) lifts the tab only a short way."""
+    studio = (Path(__file__).parent.parent / "frontend" / "js" / "modules" / "studio.js").read_text()
+    # the sync derives the tab position from the drawer's live height,
+    # plus a small gap so the open tab never touches the drawer border
+    assert "const TAB_DRAWER_GAP = 8;" in studio
+    assert "function syncBottomHandle" in studio
+    sync = studio[studio.index("function syncBottomHandle"):]
+    sync = sync[:sync.index("\n  function setImmersive")]
+    assert "el.candoverlay.offsetHeight" in sync
+    assert "el.bottomhandle.style.bottom = `${el.candoverlay.offsetHeight + TAB_DRAWER_GAP}px`;" in sync
+    assert "45vh" not in sync  # no fixed max-height offset: short drawers stay short
+    assert "el.bottomhandle.style.bottom = '';" in sync  # closed: CSS default (safe-area bottom) again
+    # the tab travels with the drawer's .25s slide instead of jumping
+    assert "transition: bottom .25s ease" in studio
+    assert ".st-candoverlay.open { transform: translateY(0); }" in studio
+    # toggle wiring unchanged: click still toggles the open class, then syncs
+    assert "el.bottomhandle.addEventListener('click', () => { el.candoverlay.classList.toggle('open'); syncBottomHandle(); });" in studio
+    # every other open/close path syncs too: completion auto-open, backdrop
+    # tap, exiting immersive, and strip rebuilds / resizes while open
+    assert "el.candoverlay.classList.add('open');\n    syncBottomHandle();" in studio
+    assert "el.candoverlay.classList.remove('open'); syncBottomHandle(); }" in studio
+    assert "window.addEventListener('resize', syncBottomHandle);" in studio
+    assert "new ResizeObserver(syncBottomHandle).observe(el.candoverlay)" in studio
+    assert "syncBottomHandle();\n  }\n\n  // ── generate:" in studio  # end of renderCandidates()
+    # centering and touch target kept: translateX(-50%) still centers the
+    # tab, min-height 44px still on the tab itself
+    handle = studio[studio.index(".st-bottomhandle {"):]
+    handle = handle[:handle.index("}")]
+    assert "transform: translateX(-50%)" in handle
+    assert "min-height: 44px" in handle
+    assert "bottom: env(safe-area-inset-bottom, 0px)" in handle  # closed position keeps the safe-area offset
+    # non-immersive behavior unchanged: tab hidden unless immersive
+    assert "display: none" in handle
+    assert ".st-root.st-immersive .st-bottomhandle { display: block; }" in studio
+    # the drawer itself is untouched: still a bottom sheet, still 45vh max
+    assert "max-height: 45vh" in studio
+
+
 def test_stage4_save_module_pins():
     """Stage 4 (decision §7.1): ONE comprehensive save component — three
     targets (save over original / save as new file / save to Library) —
