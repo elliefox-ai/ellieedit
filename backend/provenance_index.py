@@ -224,6 +224,16 @@ def build_index(roots) -> dict:
     return index
 
 
+def refresh(roots) -> dict:
+    """Explicit rescan (POST /api/provenance/refresh): drop the in-memory
+    caches and rebuild from disk, bypassing the fingerprint short-circuit.
+    Restored 2026-12-05 — #56's implementation was dropped in the #55
+    merge resolution and /refresh 500'd with AttributeError."""
+    clear_caches()
+    index = build_index(roots)
+    return {"indexed": index.get("indexed", 0), "files": index.get("files", 0)}
+
+
 def _result(entry: dict) -> dict:
     """One search result: the record's searchable fields plus where
     the file currently lives."""

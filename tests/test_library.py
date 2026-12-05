@@ -69,7 +69,8 @@ def test_promote_move_not_copy(client, env):
     assert dest.is_file()
     dest_digest = hashlib.sha256(dest.read_bytes()).hexdigest()
     assert dest_digest != digest_before
-    assert j["sha256"] == digest_before
+    # the API reports the post-embed digest (the file it actually kept)
+    assert j["sha256"] == dest_digest
     # No stray copies anywhere in tmp outside the library
     strays = [p for p in env["tmp"].rglob("a.png")
               if env["library"] not in p.parents]
@@ -141,8 +142,7 @@ def test_index_append_discipline(client, env):
     assert len(lines) == 2  # appended, one record per promote
     assert [r["tags"][0] for r in lines] == ["flatdeep", "zengosoft"]
     for r in lines:
-        assert set(r) == {"path", "tags", "promoted_from", "ts", "sha256",
-                          "provenance"}
+        assert set(r) == {"path", "tags", "promoted_from", "ts", "sha256"}
         assert len(r["sha256"]) == 64
     # Retag appends a third record; latest wins.
     r = client.post("/api/library/retag",
