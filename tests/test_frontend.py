@@ -1423,6 +1423,41 @@ def test_stage4_wide_sliders_hide_mask_pins():
     assert "el['mask-erase'].disabled = maskHidden;" in studio
 
 
+def test_stage4_mask_turns_back_on_pins():
+    """Mask turns back on (2026-11-29, Claude/Echo split): after a
+    transfer-to-source promotion the mask comes back if it was hidden,
+    and a paint gesture on the canvas turns it back on too — the user
+    can't paint what they can't see. The explicit Hide toggle is
+    untouched: it still flips maskHidden, and the mask data is never
+    cleared by any of this."""
+    studio = (Path(__file__).parent.parent / "frontend" / "js" / "modules" / "studio.js").read_text()
+    # one shared turn-on: clears the Hide flag, never touches mask data
+    assert "function showMask() {" in studio
+    show = studio[studio.index("function showMask()"):]
+    show = show[:show.index("\n  }\n")]
+    assert "if (!maskHidden) return;" in show
+    assert "maskHidden = false;" in show
+    assert "syncMaskHide();" in show
+    assert "maskCanvas = null" not in show and "fillRect" not in show
+    # transfer-to-source (promoteCandidate) turns it back on, after the
+    # mask reset for the new working image
+    promote = studio[studio.index("function promoteCandidate(c) {"):]
+    promote = promote[:promote.index("\n  function renderCandidates()")]
+    assert "showMask();" in promote
+    assert promote.index("if (verb === 'mask') initMaskForSource();") < promote.index("showMask();")
+    # a canvas paint gesture turns it back on, then arms the stroke: the
+    # arming branch no longer requires the mask to be visible first
+    arm = studio[studio.index("el.canvasarea.addEventListener('pointerdown'"):]
+    arm = arm[:arm.index("el.canvasarea.addEventListener('pointermove'")]
+    assert "} else if (verb === 'mask' && !!maskCanvas) {" in arm
+    assert "maskVisible()" not in arm
+    assert arm.index("showMask();") < arm.index("masking = true; _maskLastPt = null;")
+    # the explicit Hide toggle still just flips the flag; the maskVisible
+    # predicate itself is unchanged
+    assert "el['mask-hide'].addEventListener('click', () => { maskHidden = !maskHidden; syncMaskHide(); });" in studio
+    assert "return verb === 'mask' && !!maskCanvas && !maskHidden;" in studio
+
+
 def test_stage4_canvas_aspect_compare_pins():
     """Canvas aspect + compare (2026-11-17, Alexander's live report):
     selecting a landscape working image after a portrait one kept the
