@@ -9,8 +9,16 @@ GET /api/provenance/search?q=&seed=&lora=&workflow=&limit=
   - Results carry bank + path so the viewer that owns the file can
     open it; locations lists every current home of the same bytes.
 
-Read-only. The index is in-memory and rebuilds when its fingerprint
-changes (see provenance_index); a search never writes anything."""
+POST /api/provenance/refresh
+  - Runs the incremental rebuild (stat-only diff walk; unchanged
+    files reuse their persisted hashes) and returns its summary.
+  - This is the freshness trigger: search queries the persisted
+    sidecar and never walks the tree — it only rebuilds on a cold
+    start (no store yet, or different roots). Routine browsing
+    reuses the sidecar as built.
+
+Search itself never writes anything except that cold-start build;
+refresh is the only explicit write path."""
 
 from fastapi import APIRouter, Query
 
@@ -38,3 +46,10 @@ def search_provenance(q: str | None = Query(None),
                       limit: int = Query(50)):
     return _index.search(_roots(), q=q, seed=seed, lora=lora,
                          workflow=workflow, limit=limit)
+
+
+@router.post("/refresh")
+def refresh_provenance():
+    """Explicit refresh of the persisted index (see the module
+    docstring): the stat-only diff walk runs here, not on search."""
+    return _index.refresh(_roots())
