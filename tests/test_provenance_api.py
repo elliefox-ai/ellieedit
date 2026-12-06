@@ -8,6 +8,8 @@ import io
 import json
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -27,6 +29,7 @@ from backend.main import app
 from backend.provenance_embed import record_embedded
 from backend.routers import gallery as gallery_mod
 from backend.routers import library as library_mod
+from backend.routers import provenance as prov_router
 
 
 def _png_bytes(color=(10, 120, 200)):
@@ -40,8 +43,22 @@ def _fresh_caches(tmp_path, monkeypatch):
     monkeypatch.setenv("ELLIEEDIT_PROVENANCE_INDEX_PATH",
                        str(tmp_path / "index.db"))
     pidx.clear_caches()
+    prov_router._refresh_jobs.clear()
     yield
     pidx.clear_caches()
+    prov_router._refresh_jobs.clear()
+
+
+def _poll_refresh_job(client, job_id, timeout=30):
+    """Poll GET /api/provenance/refresh/{job_id} until done/error."""
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        job = client.get(f"/api/provenance/refresh/{job_id}").json()
+        if job["status"] in ("done", "error"):
+            return job
+        time.sleep(0.05)
+    raise AssertionError(
+        f"refresh job {job_id} did not finish in {timeout}s")
 
 
 @pytest.fixture
@@ -194,10 +211,10 @@ def test_gallery_provenance_log_fallback_after_move(env):
 # ------------------------------------------------------- refresh endpoint
 
 def test_search_sees_new_files_immediately(env):
-    """Search serves the persisted sidecar incrementally (#55): a file
-    added after the first search is visible on the very next query —
-    no explicit refresh required. POST /refresh still works and
-    reports what it indexed."""
+    """Search sees a new file on the next query (the fingerprint
+    changes, so the search rebuilds) — no explicit refresh
+    required. POST /refresh still works, now async: it returns
+    202 + a job id, and polling reaches done with the summary."""
     gallery, _library = _seed(env)
     c = TestClient(app, raise_server_exceptions=False)
     assert c.get("/api/provenance/search",
@@ -210,5 +227,130 @@ def test_search_sees_new_files_immediately(env):
     assert {row["path"] for row in out["results"]} == {
         "wisp.png", "wisp2.png", "wisp3.png"}
     r = c.post("/api/provenance/refresh")
-    assert r.status_code == 200, r.text
-    assert r.json()["indexed"] == 4 and r.json()["files"] == 5
+    assert r.status_code == 202, r.text
+    job = _poll_refresh_job(c, r.json()["job_id"])
+    assert job["status"] == "done"
+    assert job["result"]["indexed"] == 4 and job["result"]["files"] == 5
+
+
+# ------------------------------------------- async refresh (2026-12-05)
+# POST /refresh returns 202 + a job id at once; the rescan runs in a
+# background thread. Poll GET /refresh/{job_id} for the outcome.
+
+def test_refresh_post_returns_immediately_and_polls_to_done(env):
+    """The old synchronous contract (200 + the summary) is gone: a
+    cold build over ~99k files took 60s+ with the caller blocked.
+    POST now returns 202 + a job id at once, and polling reaches
+    done with the summary — which a later poll still sees (a tiny
+    payload: kept after delivery, not dropped)."""
+    _seed(env)
+    c = TestClient(app, raise_server_exceptions=False)
+    r = c.post("/api/provenance/refresh")
+    assert r.status_code == 202, r.text
+    body = r.json()
+    assert body["job_id"] and body["status"] in ("queued", "running")
+    job = _poll_refresh_job(c, body["job_id"])
+    assert job["status"] == "done"
+    assert job["result"]["indexed"] == 3 and job["result"]["files"] == 4
+    assert job["result"]["seconds"] >= 0
+    again = c.get(f"/api/provenance/refresh/{body['job_id']}").json()
+    assert again["status"] == "done" and again["result"]["indexed"] == 3
+
+
+def test_refresh_second_post_returns_running_job(env, monkeypatch):
+    """A second POST while a refresh runs returns the running job's
+    id instead of starting a second rebuild."""
+    started = threading.Event()
+    release = threading.Event()
+    orig_refresh = pidx.refresh
+
+    def _blocked_refresh(roots):
+        started.set()
+        assert release.wait(timeout=10)
+        return orig_refresh(roots)
+
+    monkeypatch.setattr(pidx, "refresh", _blocked_refresh)
+    _seed(env)
+    c = TestClient(app, raise_server_exceptions=False)
+    try:
+        r1 = c.post("/api/provenance/refresh")
+        assert r1.status_code == 202
+        job_id = r1.json()["job_id"]
+        assert started.wait(timeout=10)
+        r2 = c.post("/api/provenance/refresh")
+        assert r2.status_code == 202
+        assert r2.json()["job_id"] == job_id
+        assert r2.json()["status"] in ("queued", "running")
+    finally:
+        release.set()
+    assert _poll_refresh_job(c, job_id)["status"] == "done"
+
+
+def test_refresh_search_during_rebuild_serves_stale_snapshot(env, monkeypatch):
+    """A search issued while a background refresh runs returns at
+    once from the last published snapshot — it never blocks behind
+    the walk and never starts a second walk of its own. Only after
+    the job finishes does the new file become visible."""
+    gallery, _library = _seed(env)
+    c = TestClient(app, raise_server_exceptions=False)
+    assert c.get("/api/provenance/search",
+                 params={"q": "wisp"}).json()["count"] == 2
+    _embed(gallery, "wisp3.png", "a third wisp at the market", 44,
+           workflow="krea-base")
+    started = threading.Event()
+    release = threading.Event()
+    orig_hash = pidx._sha256_file
+
+    def _slow_hash(path):
+        # Only the new file needs hashing (the seeded files are
+        # cached), so the rebuild blocks on its first hash call.
+        started.set()
+        assert release.wait(timeout=10)
+        return orig_hash(path)
+
+    monkeypatch.setattr(pidx, "_sha256_file", _slow_hash)
+    try:
+        r = c.post("/api/provenance/refresh")
+        assert r.status_code == 202
+        job_id = r.json()["job_id"]
+        assert started.wait(timeout=10)
+        # The rebuild is blocked inside its first hash: if the search
+        # walked or waited, it would hang on the same event.
+        out = c.get("/api/provenance/search",
+                    params={"q": "wisp"}).json()
+        assert out["count"] == 2  # wisp3 not visible yet
+        assert c.get(f"/api/provenance/refresh/{job_id}").json()["status"] in (
+            "queued", "running")
+    finally:
+        release.set()
+    assert _poll_refresh_job(c, job_id)["status"] == "done"
+    assert c.get("/api/provenance/search",
+                 params={"q": "wisp"}).json()["count"] == 3
+
+
+def test_refresh_failure_surfaces_on_poll(env, monkeypatch):
+    """A failing rebuild surfaces as error on poll, with the message
+    — and the old index keeps serving afterwards."""
+    _seed(env)
+    c = TestClient(app, raise_server_exceptions=False)
+    assert c.get("/api/provenance/search",
+                 params={"q": "wisp"}).json()["count"] == 2
+
+    def _boom(roots):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(pidx, "refresh", _boom)
+    r = c.post("/api/provenance/refresh")
+    assert r.status_code == 202
+    job = _poll_refresh_job(c, r.json()["job_id"])
+    assert job["status"] == "error"
+    assert "boom" in job["error"]
+    assert c.get("/api/provenance/search",
+                 params={"q": "wisp"}).json()["count"] == 2
+
+
+def test_refresh_job_unknown_and_bad_id(env):
+    """Unknown refresh job: 404; malformed id: 400."""
+    c = TestClient(app, raise_server_exceptions=False)
+    assert c.get("/api/provenance/refresh/deadbeefdeadbeef").status_code == 404
+    assert c.get("/api/provenance/refresh/bad!id").status_code == 400

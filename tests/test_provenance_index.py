@@ -10,6 +10,7 @@ import io
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -320,3 +321,103 @@ def test_file_cache_byte_budget_evicts_oldest(roots, monkeypatch):
     # Search still finds both files: the evicted entry is re-read.
     assert pidx.search(_roots_list(gallery, library), q="first")["count"] == 1
     assert pidx.search(_roots_list(gallery, library), q="second")["count"] == 1
+
+
+# ------------------------------------------- async refresh (2026-12-05)
+# A background refresh builds a fresh index and swaps it in
+# atomically; searches serve the last published snapshot until
+# the swap instead of blocking behind (or duplicating) the walk.
+
+def _slow_hash(monkeypatch, started, release):
+    """Patch _sha256_file so the first hash call blocks until the
+    test releases it — a deterministic slow rebuild, no sleeps."""
+    orig_hash = pidx._sha256_file
+
+    def _blocked(path):
+        started.set()
+        assert release.wait(timeout=10)
+        return orig_hash(path)
+
+    monkeypatch.setattr(pidx, "_sha256_file", _blocked)
+
+
+def test_search_during_refresh_serves_stale_snapshot(roots, prov_path, monkeypatch):
+    """A search issued while a background refresh runs answers at
+    once from the last published snapshot — it never blocks behind
+    the walk and never starts a second walk of its own."""
+    gallery, library = roots
+    _embed(gallery, "a.png", "first", 1)
+    _embed(gallery, "b.png", "second", 2)
+    r = _roots_list(gallery, library)
+    assert pidx.build_index(r)["indexed"] == 2
+    _embed(gallery, "c.png", "third", 3)
+    started = threading.Event()
+    release = threading.Event()
+    _slow_hash(monkeypatch, started, release)
+    # Only the new file needs hashing (a/b are cached), so the
+    # rebuild blocks on its first hash call.
+    t = threading.Thread(target=pidx.refresh, args=(r,), daemon=True)
+    try:
+        t.start()
+        assert started.wait(timeout=10)
+        out = pidx.search(r, q="third")
+        assert out["count"] == 0  # c.png not visible yet
+        assert t.is_alive()  # the search returned while it runs
+    finally:
+        release.set()
+        t.join(timeout=10)
+    assert not t.is_alive()
+    assert pidx.search(r, q="third")["count"] == 1
+
+
+def test_search_waits_when_no_cache_and_refresh_running(roots, prov_path, monkeypatch):
+    """Cold start with a refresh already running: a search with no
+    snapshot waits for the rebuild instead of duplicating the walk,
+    then answers from the fresh index."""
+    gallery, library = roots
+    _embed(gallery, "a.png", "first", 1)
+    r = _roots_list(gallery, library)
+    started = threading.Event()
+    release = threading.Event()
+    _slow_hash(monkeypatch, started, release)
+    threading.Timer(0.5, release.set).start()
+    t = threading.Thread(target=pidx.refresh, args=(r,), daemon=True)
+    t.start()
+    assert started.wait(timeout=10)
+    # No snapshot exists yet: the search waits for the rebuild.
+    assert pidx.search(r, q="first")["count"] == 1
+    t.join(timeout=10)
+    assert not t.is_alive()
+
+
+def test_refresh_failure_keeps_old_index(roots, prov_path, monkeypatch):
+    """A refresh that raises leaves the old index in place — and the
+    _refreshing flag is cleared, so the next search builds normally
+    instead of waiting forever."""
+    gallery, library = roots
+    _embed(gallery, "a.png", "first", 1)
+    r = _roots_list(gallery, library)
+    assert pidx.build_index(r)["indexed"] == 1
+
+    def _boom(roots):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(pidx, "_build_fresh", _boom)
+    with pytest.raises(RuntimeError, match="boom"):
+        pidx.refresh(r)
+    assert pidx._refreshing is False
+    assert pidx.search(r, q="first")["count"] == 1
+
+
+def test_refresh_swaps_atomically(roots, prov_path):
+    """A finished refresh publishes the fresh index wholesale: the
+    summary matches the new tree, and a search right after sees it."""
+    gallery, library = roots
+    _embed(gallery, "a.png", "first", 1)
+    r = _roots_list(gallery, library)
+    assert pidx.build_index(r)["indexed"] == 1
+    _embed(gallery, "b.png", "second", 2)
+    summary = pidx.refresh(r)
+    assert summary["indexed"] == 2 and summary["files"] == 2
+    assert summary["seconds"] >= 0
+    assert pidx.search(r, q="second")["count"] == 1

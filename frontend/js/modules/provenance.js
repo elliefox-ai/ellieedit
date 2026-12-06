@@ -39,6 +39,9 @@ function ensureStyle() {
     .ee-provsearch input { background: #22223a; color: #d4d4e0; border: 1px solid #4a4a6c;
       border-radius: 4px; padding: 6px 10px; font-size: 13px; width: 100%; box-sizing: border-box; }
     .ee-provsearch .status { color: #8a8ab0; font-size: 11px; }
+    .ee-provsearch .refreshbtn { background: #22223a; color: #d4d4e0; border: 1px solid #4a4a6c;
+      border-radius: 4px; padding: 4px 10px; font-size: 12px; cursor: pointer; align-self: flex-start; }
+    .ee-provsearch .refreshbtn:disabled { opacity: 0.5; cursor: default; }
     .ee-provsearch .results { display: flex; flex-direction: column; gap: 4px; max-height: 260px; overflow-y: auto; }
     .ee-provsearch .row { display: flex; gap: 8px; align-items: center; cursor: pointer;
       background: #1a1a2e; border: 1px solid #2a2a44; border-radius: 6px; padding: 4px 8px; }
@@ -246,11 +249,24 @@ export function renderProvenanceSearch(container, opts = {}) {
   const status = document.createElement('div');
   status.className = 'status';
   root.appendChild(status);
+  // Refresh control (2026-12-05): a rescan over ~99k files takes
+  // 60s+ cold, so POST /api/provenance/refresh starts a background
+  // job and returns at once — this button polls the job and reports
+  // running / done (with the summary) / error, then re-runs the
+  // current search so new records show up. No page reload.
+  const refreshBtn = document.createElement('button');
+  refreshBtn.className = 'refreshbtn';
+  refreshBtn.type = 'button';
+  refreshBtn.textContent = '↻ Refresh index';
+  refreshBtn.title = 'Rescan the library for new provenance records';
+  root.appendChild(refreshBtn);
   const results = document.createElement('div');
   results.className = 'results';
   root.appendChild(results);
   let token = 0;
   let timer = null;
+  let refreshToken = 0;
+  let refreshTimer = null;
 
   async function run(q) {
     const t = ++token;
@@ -322,6 +338,54 @@ export function renderProvenanceSearch(container, opts = {}) {
     if (e.key === 'Enter') {
       clearTimeout(timer);
       run(input.value.trim());
+    }
+  });
+
+  async function pollRefresh(jobId, t) {
+    try {
+      const r = await fetch(`/api/provenance/refresh/${encodeURIComponent(jobId)}`);
+      if (!r.ok) throw new Error(`refresh ${r.status}`);
+      const job = await r.json();
+      if (t !== refreshToken) return; // superseded
+      if (job.status === 'done') {
+        const res = job.result || {};
+        status.textContent = `Index refreshed — ${res.files ?? '?'} files, `
+          + `${res.indexed ?? '?'} records in ${res.seconds ?? '?'}s.`;
+        refreshBtn.disabled = false;
+        run(input.value.trim());
+        return;
+      }
+      if (job.status === 'error') {
+        status.textContent = `Index refresh failed: ${job.error || 'unknown error'}`;
+        refreshBtn.disabled = false;
+        return;
+      }
+      status.textContent = 'Refreshing index…';
+      refreshTimer = setTimeout(() => pollRefresh(jobId, t), 1000);
+    } catch {
+      if (t !== refreshToken) return;
+      status.textContent = "couldn't check refresh status";
+      refreshBtn.disabled = false;
+    }
+  }
+
+  refreshBtn.addEventListener('click', async () => {
+    const t = ++refreshToken;
+    clearTimeout(refreshTimer);
+    refreshBtn.disabled = true;
+    status.textContent = 'Starting index refresh…';
+    try {
+      const r = await fetch('/api/provenance/refresh', { method: 'POST' });
+      if (!r.ok) throw new Error(`refresh ${r.status}`);
+      const job = await r.json();
+      if (t !== refreshToken) return;
+      if (!job.job_id) throw new Error('no job id');
+      status.textContent = 'Refreshing index…';
+      refreshTimer = setTimeout(() => pollRefresh(job.job_id, t), 1000);
+    } catch {
+      if (t !== refreshToken) return;
+      status.textContent = "couldn't start index refresh";
+      refreshBtn.disabled = false;
     }
   });
   run('');

@@ -2632,6 +2632,35 @@ def test_provenance_viewer_and_search_pins():
     assert "mt.textContent = bits.join(' · ')" in prov
 
 
+def test_provenance_refresh_async_pins():
+    """Async provenance refresh (2026-12-05): the search panel has a
+    Refresh index button that POSTs /api/provenance/refresh and polls
+    the job to done/error — the rescan takes 60s+ cold, so the UI
+    never waits synchronously. Pins only — no browser here."""
+    HERE = Path(__file__).parent
+    prov = (HERE.parent / "frontend" / "js" / "modules" / "provenance.js").read_text()
+    # 1 — the control exists in the search panel
+    assert "↻ Refresh index" in prov
+    assert "refreshBtn" in prov
+    assert ".refreshbtn" in prov
+    # 2 — POST starts the job, poll follows it by id, once a second
+    assert "fetch('/api/provenance/refresh', { method: 'POST' })" in prov
+    assert "`/api/provenance/refresh/${encodeURIComponent(jobId)}`" in prov
+    assert "setTimeout(() => pollRefresh(jobId, t), 1000)" in prov
+    # 3 — states: running, done with the summary, error with the message
+    assert "Refreshing index…" in prov
+    assert "Index refreshed" in prov
+    assert "Index refresh failed" in prov
+    assert "couldn't start index refresh" in prov
+    assert "couldn't check refresh status" in prov
+    # 4 — the button is disabled while a job runs, and a done refresh
+    # re-runs the current search so new records show up
+    assert "refreshBtn.disabled = true;" in prov
+    assert "refreshBtn.disabled = false;" in prov
+    # 5 — a stale poll loop is dropped when superseded
+    assert "if (t !== refreshToken) return;" in prov
+
+
 def test_studio_motley_random_proof_pins():
     """Studio Motley proof (2026-11-28): a Prompt/Random toggle in the
     prompt box parent section; Random replaces the box with the roll
