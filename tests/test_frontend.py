@@ -2277,6 +2277,39 @@ def test_gallery_folders_first_async_thumbs():
     assert "img.loading = 'lazy';" in gal
     # folder cards still land at the top of the grid
     assert "this.el.grid.insertBefore(cell, this.el.grid.firstChild);" in gal
+def test_gallery_dirs_first_structure_placeholders():
+    """Gallery dirs-first + progressive placeholders (2026-12-05): on the
+    first page of a browse level, loadMore fetches the structure (subdirs +
+    file names, no dims) before the normal listing, renders folder cards +
+    reserved placeholder cells from it, and the full listing replaces each
+    placeholder at its own position; orphans are dropped. Pins only — no
+    browser here."""
+    mods = HERE.parent / "frontend" / "js" / "modules"
+    gal = (mods / "gallery.js").read_text()
+    lm = gal[gal.index("async loadMore() {"):]
+    lm = lm[:lm.index("\n  addFolderCell(name) {")]
+    # structure fetch precedes the normal fetch, first page only, never pending
+    assert "dirs_only: '1'" in lm
+    assert lm.index("dirs_only") < lm.index("const r = await fetch('/api/gallery/list?' + p);")
+    assert "if (this.items.length === 0 && this.viewFilter !== 'pending') {" in lm
+    assert "for (const d of (sdata.subdirs || [])) {" in lm
+    assert "for (const n of (sdata.names || [])) placeholders.push(this.addPlaceholderCell(n, sdata.bank_label));" in lm
+    # orphaned placeholders are dropped after the items loop
+    assert "for (const ph of placeholders) if (ph.isConnected) ph.remove();" in lm
+    assert lm.index("for (const ph of placeholders) if (ph.isConnected) ph.remove();") > \
+        lm.index("for (let i = 0; i < data.items.length; i++) this.addCell(data.items[i], start + i);")
+    # the placeholder shell: shimmer, default aspect, inert (no img, no handler)
+    assert "addPlaceholderCell(entry, bankLabel) {" in gal
+    assert "cell.dataset.placeholder = '1';" in gal
+    assert "cell.style.aspectRatio = '4 / 3';" in gal
+    # addCell replaces a placeholder at its own position and corrects the aspect
+    assert "const ph = this.cellForKey(keyOf(item));" in gal
+    assert "if (anchor) this.el.grid.insertBefore(cell, anchor);" in gal
+    assert "if (item.width && item.height) cell.style.aspectRatio = `${item.width} / ${item.height}`;" in gal
+    # folder cards are idempotent across the two fetches
+    assert "if ([...this.el.grid.children].some(c => c.dataset.folder === name)) return;" in gal
+
+
 def test_gallery_folder_bookmarks_last_folder():
     """Gallery folder bookmarks + last folder (2026-11-29, Claude/Echo
     split): bookmarked folders are jumpable from a row under the crumbs,

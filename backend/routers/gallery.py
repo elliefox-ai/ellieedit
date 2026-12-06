@@ -395,7 +395,8 @@ def list_banks():
 @router.get("/list")
 def list_images(response: FResponse, dir: str = "", cursor: str = "",
                 pending: str = "all", refresh: bool = False,
-                bank: str = "primary", sort: str = "new"):
+                bank: str = "primary", sort: str = "new",
+                dirs_only: bool = False):
     """Chunk D sort: `sort` = new (default, mtime:name cursor, unchanged) |
     old | name | name_desc. Non-default sorts reorder AFTER the pending
     filter and use a plain integer offset cursor (next_cursor = str(off));
@@ -409,7 +410,12 @@ def list_images(response: FResponse, dir: str = "", cursor: str = "",
     manifest images without a second fetch. Filtering happens BEFORE cursor
     resolution, so pagination is correct within each filtered view.
     `refresh=true` drops this folder's cached index (re-stats everything).
-    Server-Timing reports where the time went (walk / dims / total)."""
+    `dirs_only=true` is the structure-first fast path (2026-12-05): the
+    subdirs plus the page's file names (name/path/mtime, no dims) — no
+    header reads, no thumb warming. The frontend renders folder cards +
+    placeholder cells from it, then the normal listing fills the dims in.
+    The pending inbox returns early above, so dirs_only never applies
+    there. Server-Timing reports where the time went (walk / dims / total)."""
     t0 = time.perf_counter()
     if pending not in ("all", "active", "pending"):
         raise HTTPException(400, "pending must be all|active|pending")
@@ -462,6 +468,27 @@ def list_images(response: FResponse, dir: str = "", cursor: str = "",
         except ValueError:
             raise HTTPException(400, "bad cursor")
     page = files[start:start + PAGE_SIZE]
+    if sort == "new":
+        next_cursor = f"{page[-1][0]}:{page[-1][1]}" if page and start + PAGE_SIZE < len(files) else None
+    else:
+        next_cursor = str(start + PAGE_SIZE) if page and start + PAGE_SIZE < len(files) else None
+    if dirs_only:
+        # Structure first, pixels after: subdirs + the page's file names,
+        # no dims (the expensive per-file header reads), no thumb warming.
+        # Warm folders cost one readdir + stats for unseen names only
+        # (_scan_dir's cache); cold folders stat the unseen names once,
+        # then the cache holds them — the dims are what the normal listing
+        # adds back. Same envelope as the normal path, items empty.
+        response.headers["Server-Timing"] = (
+            f'walk;dur={(t_walk - t0) * 1000:.1f};desc="{"cold" if cold else "warm"}", '
+            f"total;dur={(time.perf_counter() - t0) * 1000:.1f}")
+        return {"items": [], "names": [{"name": n, "path": rel_of(n), "mtime": int(m),
+                                       "manifest_key": manifest_key(bank_obj["id"], rel_of(n))}
+                                       for m, n in page],
+                "subdirs": subdirs, "next_cursor": next_cursor,
+                "sort": sort, "root": str(root_real),
+                "bank": bank_obj["id"], "bank_label": bank_obj["label"],
+                "writable": bank_obj["writable"]}
     dims = _dims_many([(str(base / n), m) for m, n in page])
     t_dims = time.perf_counter()
     items = []
@@ -484,10 +511,6 @@ def list_images(response: FResponse, dir: str = "", cursor: str = "",
             "manifest_key": manifest_key(bank_obj["id"], rel),
             "pending": manifest_key(bank_obj["id"], rel) in pending_set,
         })
-    if sort == "new":
-        next_cursor = f"{page[-1][0]}:{page[-1][1]}" if page and start + PAGE_SIZE < len(files) else None
-    else:
-        next_cursor = str(start + PAGE_SIZE) if page and start + PAGE_SIZE < len(files) else None
     ahead = files[start + PAGE_SIZE:start + 2 * PAGE_SIZE]
     warm_thumbs([str(base / n) for _m, n in page] + [str(base / n) for _m, n in ahead])
     response.headers["Server-Timing"] = (

@@ -59,6 +59,48 @@ PAGE_SIZE = 40
 LIBRARY_SORTS = ("new", "old", "name", "name_desc", "tag")
 
 
+# ---- listing cache (2026-12-05) -------------------------------------------
+# /api/library/list used to re-walk the whole Library tree, re-stat every
+# file, and re-parse both jsonl sidecars on EVERY call (every page, filter
+# change, refresh) — the frequent Library hang. The Gallery already caches
+# per-directory listings in _DIR_INDEX; the Library had no equivalent.
+# This cache mirrors that discipline, adapted to a flat recursive listing:
+#   _LIB_DIR_INDEX: dirpath -> {filename: mtime (int seconds)} — the walk
+#     result, kept across calls; new names are stat'ed once, vanished names
+#     drop out on the next scan of their directory.
+#   _LIB_DIR_MTIMES: dirpath -> mtime_ns — the fingerprint. Each call stats
+#     only the known directories (one stat per directory, not per file); a
+#     directory whose mtime moved is re-scanned, and only that directory.
+#     A file add/remove/rename always moves its parent directory's mtime,
+#     so no change in the tree can hide from the fingerprint. The one thing
+#     it cannot see is an in-place overwrite (bytes change, no directory
+#     mtime moves) — the Gallery has the same blind spot and answers it the
+#     same way: fresh listings (cursor 0) re-stat the newest RECENT_RESTAT
+#     files, and our own in-place write (Library Replace) updates the cached
+#     mtime directly. ?refresh=true drops the whole cache.
+#   _LIB_INDEX_CACHE / _LIB_META_CACHE: sidecar maps keyed by the sidecar
+#     file's (mtime_ns, size) — an append changes both, so a retag or a
+#     metadata edit invalidates without a rescan.
+#   _LIB_ROWS / _LIB_ROWS_FP: the assembled row list + the fingerprint it
+#     was built from. list_library filters and pages the cached rows.
+#   _LIB_ROOT: the LIBRARY_ROOT the cache was built for — a re-pointed root
+#     (tests monkeypatch it) invalidates everything.
+#   _LIB_STATS["scans"]: directories (re)scanned — the walk-skip proof.
+# Like the Gallery caches these are pure accelerators with no locking: a
+# torn read can only cost a rebuild, never a wrong answer, because every
+# mutation path either moves a directory mtime or appends to a sidecar.
+_LIB_DIR_INDEX: dict[str, dict[str, int]] = {}
+_LIB_DIR_MTIMES: dict[str, int] = {}
+_LIB_INDEX_CACHE: dict = {"key": None, "maps": None}
+_LIB_META_CACHE: dict = {"key": None, "meta": None}
+_LIB_ROWS: list[dict] | None = None
+_LIB_ROWS_FP = None
+_LIB_ROOT: list[str | None] = [None]
+_LIB_STATS: dict[str, int] = {"scans": 0}
+_LIB_LAST_SIDECAR_MS: list[float] = [0.0]
+RECENT_RESTAT = 200  # Gallery parity: newest files re-stat'ed on a fresh listing
+
+
 def sort_rows(rows: list[dict], sort: str) -> list[dict]:
     """Pure: order library rows for a sort mode. 'new' is the default
     newest-first order _all_rows already produces; 'tag' sorts by
@@ -649,26 +691,199 @@ def export_set_zip(set_id: str) -> tuple[str, bytes]:
     return f"{safe}.zip", buf.getvalue()
 
 
-def _all_rows() -> list[dict]:
-    """Every library row on disk, sorted newest-first, with tags,
-    family fields, and subject/shot metadata joined. list_library
-    filters and pages this; set detail resolves members against it."""
-    tags_by_path, gone, fam = _index_maps(read_index())
-    meta_by_path = latest_meta()
+def _lib_sidecar_key(p: Path):
+    try:
+        st = os.stat(p)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _lib_index_maps():
+    """(tags, gone, fam) from the tag index, re-parsed only when the
+    sidecar's (mtime_ns, size) changes. An append changes both."""
+    key = _lib_sidecar_key(index_path())
+    if _LIB_INDEX_CACHE["key"] == key and _LIB_INDEX_CACHE["maps"] is not None:
+        return _LIB_INDEX_CACHE["maps"]
+    maps = _index_maps(read_index())
+    _LIB_INDEX_CACHE["key"] = key
+    _LIB_INDEX_CACHE["maps"] = maps
+    return maps
+
+
+def _lib_meta():
+    """Latest metadata map, re-parsed only when its sidecar changes."""
+    key = _lib_sidecar_key(_meta_path())
+    if _LIB_META_CACHE["key"] == key and _LIB_META_CACHE["meta"] is not None:
+        return _LIB_META_CACHE["meta"]
+    meta = latest_meta()
+    _LIB_META_CACHE["key"] = key
+    _LIB_META_CACHE["meta"] = meta
+    return meta
+
+
+def _lib_drop_dir(dirpath: str):
+    """Drop a directory and everything under it from the caches."""
+    for d in [d for d in list(_LIB_DIR_MTIMES)
+              if d == dirpath or d.startswith(dirpath + os.sep)]:
+        _LIB_DIR_MTIMES.pop(d, None)
+        _LIB_DIR_INDEX.pop(d, None)
+
+
+def _lib_scan_subtree(dirpath: str):
+    """(Re)scan one directory tree into the caches: the directory itself
+    plus any subdirectories not already known. Counts one scan per
+    directory visited. Vanished subdirectories are dropped."""
+    try:
+        with os.scandir(dirpath) as it:
+            entries = list(it)
+    except OSError:
+        _lib_drop_dir(dirpath)
+        return
+    _LIB_STATS["scans"] += 1
+    try:
+        _LIB_DIR_MTIMES[dirpath] = os.stat(dirpath).st_mtime_ns
+    except OSError:
+        _lib_drop_dir(dirpath)
+        return
+    prev = _LIB_DIR_INDEX.get(dirpath, {})
+    cur: dict[str, int] = {}
+    subs: list[str] = []
+    for e in entries:
+        name = e.name
+        if name.startswith("."):
+            continue
+        if e.is_dir(follow_symlinks=False):
+            subs.append(name)
+        elif os.path.splitext(name)[1].lower() in EXTS:
+            m = prev.get(name)
+            if m is None:
+                try:
+                    m = int(e.stat().st_mtime)
+                except OSError:
+                    continue
+            cur[name] = m
+    _LIB_DIR_INDEX[dirpath] = cur
+    known_subs = {d for d in _LIB_DIR_MTIMES if os.path.dirname(d) == dirpath}
+    for name in subs:
+        sub = os.path.join(dirpath, name)
+        if sub not in known_subs:
+            _lib_scan_subtree(sub)
+    for d in list(known_subs):
+        if os.path.basename(d) not in subs:
+            _lib_drop_dir(d)
+
+
+def _lib_discover():
+    """Full tree discovery: clear the caches and scan the whole tree."""
+    _LIB_DIR_INDEX.clear()
+    _LIB_DIR_MTIMES.clear()
+    _lib_scan_subtree(str(LIBRARY_ROOT.resolve()))
+
+
+def _lib_stored_fp():
+    """The fingerprint the current caches were built from: directory mtimes
+    as cached, plus both sidecar keys."""
+    return (tuple(sorted(_LIB_DIR_MTIMES.items())),
+            _lib_sidecar_key(index_path()),
+            _lib_sidecar_key(_meta_path()))
+
+
+def _lib_check():
+    """Validate the caches against the filesystem. Returns
+    (fingerprint, changed_dirs), or (None, None) when cold or when a known
+    directory vanished (full rediscovery). changed_dirs are the known
+    directories whose mtime moved — only those need a rescan."""
+    if not _LIB_DIR_MTIMES:
+        return None, None
+    items = []
+    changed = []
+    for d in sorted(_LIB_DIR_MTIMES):
+        try:
+            m = os.stat(d).st_mtime_ns
+        except OSError:
+            return None, None
+        items.append((d, m))
+        if m != _LIB_DIR_MTIMES[d]:
+            changed.append(d)
+    fp = (tuple(items), _lib_sidecar_key(index_path()),
+          _lib_sidecar_key(_meta_path()))
+    return fp, changed
+
+
+def _lib_restat_recent():
+    """Re-stat the newest RECENT_RESTAT files by cached mtime (fresh
+    listings only, Gallery parity): an in-place overwrite of recent work
+    re-sorts instead of waiting for ?refresh=true. Returns True if any
+    cached mtime changed (or a file vanished)."""
+    newest = []
+    for d, files in _LIB_DIR_INDEX.items():
+        for name, m in files.items():
+            newest.append((m, d, name))
+    newest.sort(reverse=True)
+    changed = False
+    for _m, d, name in newest[:RECENT_RESTAT]:
+        try:
+            cur = int(os.stat(os.path.join(d, name)).st_mtime)
+        except OSError:
+            if _LIB_DIR_INDEX[d].pop(name, None) is not None:
+                changed = True
+            continue
+        if cur != _m:
+            _LIB_DIR_INDEX[d][name] = cur
+            changed = True
+    return changed
+
+
+def _lib_invalidate():
+    """Drop every library listing cache (?refresh=true, or a re-pointed
+    LIBRARY_ROOT)."""
+    global _LIB_ROWS, _LIB_ROWS_FP
+    _LIB_DIR_INDEX.clear()
+    _LIB_DIR_MTIMES.clear()
+    _LIB_INDEX_CACHE["key"] = None
+    _LIB_INDEX_CACHE["maps"] = None
+    _LIB_META_CACHE["key"] = None
+    _LIB_META_CACHE["meta"] = None
+    _LIB_ROWS = None
+    _LIB_ROWS_FP = None
+
+
+def _lib_note_file_mtime(path: Path):
+    """Our own in-place write (Library Replace): the file's mtime moved but
+    no directory mtime did, so the fingerprint cannot see it — update the
+    cached mtime directly and drop the assembled rows."""
+    global _LIB_ROWS
+    m = _LIB_DIR_INDEX.get(str(path.parent))
+    if m is not None and path.name in m:
+        try:
+            m[path.name] = int(path.stat().st_mtime)
+        except OSError:
+            pass
+        _LIB_ROWS = None
+
+
+def _lib_assemble_rows() -> list[dict]:
+    """Build the row list from the cached directory maps + sidecar maps.
+    Pure Python over cached data — no syscalls except the sidecar reads
+    (themselves cached by (mtime_ns, size))."""
+    t0 = time.perf_counter()
+    tags_by_path, gone, fam = _lib_index_maps()
+    meta_by_path = _lib_meta()
+    _LIB_LAST_SIDECAR_MS[0] = (time.perf_counter() - t0) * 1000
+    root_s = str(LIBRARY_ROOT.resolve())
     rows: list[dict] = []
-    for dirpath, dirnames, filenames in os.walk(LIBRARY_ROOT):
-        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
-        for fn in filenames:
-            if Path(fn).suffix.lower() not in EXTS or fn.startswith("."):
-                continue
-            full = Path(dirpath) / fn
-            rel = full.relative_to(LIBRARY_ROOT).as_posix()
+    for dirpath, files in _LIB_DIR_INDEX.items():
+        parent_name = os.path.basename(dirpath)
+        at_root = dirpath == root_s
+        for fn, m in files.items():
+            rel = os.path.relpath(os.path.join(dirpath, fn), root_s).replace(os.sep, "/")
             if rel in gone:
                 continue  # deleted-soon: queued, never listed again
-            file_tags = tags_by_path.get(rel, [normalize_tag(full.parent.name)]
-                                         if full.parent != LIBRARY_ROOT else [])
+            file_tags = tags_by_path.get(rel, [normalize_tag(parent_name)]
+                                         if not at_root else [])
             info = fam.get(rel, {})
-            rows.append({"path": rel, "name": fn, "mtime": full.stat().st_mtime,
+            rows.append({"path": rel, "name": fn, "mtime": m,
                          "tags": file_tags, "meta": meta_by_path.get(rel, {}),
                          "kind": info.get("kind"),
                          "family_id": info.get("family_id"),
@@ -678,9 +893,41 @@ def _all_rows() -> list[dict]:
     return rows
 
 
+def _all_rows(fresh: bool = False) -> list[dict]:
+    """Every library row on disk, sorted newest-first, with tags,
+    family fields, and subject/shot metadata joined. list_library
+    filters and pages this; set detail resolves members against it.
+
+    Cached (2026-12-05): the directory maps + sidecar maps are kept
+    across calls and validated by a directory-mtime fingerprint, so a
+    second identical listing re-walks nothing. A re-pointed LIBRARY_ROOT
+    invalidates everything. mtime is int seconds (Gallery parity — the
+    walk used to store float stat().st_mtime)."""
+    global _LIB_ROWS, _LIB_ROWS_FP
+    root_s = str(LIBRARY_ROOT.resolve())
+    if _LIB_ROOT[0] != root_s:
+        _lib_invalidate()
+        _LIB_ROOT[0] = root_s
+    _LIB_LAST_SIDECAR_MS[0] = 0.0
+    restated = _lib_restat_recent() if fresh else False
+    fp, changed = _lib_check()
+    if (_LIB_ROWS is not None and fp is not None and fp == _LIB_ROWS_FP
+            and not changed and not restated):
+        return _LIB_ROWS
+    if fp is None:
+        _lib_discover()
+    else:
+        for d in changed:
+            _lib_scan_subtree(d)
+    rows = _lib_assemble_rows()
+    _LIB_ROWS = rows
+    _LIB_ROWS_FP = _lib_stored_fp()
+    return rows
+
+
 def list_library(tag: str = "", cursor: int = 0, kind: str = "",
                  subject: str = "", shot: str = "", q: str = "",
-                 sort: str = "new") -> dict:
+                 sort: str = "new", refresh: bool = False) -> dict:
     """Paged listing of library images with tags. Latest-wins tags joined
     with what's actually on disk (index entries for vanished files are
     skipped). Phase 0:
@@ -701,7 +948,9 @@ def list_library(tag: str = "", cursor: int = 0, kind: str = "",
     if sort not in LIBRARY_SORTS:
         raise HTTPException(400, "sort must be new|old|name|name_desc|tag")
     t0 = time.perf_counter()
-    rows = _all_rows()
+    if refresh:
+        _lib_invalidate()  # drop the listing cache, re-walk from scratch
+    rows = _all_rows(fresh=(cursor == 0))
     t_walk = time.perf_counter()
     # Unfiltered set first: the tag bar and the 'all' count must survive
     # filtering (Phase 0 bug fix).
@@ -742,7 +991,7 @@ def list_library(tag: str = "", cursor: int = 0, kind: str = "",
             "sort": sort,
             "meta_vocab": {"subjects": META_SUBJECTS, "shots": META_SHOTS,
                            "figures": META_FIGURES},
-            "timing_ms": {"index": 0.0, "walk": (t_walk - t0) * 1000,
+            "timing_ms": {"index": _LIB_LAST_SIDECAR_MS[0], "walk": (t_walk - t0) * 1000,
                           "total": (t_total - t0) * 1000}}
 
 
@@ -801,7 +1050,8 @@ class SetMembersBody(BaseModel):
 @router.get("/list")
 def list_endpoint(tag: str = "", cursor: int = 0, kind: str = "",
                   subject: str = "", shot: str = "", q: str = "",
-                  sort: str = "new", response: FResponse = None):
+                  sort: str = "new", refresh: bool = False,
+                  response: FResponse = None):
     if kind not in ("", "originals", "all"):
         raise HTTPException(400, "kind must be '' | originals | all")
     if subject and subject not in META_SUBJECTS:
@@ -809,7 +1059,8 @@ def list_endpoint(tag: str = "", cursor: int = 0, kind: str = "",
     if shot and shot not in META_SHOTS:
         raise HTTPException(400, f"unknown shot: {shot}")
     d = list_library(tag=tag, cursor=cursor, kind=kind,
-                     subject=subject, shot=shot, q=q, sort=sort)
+                     subject=subject, shot=shot, q=q, sort=sort,
+                     refresh=refresh)
     if response is not None:   # Server-Timing mirrors Gallery (Phase 0)
         tm = d.get("timing_ms", {})
         response.headers["Server-Timing"] = (
@@ -1207,6 +1458,7 @@ async def replace(file: UploadFile = File(...), path: str = Form(...)):
         if tmp.exists():
             tmp.unlink()
         raise
+    _lib_note_file_mtime(target)  # in-place write: no directory mtime moved
     return {"ok": True, "path": path, "bytes": len(data)}
 
 

@@ -523,3 +523,33 @@ def test_replace_unknown_bank(replace_bank_client):
     client, home, arch = replace_bank_client
     r = _replace(client, "h.png", _png_bytes(), bank="nope")
     assert r.status_code == 400
+
+
+def test_list_dirs_only_returns_structure_without_dims(client, tmp_path):
+    """dirs_only fast path (2026-12-05): subdirs + the page's file names,
+    no dims, no items — the frontend renders folders + placeholders from
+    this, then the normal listing fills dims in. No thumbnails are warmed."""
+    r = client.get("/api/gallery/list", params={"dirs_only": "1"})
+    assert r.status_code == 200
+    j = r.json()
+    assert j["subdirs"] == ["sub"]
+    assert j["items"] == []
+    assert [n["name"] for n in j["names"]] == ["b.jpg", "a.png"]
+    assert all("width" not in n and "height" not in n for n in j["names"])
+    assert j["names"][0] == {"name": "b.jpg", "path": "b.jpg", "mtime": 2000,
+                             "manifest_key": "b.jpg"}
+    assert j["next_cursor"] is None
+    assert list((tmp_path / ".thumbs").glob("*.webp")) == []
+    # the normal path is unchanged by the flag's presence
+    r2 = client.get("/api/gallery/list")
+    assert [i["name"] for i in r2.json()["items"]] == ["b.jpg", "a.png"]
+    assert r2.json()["items"][0]["width"] == 640
+
+
+def test_list_dirs_only_subdir(client):
+    r = client.get("/api/gallery/list", params={"dirs_only": "1", "dir": "sub"})
+    assert r.status_code == 200
+    j = r.json()
+    assert j["subdirs"] == []
+    assert [n["name"] for n in j["names"]] == ["c.png"]
+    assert j["items"] == []
