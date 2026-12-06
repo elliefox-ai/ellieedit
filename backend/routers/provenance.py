@@ -10,17 +10,28 @@ GET /api/provenance/search?q=&seed=&lora=&workflow=&limit=
     open it; locations lists every current home of the same bytes.
 
 POST /api/provenance/refresh
-  - Runs the incremental rebuild (stat-only diff walk; unchanged
-    files reuse their persisted hashes) and returns its summary.
-  - This is the freshness trigger: search queries the persisted
-    sidecar and never walks the tree — it only rebuilds on a cold
-    start (no store yet, or different roots). Routine browsing
-    reuses the sidecar as built.
+  - Starts an async rescan in a background thread and returns at
+    once: 202 {"job_id", "status": "queued"}. Poll
+    GET /api/provenance/refresh/{job_id} for running | done
+    ({"result": {indexed, files, seconds}}) | error ({"error"}).
+  - A second POST while a refresh runs returns the running job's
+    id instead of starting a second rebuild.
+  - Searches keep answering from the last published index while a
+    refresh runs (stale-but-consistent); the fresh index swaps in
+    atomically when the rebuild finishes.
 
-Search itself never writes anything except that cold-start build;
-refresh is the only explicit write path."""
+The index is in-memory (see provenance_index); a refresh is a full
+walk + re-hash of changed files, so a cold build over ~99k files
+takes 60s+ — that is why the endpoint is async. The old
+synchronous contract (200 + the summary) blocked the caller for
+the whole walk.
+"""
 
-from fastapi import APIRouter, Query
+import threading
+import time
+import uuid
+
+from fastapi import APIRouter, HTTPException, Query
 
 from .. import provenance_index as _index
 from . import gallery as _gallery_mod
@@ -48,8 +59,102 @@ def search_provenance(q: str | None = Query(None),
                          workflow=workflow, limit=limit)
 
 
-@router.post("/refresh")
+# Refresh jobs (2026-12-05): the update.py / puppet.py _jobs
+# discipline, applied to the index rescan — an in-memory dict under
+# its own lock, finished jobs pruned on activity (cap 50, TTL
+# 30 minutes). The result is a tiny summary ({indexed, files,
+# seconds}), not a payload, so unlike update.py's jobs it is kept
+# after delivery: a later poll still sees it.
+_refresh_jobs: dict[str, dict] = {}
+_refresh_jobs_lock = threading.Lock()
+_REFRESH_JOBS_MAX_FINISHED = 50
+_REFRESH_JOBS_FINISHED_TTL_S = 30 * 60
+
+
+def _refresh_job_finished_at(job: dict) -> float:
+    """When a job finished (done/error); 0.0 when it never did, so an
+    unfinished job sorts first and is never TTL-pruned."""
+    try:
+        return float(job.get("finished_at") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _prune_refresh_jobs_locked(now: float | None = None) -> None:
+    """Drop finished jobs past the TTL, then oldest-first down to the
+    count cap. Caller must hold _refresh_jobs_lock."""
+    now = time.time() if now is None else now
+    finished = [jid for jid, job in _refresh_jobs.items()
+                if job.get("status") in ("done", "error")]
+    for jid in finished:
+        if now - _refresh_job_finished_at(_refresh_jobs[jid]) > _REFRESH_JOBS_FINISHED_TTL_S:
+            _refresh_jobs.pop(jid, None)
+    finished = [jid for jid, job in _refresh_jobs.items()
+                if job.get("status") in ("done", "error")]
+    if len(finished) > _REFRESH_JOBS_MAX_FINISHED:
+        finished.sort(key=lambda jid: _refresh_job_finished_at(_refresh_jobs[jid]))
+        for jid in finished[:len(finished) - _REFRESH_JOBS_MAX_FINISHED]:
+            _refresh_jobs.pop(jid, None)
+
+
+def _run_refresh_job(job_id: str, roots) -> None:
+    """Background worker: run the rescan and record done/error.
+    _index.refresh() owns the _refreshing flag, so searches serve
+    the old snapshot until the swap."""
+    with _refresh_jobs_lock:
+        _refresh_jobs[job_id]["status"] = "running"
+    try:
+        summary = _index.refresh(roots)
+    except HTTPException as e:
+        with _refresh_jobs_lock:
+            _refresh_jobs[job_id] = {"status": "error",
+                                     "error": str(e.detail)[:2000],
+                                     "finished_at": time.time()}
+    except Exception as e:
+        with _refresh_jobs_lock:
+            _refresh_jobs[job_id] = {"status": "error",
+                                     "error": str(e)[:2000],
+                                     "finished_at": time.time()}
+    else:
+        with _refresh_jobs_lock:
+            _refresh_jobs[job_id] = {"status": "done",
+                                     "result": summary,
+                                     "finished_at": time.time()}
+    finally:
+        with _refresh_jobs_lock:
+            _prune_refresh_jobs_locked()
+
+
+@router.post("/refresh", status_code=202)
 def refresh_provenance():
-    """Explicit refresh of the persisted index (see the module
-    docstring): the stat-only diff walk runs here, not on search."""
-    return _index.refresh(_roots())
+    """Start an async index refresh and return at once with the job
+    id — the rescan runs in a background thread. A second POST
+    while a refresh is running returns the running job's id
+    instead of starting a second rebuild."""
+    with _refresh_jobs_lock:
+        _prune_refresh_jobs_locked()
+        for jid, job in _refresh_jobs.items():
+            if job.get("status") in ("queued", "running"):
+                return {"job_id": jid, "status": job["status"]}
+        job_id = uuid.uuid4().hex[:16]
+        _refresh_jobs[job_id] = {"status": "queued"}
+    roots = _roots()
+    threading.Thread(target=_run_refresh_job, args=(job_id, roots),
+                     daemon=True).start()
+    return {"job_id": job_id, "status": "queued"}
+
+
+@router.get("/refresh/{job_id}")
+def refresh_job_status(job_id: str):
+    """Poll an async refresh job: {"job_id", "status", ...}. done
+    carries "result": {indexed, files, seconds}; error carries
+    "error". Unknown job: 404; malformed id: 400."""
+    if not job_id.replace("-", "").isalnum():
+        raise HTTPException(400, "bad job id")
+    with _refresh_jobs_lock:
+        job = _refresh_jobs.get(job_id)
+        if job is None:
+            raise HTTPException(404, f"unknown refresh job: {job_id}")
+        response = {"job_id": job_id, **job}
+        _prune_refresh_jobs_locked()
+    return response

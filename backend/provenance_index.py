@@ -32,6 +32,7 @@ import json
 import threading
 import hashlib
 import logging
+import time
 from pathlib import Path
 
 from . import provenance as _prov
@@ -61,6 +62,18 @@ _file_cache_bytes = 0  # running total of _file_cache_sizes, same lock
 _file_cache_lock = threading.Lock()
 # fingerprint -> {"entries": {sha256: entry}, "indexed": int, "files": int}
 _index_cache: dict | None = None
+# Serialises the live-index snapshot: the swap in refresh() and the
+# stale-snapshot read in build_index() both take it, briefly, and
+# never hold it across a walk or a hash. A refresh in progress sets
+# _refreshing; searches serve the last published snapshot until the
+# swap instead of starting a second walk of their own. _refresh_finished
+# is set whenever no refresh is running, and is cleared for the
+# duration of one — a search that arrives with no snapshot at all
+# while a refresh runs waits on it rather than duplicating the walk.
+_index_lock = threading.Lock()
+_refreshing = False
+_refresh_finished = threading.Event()
+_refresh_finished.set()
 
 
 def _entry_bytes(facts) -> int:
@@ -171,22 +184,26 @@ def _jsonl_maps():
     return by_sha, by_path
 
 
-def build_index(roots) -> dict:
-    """The index over the roots: {"entries", "indexed", "files"}.
-    Entries are keyed by sha256; each carries its locations
-    [{bank, path}], the winning record, and where it came from."""
-    files = _iter_images(roots)
+def _fingerprint(files) -> tuple:
+    """The cache key for a walked file list: (provenance-log mtime,
+    sorted (path, mtime_ns, size) of every image file). Computing it
+    requires the walk — that is why a search never recomputes it
+    while a refresh is running (see build_index)."""
     log_path = _prov.provenance_path()
     try:
         log_mtime = log_path.stat().st_mtime
     except OSError:
         log_mtime = -1.0
-    fingerprint = (str(log_path), log_mtime,
-                   tuple(sorted((str(p), m, s)
-                                for _b, p, _r, m, s in files)))
-    global _index_cache
-    if _index_cache and _index_cache.get("fingerprint") == fingerprint:
-        return _index_cache["index"]
+    return (str(log_path), log_mtime,
+            tuple(sorted((str(p), m, s)
+                         for _b, p, _r, m, s in files)))
+
+
+def _assemble(files, fingerprint) -> dict:
+    """Assemble the index dict from a walked file list. Touches
+    _file_cache (its own lock) but never reads or writes _index_cache,
+    so a background refresh can build without disturbing the live
+    snapshot — the swap happens in refresh(), atomically."""
     by_sha, by_path = _jsonl_maps()
     entries: dict[str, dict] = {}
     for bank, abspath, rel, mtime_ns, size in files:
@@ -218,20 +235,90 @@ def build_index(roots) -> dict:
         entry["locations"].sort(
             key=lambda loc: (0 if loc["bank"] != "library" else 1,
                              loc["path"]))
-    index = {"entries": entries, "indexed": len(entries),
-             "files": len(files)}
-    _index_cache = {"fingerprint": fingerprint, "index": index}
+    return {"entries": entries, "indexed": len(entries),
+            "files": len(files)}
+
+
+def _build_fresh(roots) -> tuple:
+    """Walk + fingerprint + assemble, cache-independent: the worker
+    path for refresh(). It never reads _index_cache, so it always
+    does the full walk — that is the point of a refresh."""
+    files = _iter_images(roots)
+    fingerprint = _fingerprint(files)
+    return fingerprint, _assemble(files, fingerprint)
+
+
+def build_index(roots) -> dict:
+    """The index over the roots: {"entries", "indexed", "files"}.
+    Entries are keyed by sha256; each carries its locations
+    [{bank, path}], the winning record, and where it came from.
+
+    A refresh in progress owns the rebuild: a search serves the last
+    published snapshot instead of walking the tree a second time —
+    the snapshot is stale-but-consistent by construction (it is only
+    ever replaced wholesale, under _index_lock). A search that
+    arrives with no snapshot at all while a refresh runs waits for
+    the rebuild to finish rather than duplicating a 60s walk; the
+    event is always set in refresh()'s finally, even on failure, so
+    the wait is bounded by the rebuild itself."""
+    global _index_cache
+    with _index_lock:
+        if _refreshing:
+            if _index_cache is not None:
+                return _index_cache["index"]
+            wait_event = _refresh_finished
+        else:
+            wait_event = None
+    if wait_event is not None:
+        wait_event.wait()
+        with _index_lock:
+            if _index_cache is not None:
+                return _index_cache["index"]
+        # The refresh failed before publishing: fall through and
+        # build inline, exactly as a search would have without it.
+    files = _iter_images(roots)
+    fingerprint = _fingerprint(files)
+    with _index_lock:
+        if _index_cache and _index_cache.get("fingerprint") == fingerprint:
+            return _index_cache["index"]
+    index = _assemble(files, fingerprint)
+    with _index_lock:
+        _index_cache = {"fingerprint": fingerprint, "index": index}
     return index
 
 
 def refresh(roots) -> dict:
-    """Explicit rescan (POST /api/provenance/refresh): drop the in-memory
-    caches and rebuild from disk, bypassing the fingerprint short-circuit.
-    Restored 2026-12-05 — #56's implementation was dropped in the #55
-    merge resolution and /refresh 500'd with AttributeError."""
-    clear_caches()
-    index = build_index(roots)
-    return {"indexed": index.get("indexed", 0), "files": index.get("files", 0)}
+    """Explicit rescan (POST /api/provenance/refresh): build a fresh
+    index and swap it in atomically, returning
+    {"indexed", "files", "seconds"}. The live cached index stays in
+    place until the swap, so searches keep answering from the old
+    snapshot while a background refresh runs — they never block
+    behind the walk, and never start a second walk of their own
+    (see build_index). The _refreshing flag is owned by this
+    function: set for the duration of the build, cleared in the
+    finally even on failure.
+
+    Restored 2026-12-05 — #56's implementation was dropped in the
+    #55 merge resolution and /refresh 500'd with AttributeError.
+    The clear-then-rebuild shape is gone with it: clearing first
+    would have left searches with no snapshot at all while the
+    rebuild ran."""
+    global _index_cache, _refreshing
+    t0 = time.time()
+    with _index_lock:
+        _refreshing = True
+        _refresh_finished.clear()
+    try:
+        fingerprint, index = _build_fresh(roots)
+        with _index_lock:
+            _index_cache = {"fingerprint": fingerprint, "index": index}
+        return {"indexed": index.get("indexed", 0),
+                "files": index.get("files", 0),
+                "seconds": round(time.time() - t0, 2)}
+    finally:
+        with _index_lock:
+            _refreshing = False
+            _refresh_finished.set()
 
 
 def _result(entry: dict) -> dict:
