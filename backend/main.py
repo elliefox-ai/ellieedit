@@ -12,6 +12,8 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import heapdebug as heapdebug_router
+from .heapdebug import maybe_start
 from .routers import dupe, facecycle, filters, foxden, gallery, library, pending, provenance, puppet, review, update
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -22,6 +24,7 @@ STATIC_DIR = HERE.parent / "frontend"
 app = FastAPI(title="EllieEdit", version="0.1.0")
 
 app.include_router(dupe.router)
+app.include_router(heapdebug_router.router)
 app.include_router(facecycle.router)
 app.include_router(filters.router)
 app.include_router(foxden.router)
@@ -35,6 +38,10 @@ app.include_router(update.router)
 
 
 @app.on_event("startup")
+def _heap_debug():
+    maybe_start()
+
+
 def _tmp_sweep():
     # Startup hygiene: migrate legacy repaint files out of the output root and
     # sweep stale intermediates (>24h) that a missed unlink left behind.
