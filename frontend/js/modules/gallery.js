@@ -1223,6 +1223,37 @@ export class Gallery {
       const p = new URLSearchParams({ dir, pending: this.viewFilter, bank: this.bank });
       if (this.cursor) p.set('cursor', this.cursor);
       if (this.sort !== 'new') p.set('sort', this.sort);
+      // Structure first (2026-12-05): on the first page of a browse level,
+      // fetch subdirs + the page's file names without dims — no header
+      // reads, no thumb warming — and render the folder cards + reserved
+      // placeholder cells immediately, so navigation never waits on the
+      // pixels. The normal listing below fills the placeholders in place
+      // (addCell replaces a placeholder at its own position). A structure
+      // failure just falls back to the old single-fetch path.
+      let placeholders = [];
+      if (this.items.length === 0 && this.viewFilter !== 'pending') {
+        try {
+          const sp = new URLSearchParams({ dir, pending: this.viewFilter, bank: this.bank, dirs_only: '1' });
+          if (this.sort !== 'new') sp.set('sort', this.sort);
+          const sr = await fetch('/api/gallery/list?' + sp);
+          if (sr.ok) {
+            const sdata = await sr.json();
+            if (gen === this.gen) {
+              let sfolders = 0;
+              for (const d of (sdata.subdirs || [])) {
+                if (!isBrowsableDir(d)) continue;
+                this.addFolderCell(d);
+                sfolders++;
+              }
+              if (sfolders) {
+                await new Promise(r => requestAnimationFrame(r));
+                if (gen !== this.gen) return;
+              }
+              for (const n of (sdata.names || [])) placeholders.push(this.addPlaceholderCell(n, sdata.bank_label));
+            }
+          }
+        } catch (e) { /* structure call is best-effort; the full listing below still renders everything */ }
+      }
       const r = await fetch('/api/gallery/list?' + p);
       if (!r.ok) throw new Error(r.status);
       const data = await r.json();
@@ -1262,6 +1293,11 @@ export class Gallery {
         }
       }
       for (let i = 0; i < data.items.length; i++) this.addCell(data.items[i], start + i);
+      // Placeholders whose path never arrived in the full page (the tree
+      // moved between the two fetches) are dropped, not left shimmering.
+      // Upgraded placeholders are already detached, so isConnected picks
+      // out exactly the orphans.
+      for (const ph of placeholders) if (ph.isConnected) ph.remove();
       this.updateStatus();
       this.applyBadges();
       this.applyChampion();
@@ -1273,6 +1309,9 @@ export class Gallery {
   }
 
   addFolderCell(name) {
+    // Idempotent: the structure-first fetch and the full listing both
+    // render folders, and the second pass must not duplicate the first.
+    if ([...this.el.grid.children].some(c => c.dataset.folder === name)) return;
     const cell = document.createElement('div');
     cell.className = 'gal-cell folder';
     cell.dataset.folder = name;
@@ -1285,17 +1324,54 @@ export class Gallery {
     this.el.grid.insertBefore(cell, this.el.grid.firstChild);
   }
 
-  addCell(item, idx) {
+  buildCellShell(item) {
+    // Reserved slot: the fixed 130px grid row already fixes the cell
+    // geometry, so the grid never jumps when an image lands; the 4/3
+    // aspect is a default, corrected to width/height when the dims arrive.
     const cell = document.createElement('div');
     cell.className = 'gal-cell';
     cell.dataset.path = keyOf(item);
+    cell.style.aspectRatio = '4 / 3';
+    cell.classList.add('thumb-loading');
+    const name = document.createElement('div');
+    name.className = 'name';
+    // Pending spans folders: show the folder-qualified path as the label.
+    // Non-primary banks get their bank label up front (bank indicator).
+    name.textContent = item.bank && item.bank !== 'primary'
+      ? `${item.bank_label || item.bank} · ${item.name}`
+      : (item.path.includes('/') ? item.path : item.name);
+    cell.append(name);
+    return cell;
+  }
+
+  addPlaceholderCell(entry, bankLabel) {
+    // Reserved slot for a file whose dims haven't arrived yet (structure-
+    // first load): shimmer + name, inert until the full item replaces it
+    // at the same position — no image, no click handler.
+    const item = { path: entry.path, rel: entry.path, name: entry.name,
+                   bank: this.bank, bank_label: bankLabel,
+                   manifest_key: entry.manifest_key || entry.path };
+    const cell = this.buildCellShell(item);
+    cell.dataset.placeholder = '1';
+    this.el.grid.appendChild(cell);
+    return cell;
+  }
+
+  addCell(item, idx) {
+    // A placeholder cell for this key already reserves the slot: build the
+    // full cell and put it exactly where the placeholder was, so the grid
+    // order never shifts when the dims arrive.
+    const ph = this.cellForKey(keyOf(item));
+    const anchor = (ph && ph.dataset.placeholder) ? ph.nextSibling : null;
+    if (ph && ph.dataset.placeholder) ph.remove();
+    const cell = this.buildCellShell(item);
+    if (item.width && item.height) cell.style.aspectRatio = `${item.width} / ${item.height}`;
     if (item.pending || this.pendingSet.has(keyOf(item))) cell.classList.add('ispending');
     if (keyOf(item) === this.championPath) cell.classList.add('champion');
     const img = document.createElement('img');
     img.dataset.src = this.thumbUrl(item);
     img.alt = item.name; img.loading = 'lazy'; img.decoding = 'async';
     // Skeleton now; IO assigns src; decode/decode-failure reveals once.
-    cell.classList.add('thumb-loading');
     const reveal = () => {
       cell.classList.remove('thumb-loading');
       cell.classList.add('thumb-loaded');
@@ -1305,13 +1381,9 @@ export class Gallery {
     img.addEventListener('error', reveal);
     const check = document.createElement('div');
     check.className = 'check';
-    const name = document.createElement('div');
-    name.className = 'name';
-    // Pending spans folders: show the folder-qualified path as the label.
-    // Non-primary banks get their bank label up front (bank indicator).
-    name.textContent = item.bank && item.bank !== 'primary'
-      ? `${item.bank_label || item.bank} · ${item.name}`
-      : (item.path.includes('/') ? item.path : item.name);
+    // The name div lives in the shell (buildCellShell), so the placeholder
+    // already shows it; the append below restores the original child order.
+    const name = cell.querySelector('.name');
     // Clemency: per-cell Return in the Pending filter view.
     const ret = document.createElement('button');
     ret.className = 'ee-btn pd-return'; ret.textContent = 'Return';
@@ -1387,7 +1459,8 @@ export class Gallery {
       const at = this.items.indexOf(item);
       if (at >= 0) this.openViewer(at);
     });
-    this.el.grid.appendChild(cell);
+    if (anchor) this.el.grid.insertBefore(cell, anchor);
+    else this.el.grid.appendChild(cell);
     this.io.observe(cell);
     return cell;
   }

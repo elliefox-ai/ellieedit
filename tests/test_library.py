@@ -784,3 +784,51 @@ def test_library_replace_unsupported_and_empty(client, env, lib_final):
     assert _lib_replace(client, "zengosoft/a.png", b"GIF89a", filename="new.gif").status_code == 400
     assert _lib_replace(client, "zengosoft/a.png", b"").status_code == 400
     assert lib_final.read_bytes() == _png((9, 8, 7))  # untouched
+
+
+def test_list_walk_cache_skips_rewalk_and_invalidates(client, env):
+    """Library walk cache (2026-12-05): a second identical listing
+    re-walks nothing (the scan counter is flat), a new file appears and a
+    deleted file disappears (directory-mtime fingerprint), and an
+    index-only change (retag) updates tags with no rescan at all."""
+    import os
+    lroot = env["library"]
+    (lroot / "toon").mkdir(parents=True)
+    for name, mtime in [("one.png", 1000), ("two.png", 2000)]:
+        (lroot / "toon" / name).write_bytes(_png())
+        os.utime(lroot / "toon" / name, (mtime, mtime))
+        library_mod.append_index({"path": f"toon/{name}", "tags": ["toon"],
+                                  "promoted_from": "", "ts": "2026-12-05T00:00:00",
+                                  "sha256": "x" * 64})
+    scans_before = library_mod._LIB_STATS["scans"]
+    r1 = client.get("/api/library/list")
+    assert r1.status_code == 200
+    assert r1.json()["total"] == 2
+    assert [i["name"] for i in r1.json()["items"]] == ["two.png", "one.png"]
+    scans_cold = library_mod._LIB_STATS["scans"]
+    assert scans_cold > scans_before  # cold: the tree was walked
+    # second identical call: no rescan
+    r2 = client.get("/api/library/list")
+    assert r2.json()["total"] == 2
+    assert library_mod._LIB_STATS["scans"] == scans_cold
+    # new file appears (its parent directory's mtime moved)
+    (lroot / "toon" / "three.png").write_bytes(_png())
+    os.utime(lroot / "toon" / "three.png", (3000, 3000))
+    r3 = client.get("/api/library/list")
+    assert r3.json()["total"] == 3
+    assert [i["name"] for i in r3.json()["items"]] == ["three.png", "two.png", "one.png"]
+    assert library_mod._LIB_STATS["scans"] > scans_cold
+    # deleted file disappears
+    (lroot / "toon" / "one.png").unlink()
+    r4 = client.get("/api/library/list")
+    assert r4.json()["total"] == 2
+    assert [i["name"] for i in r4.json()["items"]] == ["three.png", "two.png"]
+    # index-only change (retag): tags update with no rescan at all
+    scans_now = library_mod._LIB_STATS["scans"]
+    r = client.post("/api/library/retag",
+                    json={"path": "toon/two.png", "tags": ["toon", "newtag"]})
+    assert r.status_code == 200
+    r5 = client.get("/api/library/list")
+    item = next(i for i in r5.json()["items"] if i["name"] == "two.png")
+    assert "newtag" in item["tags"]
+    assert library_mod._LIB_STATS["scans"] == scans_now
