@@ -122,6 +122,25 @@ def test_build_rebuilds_when_fingerprint_changes(roots, prov_path):
     assert idx["indexed"] == 2
 
 
+def test_fingerprint_is_a_digest_not_the_listing(roots, prov_path):
+    """Memory retention (2026-12-06): the stored fingerprint used to be
+    the full sorted (path, mtime_ns, size) tuple for every file — ~15-25 MB
+    retained in _index_cache for a 99k-file library, past its only use
+    (the equality comparison in build_index). It is now a sha256 digest:
+    64 chars no matter how large the library is. Fails on the old code
+    (the fingerprint is a tuple); a changed tree must still rebuild
+    (covered by the companion test above)."""
+    gallery, library = roots
+    _embed(gallery, "a.png", "first", 1)
+    _embed(gallery, "b.png", "second", 2)
+    pidx.build_index(_roots_list(gallery, library))
+    fp = pidx._index_cache["fingerprint"]
+    assert isinstance(fp, str) and len(fp) == 64
+    assert all(c in "0123456789abcdef" for c in fp)
+    # A second build over the unchanged tree still hits the cache.
+    assert pidx.build_index(_roots_list(gallery, library))["indexed"] == 2
+
+
 # ------------------------------------------------------- moved / renamed
 
 def test_moved_file_still_matches_via_sha256(roots, prov_path):

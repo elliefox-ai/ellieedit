@@ -125,6 +125,15 @@ _GHOST_TTL = float(os.environ.get("ELLIEEDIT_GHOST_TTL", "60"))
                                    # (probe env shortens it; /mnt stats are
                                    # the thing this router defends against)
 _exists_cache: dict[str, tuple[float, bool]] = {}  # rel path -> (ts, on disk)
+# Memory retention (2026-12-06): these three dicts had no eviction —
+# one entry per distinct path/family ever seen, kept for the life of
+# the process. They are pure accelerators (a miss just re-stats /
+# re-checks / re-reads), so each is capped FIFO like the other caches
+# (_DIMS, image_metadata._cache): one insert can exceed the cap by at
+# most one entry, so a single oldest-first pop on insert is enough.
+_EXISTS_CACHE_MAX = 4096
+_JAIL_CACHE_MAX = 4096
+_PREVIEW_CACHE_MAX = 512  # values hold up to 6 member dicts each
 _library_cache: tuple[float, dict] | None = None   # (index mtime, promoted_from -> rec)
 _ghost_cache: tuple[str, dict] | None = None       # (index:ledger key, per-family states)
 
@@ -181,6 +190,8 @@ def _member_on_disk(rel: str) -> bool:
     except HTTPException:
         ok = False
     _exists_cache[rel] = (now, ok)
+    if len(_exists_cache) > _EXISTS_CACHE_MAX:
+        _exists_cache.pop(next(iter(_exists_cache)))
     return ok
 
 
@@ -460,6 +471,8 @@ def _jailed_cheap(rel: str) -> bool:
     else:
         bad = False
     _jail_cache[rel] = bad
+    if len(_jail_cache) > _JAIL_CACHE_MAX:
+        _jail_cache.pop(next(iter(_jail_cache)))
     return bad
 
 
@@ -588,6 +601,8 @@ def _family_preview(fid: str) -> list[dict]:
                 v["member_state"] = "library"
                 v["library_path"] = ref.get("library_path", "")
     _preview_cache[fid] = (mt, time.time(), members)
+    if len(_preview_cache) > _PREVIEW_CACHE_MAX:
+        _preview_cache.pop(next(iter(_preview_cache)))
     return [dict(m) for m in members]
 
 

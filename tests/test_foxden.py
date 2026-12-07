@@ -283,6 +283,31 @@ def test_status_endpoint_logs_recent_once(client, env, monkeypatch):
     assert len(items) == 1 and items[0]["urls"][0].startswith("/api/foxden/view")
 
 
+def test_logged_set_pruned_to_pending_meta(env):
+    """Memory retention (2026-12-06): _logged had no bound — one entry
+    per render, kept for the life of the process. It is now pruned to
+    the submissions still in _pending_meta whenever it passes the cap:
+    _log_recent returns early without meta, so a dropped id can never
+    be logged again, and reconcile's known_pids is dominated by the
+    recent.jsonl rows. Fails on the old code (the set grows past the
+    cap); the kept ids must survive the prune."""
+    meta = {"prompt": "p", "workflow": "klein", "seed": 1, "width": 64,
+            "height": 64, "steps": 4, "loras": []}
+    foxden._pending_meta["keep-1"] = dict(meta)
+    foxden._pending_meta["keep-2"] = dict(meta)
+    foxden._pending_meta["new-pid"] = dict(meta)
+    for i in range(foxden._LOGGED_MAX + 1):
+        foxden._logged.add(f"old-{i}")
+    foxden._logged.add("keep-1")
+    foxden._logged.add("keep-2")
+    foxden._log_recent("new-pid", [{"filename": "new-pid.png",
+                                    "subfolder": "", "type": "output"}])
+    assert len(foxden._logged) <= foxden._LOGGED_MAX
+    assert "keep-1" in foxden._logged and "keep-2" in foxden._logged
+    assert "new-pid" in foxden._logged
+    assert "old-0" not in foxden._logged
+
+
 # ------------------------------------------- recent.jsonl tail cache (2026-12-05)
 
 def _recent_row(pid, ts):
