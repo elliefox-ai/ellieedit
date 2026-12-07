@@ -91,6 +91,19 @@ UPLOAD_MAX = 25 * 1024 * 1024
 RECENT_MAX = 200
 _pending_meta: dict[str, dict] = {}     # prompt_id -> submission meta
 _logged: set[str] = set()               # prompt_ids already in recent.jsonl
+# Memory retention (2026-12-06): _logged had no bound — one ~100 B
+# entry per render, kept for the life of the process. It is pruned to
+# the submissions still in _pending_meta (cap 200): _log_recent
+# returns early without meta, so a dropped id can never be logged
+# again, and reconcile's known_pids is dominated by the recent.jsonl
+# rows themselves — pruning changes no behavior, only the size.
+_LOGGED_MAX = 10_000
+
+
+def _prune_logged() -> None:
+    """Drop logged ids whose submission meta is gone (see _LOGGED_MAX)."""
+    if len(_logged) > _LOGGED_MAX:
+        _logged.intersection_update(_pending_meta)
 _delivered: set[str] = set()            # prompt_ids already copied to delivery
 _reconcile_lock = threading.Lock()
 _last_reconcile = 0.0                   # time of last successful reconcile
@@ -1096,6 +1109,7 @@ def _log_recent(pid: str, images: list[dict]) -> None:
     if pid in _logged or not meta:
         return
     _logged.add(pid)
+    _prune_logged()
     entry = {k: meta[k] for k in ("prompt", "workflow", "seed", "width",
                                   "height", "steps", "loras")}
     entry["suspended_loras"] = meta.get("suspended_loras", [])

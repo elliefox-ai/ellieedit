@@ -61,6 +61,12 @@ _file_cache_sizes: dict = {}  # key -> approximate retained bytes
 _file_cache_bytes = 0  # running total of _file_cache_sizes, same lock
 _file_cache_lock = threading.Lock()
 # fingerprint -> {"entries": {sha256: entry}, "indexed": int, "files": int}
+# The fingerprint is a sha256 DIGEST of the listing, not the listing
+# itself (2026-12-06): the old code kept the full sorted
+# (path, mtime_ns, size) tuple for ~99k files in _index_cache
+# indefinitely — ~15-25 MB retained past its only use, which is the
+# equality comparison in build_index(). A digest compares identically
+# (same canonical bytes in, same digest out) and retains 64 chars.
 _index_cache: dict | None = None
 # Serialises the live-index snapshot: the swap in refresh() and the
 # stale-snapshot read in build_index() both take it, briefly, and
@@ -184,19 +190,25 @@ def _jsonl_maps():
     return by_sha, by_path
 
 
-def _fingerprint(files) -> tuple:
-    """The cache key for a walked file list: (provenance-log mtime,
-    sorted (path, mtime_ns, size) of every image file). Computing it
-    requires the walk — that is why a search never recomputes it
-    while a refresh is running (see build_index)."""
+def _fingerprint(files) -> str:
+    """The cache key for a walked file list: a sha256 digest of
+    (provenance-log mtime, the sorted (path, mtime_ns, size) of every
+    image file). Computing it requires the walk — that is why a search
+    never recomputes it while a refresh is running (see build_index).
+    Only the digest is retained: the entries are hashed one by one
+    from their repr (unambiguous — repr escapes anything a filename
+    could hold), so the stored key is 64 chars no matter how large
+    the library is."""
     log_path = _prov.provenance_path()
     try:
         log_mtime = log_path.stat().st_mtime
     except OSError:
         log_mtime = -1.0
-    return (str(log_path), log_mtime,
-            tuple(sorted((str(p), m, s)
-                         for _b, p, _r, m, s in files)))
+    h = hashlib.sha256()
+    h.update(repr((str(log_path), log_mtime)).encode())
+    for entry in sorted((str(p), m, s) for _b, p, _r, m, s in files):
+        h.update(repr(entry).encode())
+    return h.hexdigest()
 
 
 def _assemble(files, fingerprint) -> dict:

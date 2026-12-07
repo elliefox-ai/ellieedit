@@ -439,6 +439,53 @@ def test_families_cheap_jail_flags_without_resolve(env, client):
     dupe_mod._preview_cache.clear()
 
 
+# ------------------------------------------- cache bounds (2026-12-06)
+# Memory retention: _exists_cache, _jail_cache and _preview_cache had
+# no eviction — one entry per distinct path/family ever seen, kept for
+# the life of the process. Each is now capped FIFO (a miss just
+# re-stats / re-checks / re-reads). These tests fail on the old code
+# (the dicts grow past the cap) and pass on the fix.
+
+def test_exists_cache_evicts_oldest(env):
+    dupe_mod._exists_cache.clear()
+    try:
+        for i in range(dupe_mod._EXISTS_CACHE_MAX):
+            dupe_mod._exists_cache[f"f{i}.png"] = (0.0, True)
+        dupe_mod._member_on_disk("fresh.png")
+        assert len(dupe_mod._exists_cache) <= dupe_mod._EXISTS_CACHE_MAX
+        assert "f0.png" not in dupe_mod._exists_cache
+        assert "fresh.png" in dupe_mod._exists_cache
+    finally:
+        dupe_mod._exists_cache.clear()
+
+
+def test_jail_cache_evicts_oldest():
+    dupe_mod._jail_cache.clear()
+    try:
+        for i in range(dupe_mod._JAIL_CACHE_MAX):
+            dupe_mod._jail_cache[f"f{i}.png"] = False
+        assert dupe_mod._jailed_cheap("fresh.png") is False
+        assert len(dupe_mod._jail_cache) <= dupe_mod._JAIL_CACHE_MAX
+        assert "f0.png" not in dupe_mod._jail_cache
+        assert "fresh.png" in dupe_mod._jail_cache
+    finally:
+        dupe_mod._jail_cache.clear()
+
+
+def test_preview_cache_evicts_oldest(env):
+    dupe_mod._preview_cache.clear()
+    try:
+        for i in range(dupe_mod._PREVIEW_CACHE_MAX):
+            dupe_mod._preview_cache[f"fam-{i:012d}"] = (0.0, 0.0, [])
+        members = dupe_mod._family_preview("fam-aaaaaaaaaaaa")
+        assert members  # the fixture family has members
+        assert len(dupe_mod._preview_cache) <= dupe_mod._PREVIEW_CACHE_MAX
+        assert "fam-000000000000" not in dupe_mod._preview_cache
+        assert "fam-aaaaaaaaaaaa" in dupe_mod._preview_cache
+    finally:
+        dupe_mod._preview_cache.clear()
+
+
 # --------------------------------------------------- real dupelib end-to-end
 
 def test_real_dupelib_analyze_families(tmp_path, monkeypatch):
