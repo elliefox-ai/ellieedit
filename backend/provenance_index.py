@@ -8,12 +8,18 @@
 # is the fallback where a file carries no embedded record, and the
 # index is built from embedded records first, jsonl second.
 #
-# Where the index lives: in memory, rebuilt when its fingerprint
-# changes. The fingerprint is (provenance-log mtime, the sorted
-# (path, mtime_ns, size) of every image file under the roots), so a
-# rebuild only happens when something actually changed — the same
-# mtime-cache discipline as provenance.read_records and the thumbnail
-# cache. Per-file hashes and embedded reads are cached by
+# Where the index lives: in memory. A search NEVER walks: it serves
+# the last published snapshot. A rebuild happens only on explicit
+# refresh (POST /api/provenance/refresh) or when the snapshot is
+# older than INDEX_TTL_S — and then the rebuild runs in a background
+# thread while searches keep answering from the stale snapshot.
+# Cold start (no snapshot at all) still builds before the first
+# search answers: if a refresh is already running the search waits
+# for it; otherwise it starts one and waits. The fingerprint is
+# (provenance-log mtime, the order-independent sum of per-entry
+# sha256 digests of (path, mtime_ns, size) for every image file
+# under the roots): it identifies the tree state a snapshot was
+# built from. Per-file hashes and embedded reads are cached by
 # (path, mtime_ns, size), so a rebuild re-reads only changed files.
 # Nothing is persisted to disk: a persisted index would go stale the
 # moment a file moved, and the whole point of this index is surviving
@@ -29,6 +35,7 @@
 # the per-file endpoint reports that honestly instead.
 
 import json
+import os
 import threading
 import hashlib
 import logging
@@ -60,7 +67,19 @@ _file_cache: dict = {}
 _file_cache_sizes: dict = {}  # key -> approximate retained bytes
 _file_cache_bytes = 0  # running total of _file_cache_sizes, same lock
 _file_cache_lock = threading.Lock()
-# fingerprint -> {"entries": {sha256: entry}, "indexed": int, "files": int}
+# How stale a search result may be: the snapshot is served as-is
+# until it is older than this, then a background rebuild is kicked
+# off and the stale snapshot keeps answering meanwhile. Five minutes
+# is the middle path for a personal browsing tool — long relative to
+# a 60s+ full walk over ~99k files (so rebuilds stay rare), short
+# enough that a just-saved image shows up soon without anyone
+# pressing Refresh, and the "Refresh index" button forces a rebuild
+# on demand regardless.
+INDEX_TTL_S = 5 * 60
+
+# fingerprint -> {"fingerprint", "index", "built_at", "summary"}
+# "built_at" is time.monotonic() (TTL arithmetic); "summary" is the
+# last refresh's {"indexed", "files", "seconds"}.
 # The fingerprint is a sha256 DIGEST of the listing, not the listing
 # itself (2026-12-06): the old code kept the full sorted
 # (path, mtime_ns, size) tuple for ~99k files in _index_cache
@@ -100,43 +119,61 @@ def _entry_bytes(facts) -> int:
 def clear_caches():
     _file_cache.clear()
     _file_cache_sizes.clear()
+    _jsonl_maps_cache.update({"key": None, "by_sha": None,
+                              "by_path": None})
     global _file_cache_bytes, _index_cache
     _file_cache_bytes = 0
     _index_cache = None
 
 
 def _iter_images(roots):
-    """(bank, abspath, relpath, mtime_ns, size) for every image file
-    under the roots. Hidden files/dirs and the scratch dir are skipped."""
-    out = []
+    """Yield (bank, abspath, relpath, mtime_ns, size) for every image
+    file under the roots, via os.scandir recursion — no Path objects
+    and no sorted list (the old code built a sorted list of ~99k
+    Paths per walk, then sorted the (path, mtime, size) tuples again
+    for the fingerprint). Hidden files/dirs and the scratch dir are
+    skipped; symlinked dirs are not followed (as rglob), symlinked
+    files are (as Path.is_file). abspath is a str."""
     for bank, root in roots:
-        root = Path(root)
-        if not root.is_dir():
+        root_path = Path(root)
+        if not root_path.is_dir():
             continue
-        for p in sorted(root.rglob("*")):
-            if not p.is_file():
-                continue
-            if p.suffix.lower() not in IMAGE_EXTS:
-                continue
-            try:
-                rel = p.relative_to(root)
-            except ValueError:
-                continue
-            if any(part.startswith(".") or part in SKIP_DIRS
-                   for part in rel.parts):
-                continue
-            try:
-                st = p.stat()
-            except OSError:
-                continue
-            out.append((bank, p, rel.as_posix(), st.st_mtime_ns, st.st_size))
-    return out
+        yield from _iter_dir(bank, os.fspath(root_path), "")
 
 
-def _sha256_file(path: Path) -> str | None:
+def _iter_dir(bank, root_str, rel_dir):
+    """Yield the walk entries under one directory (rel_dir is its
+    posix path relative to the root, "" at the root)."""
+    try:
+        it = os.scandir(os.path.join(root_str, rel_dir)
+                        if rel_dir else root_str)
+    except OSError:
+        return
+    with it:
+        for entry in it:
+            name = entry.name
+            if name.startswith("."):
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                if name in SKIP_DIRS:
+                    continue
+                rel = f"{rel_dir}/{name}" if rel_dir else name
+                yield from _iter_dir(bank, root_str, rel)
+            elif entry.is_file():
+                if os.path.splitext(name)[1].lower() not in IMAGE_EXTS:
+                    continue
+                try:
+                    st = entry.stat()
+                except OSError:
+                    continue
+                rel = f"{rel_dir}/{name}" if rel_dir else name
+                yield (bank, entry.path, rel, st.st_mtime_ns, st.st_size)
+
+
+def _sha256_file(path) -> str | None:
     try:
         h = hashlib.sha256()
-        with path.open("rb") as fh:
+        with open(path, "rb") as fh:
             for chunk in iter(lambda: fh.read(1024 * 1024), b""):
                 h.update(chunk)
         return h.hexdigest()
@@ -176,8 +213,30 @@ def _file_facts(path: Path, mtime_ns: int, size: int):
         return facts
 
 
+# _jsonl_maps() cache (2026-12-07): the maps used to be rebuilt from
+# the whole log on every _assemble and every record_for_file call,
+# even when the log had not changed. They are now cached under the
+# same identity read_records uses (log path, ino, mtime_ns, size),
+# stat'ed BEFORE the read so the maps are never older than the key:
+# an append between the stat and the read only makes the next call
+# rebuild — the safe direction. Callers use the maps read-only
+# (they only look up), like _records_cache's list.
+_jsonl_maps_cache: dict = {"key": None, "by_sha": None, "by_path": None}
+
+
 def _jsonl_maps():
-    """(by_sha256, by_path): latest jsonl record per sha256 / per path."""
+    """(by_sha256, by_path): latest jsonl record per sha256 / per path.
+    Cached while the log is unchanged; rebuilt when it grows, shrinks,
+    or is replaced."""
+    log_path = _prov.provenance_path()
+    try:
+        st = log_path.stat()
+        key = (str(log_path), st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = ("missing", str(log_path))
+    cached = _jsonl_maps_cache
+    if cached["key"] == key and cached["by_sha"] is not None:
+        return cached["by_sha"], cached["by_path"]
     by_sha: dict[str, dict] = {}
     by_path: dict[str, dict] = {}
     for rec in _prov.read_records():
@@ -187,18 +246,31 @@ def _jsonl_maps():
         path = rec.get("path")
         if isinstance(path, str) and path:
             by_path[path] = rec
+    cached["key"] = key
+    cached["by_sha"] = by_sha
+    cached["by_path"] = by_path
     return by_sha, by_path
 
 
-def _fingerprint(files) -> str:
-    """The cache key for a walked file list: a sha256 digest of
-    (provenance-log mtime, the sorted (path, mtime_ns, size) of every
-    image file). Computing it requires the walk — that is why a search
-    never recomputes it while a refresh is running (see build_index).
-    Only the digest is retained: the entries are hashed one by one
-    from their repr (unambiguous — repr escapes anything a filename
-    could hold), so the stored key is 64 chars no matter how large
-    the library is."""
+def _entry_digest(abspath, mtime_ns: int, size: int) -> int:
+    """One entry's contribution to the fingerprint: sha256 of
+    repr((abspath, mtime_ns, size)) as an int. The path is inside the
+    digest, so swapping mtimes between two files changes both
+    digests — and the sum. repr escapes anything a filename could
+    hold, so the digest is unambiguous."""
+    h = hashlib.sha256()
+    h.update(repr((str(abspath), mtime_ns, size)).encode())
+    return int.from_bytes(h.digest(), "big")
+
+
+def _fingerprint(digest_sum: int) -> str:
+    """The cache key for a walked tree: sha256 of (provenance-log
+    identity, the order-independent sum of the per-entry digests).
+    No sorting anywhere in the walk/fingerprint path — the sum is
+    commutative, so the same tree in any walk order gives the same
+    fingerprint, and any add/remove/mtime/size change moves it.
+    Only the digest is retained: 64 chars no matter how large the
+    library is."""
     log_path = _prov.provenance_path()
     try:
         log_mtime = log_path.stat().st_mtime
@@ -206,19 +278,43 @@ def _fingerprint(files) -> str:
         log_mtime = -1.0
     h = hashlib.sha256()
     h.update(repr((str(log_path), log_mtime)).encode())
-    for entry in sorted((str(p), m, s) for _b, p, _r, m, s in files):
-        h.update(repr(entry).encode())
+    h.update((digest_sum % (1 << 256)).to_bytes(32, "big"))
     return h.hexdigest()
 
 
-def _assemble(files, fingerprint) -> dict:
-    """Assemble the index dict from a walked file list. Touches
-    _file_cache (its own lock) but never reads or writes _index_cache,
-    so a background refresh can build without disturbing the live
-    snapshot — the swap happens in refresh(), atomically."""
+# The only record fields _matches() and _result() read. The index
+# stores the projection, not the whole record (2026-12-07): a record
+# also carries version/path/input_image/sha256 plus writer extras
+# (project, mask_used, sources, ...) that search never touches.
+# record_for_file is a different path and keeps returning the full
+# record — it never goes through here.
+_SEARCH_FIELDS = ("prompt", "workflow", "seed", "steps", "width",
+                  "height", "loras", "denoise", "parent_image",
+                  "source_module", "ts")
+
+
+def _project_record(record: dict) -> dict:
+    """A new dict with only the searchable fields. Never mutates the
+    input: the same record object is shared with _file_cache and the
+    jsonl tail cache."""
+    return {k: record.get(k) for k in _SEARCH_FIELDS}
+
+
+def _assemble(entries_iter) -> tuple:
+    """Assemble the index dict from a walked file stream, computing
+    the fingerprint in the same single pass: no intermediate sorted
+    list of tuples and no second sorted pass. Touches _file_cache
+    (its own lock) but never reads or writes _index_cache, so a
+    background refresh can build without disturbing the live
+    snapshot — the swap happens in refresh(), atomically. Returns
+    (fingerprint, {"entries", "indexed", "files"})."""
     by_sha, by_path = _jsonl_maps()
     entries: dict[str, dict] = {}
-    for bank, abspath, rel, mtime_ns, size in files:
+    total = 0
+    nfiles = 0
+    for bank, abspath, rel, mtime_ns, size in entries_iter:
+        total = (total + _entry_digest(abspath, mtime_ns, size)) % (1 << 256)
+        nfiles += 1
         sha, embedded = _file_facts(abspath, mtime_ns, size)
         if sha is None:
             continue
@@ -230,10 +326,11 @@ def _assemble(files, fingerprint) -> dict:
             record, source = by_sha[sha], "log"
         elif rel in by_path:
             record, source = by_path[rel], "log-path"
-        elif abspath.name in by_path:
-            record, source = by_path[abspath.name], "log-path"
+        elif os.path.basename(abspath) in by_path:
+            record, source = by_path[os.path.basename(abspath)], "log-path"
         if record is None:
             continue
+        record = _project_record(record)
         entry = entries.get(sha)
         if entry is None:
             entry = {"sha256": sha, "locations": [], "record": record,
@@ -247,17 +344,102 @@ def _assemble(files, fingerprint) -> dict:
         entry["locations"].sort(
             key=lambda loc: (0 if loc["bank"] != "library" else 1,
                              loc["path"]))
-    return {"entries": entries, "indexed": len(entries),
-            "files": len(files)}
+    return _fingerprint(total), {"entries": entries,
+                                 "indexed": len(entries), "files": nfiles}
 
 
 def _build_fresh(roots) -> tuple:
-    """Walk + fingerprint + assemble, cache-independent: the worker
-    path for refresh(). It never reads _index_cache, so it always
-    does the full walk — that is the point of a refresh."""
-    files = _iter_images(roots)
-    fingerprint = _fingerprint(files)
-    return fingerprint, _assemble(files, fingerprint)
+    """Walk + fingerprint + assemble in one streaming pass,
+    cache-independent: the worker path for refresh(). It never reads
+    _index_cache, so it always does the full walk — that is the point
+    of a refresh."""
+    return _assemble(_iter_images(roots))
+
+
+def _publish(fingerprint, index, seconds) -> None:
+    """Publish a freshly built index as the live snapshot, with its
+    build time (TTL arithmetic) and summary. Wholesale swap under
+    _index_lock — searches never see a half-built index."""
+    global _index_cache
+    with _index_lock:
+        _index_cache = {"fingerprint": fingerprint, "index": index,
+                        "built_at": time.monotonic(),
+                        "summary": {"indexed": index.get("indexed", 0),
+                                    "files": index.get("files", 0),
+                                    "seconds": round(seconds, 2)}}
+
+
+def _do_refresh(roots) -> dict:
+    """Build a fresh index and swap it in atomically, returning the
+    summary. Assumes the _refreshing flag is already held by the
+    caller (refresh() or start_background_refresh()); it never
+    touches the flag or the event itself."""
+    t0 = time.time()
+    fingerprint, index = _build_fresh(roots)
+    _publish(fingerprint, index, time.time() - t0)
+    summary = current_summary()
+    return summary if summary is not None else {"indexed": 0, "files": 0,
+                                                 "seconds": 0.0}
+
+
+def _claim_or_wait():
+    """(claimed, event): claim the refresh flag for the caller, or
+    return the event to wait on when a refresh is already running.
+    The one canonical rebuild entry — every path that starts a
+    rebuild goes through here, so at most one walk ever runs."""
+    global _refreshing
+    with _index_lock:
+        if _refreshing:
+            return False, _refresh_finished
+        _refreshing = True
+        _refresh_finished.clear()
+        return True, None
+
+
+def is_refreshing() -> bool:
+    """True while a rebuild is running (router + TTL trigger)."""
+    with _index_lock:
+        return _refreshing
+
+
+def wait_refresh_finished(timeout=None) -> bool:
+    """Wait for a running refresh; True when none is running."""
+    return _refresh_finished.wait(timeout=timeout)
+
+
+def current_summary() -> dict | None:
+    """The last published refresh summary, or None when no snapshot
+    exists yet."""
+    with _index_lock:
+        if _index_cache is None:
+            return None
+        return dict(_index_cache.get("summary") or {})
+
+
+def _background_refresh(roots) -> None:
+    """TTL-triggered rebuild worker: build + swap, log a failure,
+    and always release the flag. A failed background rebuild leaves
+    the old snapshot in place; searches never see the failure."""
+    global _refreshing
+    try:
+        _do_refresh(roots)
+    except Exception:
+        log.exception("background provenance refresh failed")
+    finally:
+        with _index_lock:
+            _refreshing = False
+            _refresh_finished.set()
+
+
+def start_background_refresh(roots) -> bool:
+    """Start a rebuild in a daemon thread unless one is already
+    running. Returns True when a rebuild was started."""
+    claimed, _event = _claim_or_wait()
+    if not claimed:
+        return False
+    threading.Thread(target=_background_refresh, args=(roots,),
+                     daemon=True).start()
+    return True
 
 
 def build_index(roots) -> dict:
@@ -265,37 +447,58 @@ def build_index(roots) -> dict:
     Entries are keyed by sha256; each carries its locations
     [{bank, path}], the winning record, and where it came from.
 
-    A refresh in progress owns the rebuild: a search serves the last
-    published snapshot instead of walking the tree a second time —
-    the snapshot is stale-but-consistent by construction (it is only
-    ever replaced wholesale, under _index_lock). A search that
-    arrives with no snapshot at all while a refresh runs waits for
-    the rebuild to finish rather than duplicating a 60s walk; the
-    event is always set in refresh()'s finally, even on failure, so
-    the wait is bounded by the rebuild itself."""
-    global _index_cache
+    A search NEVER walks. Once a snapshot exists it is served as-is
+    until it is older than INDEX_TTL_S; past the TTL a background
+    rebuild is kicked off and the stale snapshot keeps answering
+    meanwhile. A refresh in progress owns the rebuild: a search
+    serves the last published snapshot instead of starting a second
+    walk — the snapshot is stale-but-consistent by construction (it
+    is only ever replaced wholesale, under _index_lock). A search
+    that arrives with no snapshot at all (cold start) starts a
+    background rebuild and waits for it; if one is already running
+    it waits for that one instead. The event is always set in the
+    rebuild's finally, even on failure, so the wait is bounded by
+    the rebuild itself; a failed rebuild with still no snapshot
+    falls through to an inline build, exactly as a search would have
+    without it. Staleness is the trade, stated plainly: search
+    results may be up to INDEX_TTL_S old; POST /refresh rebuilds
+    on demand."""
     with _index_lock:
+        snap = _index_cache
         if _refreshing:
-            if _index_cache is not None:
-                return _index_cache["index"]
-            wait_event = _refresh_finished
+            if snap is not None:
+                return snap["index"]
+            need_wait = True
+            need_start = False
+            stale = None
+        elif snap is not None and \
+                (time.monotonic() - (snap.get("built_at") or 0)) <= INDEX_TTL_S:
+            return snap["index"]
+        elif snap is not None:
+            # TTL expired: rebuild in the background, serve stale.
+            need_wait = False
+            need_start = True
+            stale = snap["index"]
         else:
-            wait_event = None
-    if wait_event is not None:
-        wait_event.wait()
+            # Cold start: no snapshot at all.
+            need_wait = False
+            need_start = True
+            stale = None
+    if need_start:
+        start_background_refresh(roots)  # no-op when one runs already
+        if stale is not None:
+            return stale
+        need_wait = True
+    if need_wait:
+        _refresh_finished.wait()
         with _index_lock:
             if _index_cache is not None:
                 return _index_cache["index"]
         # The refresh failed before publishing: fall through and
         # build inline, exactly as a search would have without it.
-    files = _iter_images(roots)
-    fingerprint = _fingerprint(files)
-    with _index_lock:
-        if _index_cache and _index_cache.get("fingerprint") == fingerprint:
-            return _index_cache["index"]
-    index = _assemble(files, fingerprint)
-    with _index_lock:
-        _index_cache = {"fingerprint": fingerprint, "index": index}
+    t0 = time.time()
+    fingerprint, index = _build_fresh(roots)
+    _publish(fingerprint, index, time.time() - t0)
     return index
 
 
@@ -306,27 +509,29 @@ def refresh(roots) -> dict:
     place until the swap, so searches keep answering from the old
     snapshot while a background refresh runs — they never block
     behind the walk, and never start a second walk of their own
-    (see build_index). The _refreshing flag is owned by this
-    function: set for the duration of the build, cleared in the
-    finally even on failure.
+    (see build_index). If a refresh is already running (a
+    TTL-triggered rebuild, or another caller), wait for it and
+    return its summary instead of starting a second walk; if it
+    failed before publishing and there is still no snapshot, build
+    inline. The _refreshing flag is owned by this function: set for
+    the duration of the build, cleared in the finally even on
+    failure.
 
     Restored 2026-12-05 — #56's implementation was dropped in the
     #55 merge resolution and /refresh 500'd with AttributeError.
     The clear-then-rebuild shape is gone with it: clearing first
     would have left searches with no snapshot at all while the
     rebuild ran."""
-    global _index_cache, _refreshing
-    t0 = time.time()
-    with _index_lock:
-        _refreshing = True
-        _refresh_finished.clear()
+    global _refreshing
+    claimed, event = _claim_or_wait()
+    while not claimed:
+        event.wait()
+        summary = current_summary()
+        if summary is not None:
+            return summary
+        claimed, event = _claim_or_wait()
     try:
-        fingerprint, index = _build_fresh(roots)
-        with _index_lock:
-            _index_cache = {"fingerprint": fingerprint, "index": index}
-        return {"indexed": index.get("indexed", 0),
-                "files": index.get("files", 0),
-                "seconds": round(time.time() - t0, 2)}
+        return _do_refresh(roots)
     finally:
         with _index_lock:
             _refreshing = False

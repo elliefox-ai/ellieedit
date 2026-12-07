@@ -20,6 +20,14 @@ POST /api/provenance/refresh
     refresh runs (stale-but-consistent); the fresh index swaps in
     atomically when the rebuild finishes.
 
+Staleness (2026-12-07): a search never walks. It serves the last
+published snapshot until it is older than INDEX_TTL_S (5 minutes),
+then a background rebuild is kicked off and the stale snapshot
+keeps answering meanwhile — so search results may be up to 5
+minutes old. The "Refresh index" button (POST /refresh) forces a
+rebuild on demand; a TTL-triggered rebuild already running is
+waited on, never duplicated.
+
 The index is in-memory (see provenance_index); a refresh is a full
 walk + re-hash of changed files, so a cold build over ~99k files
 takes 60s+ — that is why the endpoint is async. The old
@@ -99,12 +107,22 @@ def _prune_refresh_jobs_locked(now: float | None = None) -> None:
 
 def _run_refresh_job(job_id: str, roots) -> None:
     """Background worker: run the rescan and record done/error.
-    _index.refresh() owns the _refreshing flag, so searches serve
-    the old snapshot until the swap."""
+    If a refresh is already running (a TTL-triggered rebuild, or
+    another job), wait for it and report its summary instead of
+    starting a second walk; _index.refresh() itself guards the same
+    way, so the check here is the fast path, not the only one."""
     with _refresh_jobs_lock:
         _refresh_jobs[job_id]["status"] = "running"
     try:
-        summary = _index.refresh(roots)
+        if _index.is_refreshing():
+            _index.wait_refresh_finished()
+            summary = _index.current_summary()
+            if summary is None:
+                # The running refresh failed before publishing and
+                # there is still no snapshot: build inline.
+                summary = _index.refresh(roots)
+        else:
+            summary = _index.refresh(roots)
     except HTTPException as e:
         with _refresh_jobs_lock:
             _refresh_jobs[job_id] = {"status": "error",

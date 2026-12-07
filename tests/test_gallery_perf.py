@@ -34,6 +34,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(g, "PAGE_SIZE", 5)
     monkeypatch.setattr(pending_mod, "MANIFEST", tmp_path / "pending.json")
     g._DIR_INDEX.clear()
+    if hasattr(g, "_DIR_FILES"):  # new in the sorted-list cache change
+        g._DIR_FILES.clear()
     g._DIMS.clear()
     return root
 
@@ -141,6 +143,28 @@ def test_recent_overwrite_resorts_and_old_needs_refresh(client, env, monkeypatch
     os.utime(env / "i00.png", (9999, 9999))               # OLD file rewritten in place
     assert "i00.png" not in names(client.get("/api/gallery/list"))[:1]    # documented limit
     assert names(client.get("/api/gallery/list", params={"refresh": "true"}))[0] == "i00.png"
+
+
+def test_repeated_listing_reuses_cached_sorted_list(env):
+    """Two page requests over the same folder sort once: the second
+    _scan_dir reuses the cached sorted list (same list object), and
+    a new file invalidates it. Fails on the old code (each call built
+    a new sorted list)."""
+    g._DIR_INDEX.clear()
+    if hasattr(g, "_DIR_FILES"):  # new in the sorted-list cache change
+        g._DIR_FILES.clear()
+    root = env
+    files1, _s1, _c1 = g._scan_dir(root, root.resolve(), fresh=True,
+                                  refresh=False)
+    files2, _s2, _c2 = g._scan_dir(root, root.resolve(), fresh=False,
+                                  refresh=False)
+    assert files2 is files1
+    assert [n for _m, n in files1] == [f"i{i:02d}.png" for i in range(N - 1, -1, -1)]
+    mkimg(root / "i12.png", 2000)
+    files3, _s3, _c3 = g._scan_dir(root, root.resolve(), fresh=True,
+                                  refresh=False)
+    assert files3 is not files1
+    assert files3[0][1] == "i12.png" and len(files3) == N + 1
 
 
 def test_dimensions_are_cached_per_file_version(client, env, counters):
