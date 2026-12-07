@@ -74,3 +74,29 @@ def heap_reset():
     tracemalloc.stop()
     tracemalloc.start(_TRACE_DEPTH)
     return {"ok": True, "baseline_reset": True}
+
+
+@router.post("/api/debug/malloc_trim")
+def malloc_trim_endpoint():
+    """Return freed allocator arenas to the OS (glibc malloc_trim(0)).
+
+    Experiment/cure for allocator churn: if RSS drops meaningfully here
+    with no behavior change, transient buffers were the growth driver.
+    Safe: malloc_trim only releases memory glibc has already freed."""
+    _require_enabled()
+    before = _rss_mb()
+    released = 0
+    try:
+        import ctypes
+        libc = ctypes.CDLL("libc.so.6")
+        libc.malloc_trim(0)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"malloc_trim unavailable: {exc}")
+    after = _rss_mb()
+    released = round(max(0.0, before - after), 1)
+    return {
+        "ok": True,
+        "rss_before_mb": before,
+        "rss_after_mb": after,
+        "released_mb": released,
+    }
