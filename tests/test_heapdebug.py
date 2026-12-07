@@ -62,19 +62,15 @@ def test_enabled_returns_valid_json(client, monkeypatch):
     assert client.get("/api/debug/heap").status_code == 200
 
 
-def test_malloc_trim_endpoint(monkeypatch):
+def test_malloc_trim_endpoint(client, monkeypatch):
     """With tracing enabled, the trim endpoint returns before/after RSS."""
     monkeypatch.setenv("ELLIEEDIT_TRACEMALLOC", "1")
-    from backend import heapdebug
-    heapdebug._enabled = False
-    heapdebug.maybe_start()
-    from fastapi.testclient import TestClient
-    client = TestClient(heapdebug.router)
+    from backend.heapdebug import maybe_start
+    maybe_start()
     r = client.post("/api/debug/malloc_trim")
     assert r.status_code == 200
     d = r.json()
     assert d["ok"] is True
-    assert d["rss_before_mb"] >= 0 and d["rss_after_mb"] >= 0
+    assert d["rss_before_mb"] > 0 and d["rss_after_mb"] > 0
     assert d["released_mb"] >= 0
-    heapdebug.tracemalloc.stop()
-    heapdebug._enabled = False
+    assert client.get("/api/debug/heap").status_code == 200
