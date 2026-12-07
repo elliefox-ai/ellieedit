@@ -210,11 +210,11 @@ def test_gallery_provenance_log_fallback_after_move(env):
 
 # ------------------------------------------------------- refresh endpoint
 
-def test_search_sees_new_files_immediately(env):
-    """Search sees a new file on the next query (the fingerprint
-    changes, so the search rebuilds) — no explicit refresh
-    required. POST /refresh still works, now async: it returns
-    202 + a job id, and polling reaches done with the summary."""
+def test_search_is_stale_until_refresh(env):
+    """Search serves the last snapshot: a new file is invisible
+    until a refresh (or the TTL) rebuilds. POST /refresh still
+    works, now async: it returns 202 + a job id, and polling
+    reaches done with the summary."""
     gallery, _library = _seed(env)
     c = TestClient(app, raise_server_exceptions=False)
     assert c.get("/api/provenance/search",
@@ -223,14 +223,17 @@ def test_search_sees_new_files_immediately(env):
            workflow="krea-base")
     out = c.get("/api/provenance/search",
                 params={"q": "wisp"}).json()
-    assert out["count"] == 3
-    assert {row["path"] for row in out["results"]} == {
-        "wisp.png", "wisp2.png", "wisp3.png"}
+    assert out["count"] == 2  # stale: wisp3.png not visible yet
     r = c.post("/api/provenance/refresh")
     assert r.status_code == 202, r.text
     job = _poll_refresh_job(c, r.json()["job_id"])
     assert job["status"] == "done"
     assert job["result"]["indexed"] == 4 and job["result"]["files"] == 5
+    out = c.get("/api/provenance/search",
+                params={"q": "wisp"}).json()
+    assert out["count"] == 3
+    assert {row["path"] for row in out["results"]} == {
+        "wisp.png", "wisp2.png", "wisp3.png"}
 
 
 # ------------------------------------------- async refresh (2026-12-05)

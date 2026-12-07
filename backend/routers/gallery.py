@@ -154,8 +154,16 @@ router = APIRouter(prefix="/api/gallery", tags=["gallery"])
 #     appear. The newest RECENT_RESTAT files are re-stat'ed on a fresh listing
 #     (no cursor) so an in-place overwrite of recent work re-sorts. Older
 #     in-place rewrites are picked up by ?refresh=true (or a restart).
+#   _DIR_FILES: folder -> [(mtime, name)] newest-first, cached beside
+#     _DIR_INDEX (2026-12-07): the sorted list used to be rebuilt on
+#     every page request (twice on a fresh listing — once for the
+#     restat selection, once for the page order). It is now reused
+#     when the folder's contents are unchanged, and rebuilt when
+#     they change (the same cur-vs-prev comparison _scan_dir already
+#     makes). Pure accelerator: a miss just sorts again.
 #   _DIMS: (path, mtime) -> (w, h).
 _DIR_INDEX: dict[str, dict[str, int]] = {}
+_DIR_FILES: dict[str, list] = {}
 DIR_INDEX_MAX = 64
 RECENT_RESTAT = 200
 _DIMS: dict[tuple[str, int], tuple[int, int]] = {}
@@ -169,6 +177,16 @@ _dims_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="gal-dims")
 # thumbnails plus the NEXT page's in a small background pool, so scrolling
 # finds them ready. Pure accelerator: a miss just falls back to on-demand.
 THUMB_WARM = os.environ.get("ELLIEEDIT_THUMB_WARM", "1") != "0"
+# Decode concurrency (2026-12-07): /thumb runs in the ~40-thread
+# FastAPI pool plus 2 warm threads, and each concurrent decode is
+# its own pymalloc arena. The per-thumbnail lock in get_thumbnail
+# dedupes the SAME thumbnail; this semaphore caps concurrent decodes
+# across DISTINCT thumbnails at 3. Three, not one: a single permit
+# would serialize the grid behind one slow PNG; three keeps the grid
+# moving while bounding peak memory and arena count. Lock order is
+# always per-thumb lock first, semaphore second — the semaphore is
+# never held while acquiring a thumb lock, so no cycle is possible.
+_THUMB_DECODE_SEMAPHORE = threading.Semaphore(3)
 WARM_MAX_INFLIGHT = 400          # queued+running cap; the rest are skipped
 _warm_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="gal-thumb")
 _warm_inflight: set[str] = set()
@@ -226,11 +244,12 @@ def get_thumbnail(src: Path) -> Path:
             THUMB_CACHE_DIR.mkdir(parents=True, exist_ok=True)
             tmp = tp.with_name(f"{tp.stem}.{os.getpid()}-{threading.get_ident()}.tmp")
             try:
-                with Image.open(src) as im:
-                    if im.format == "JPEG":
-                        im.draft("RGB", (THUMB_SIZE * 2, THUMB_SIZE * 2))  # decode at reduced scale
-                    im.thumbnail((THUMB_SIZE, THUMB_SIZE))
-                    im.save(tmp, "WEBP", quality=80)
+                with _THUMB_DECODE_SEMAPHORE:
+                    with Image.open(src) as im:
+                        if im.format == "JPEG":
+                            im.draft("RGB", (THUMB_SIZE * 2, THUMB_SIZE * 2))  # decode at reduced scale
+                        im.thumbnail((THUMB_SIZE, THUMB_SIZE))
+                        im.save(tmp, "WEBP", quality=80)
                 tmp.replace(tp)
             finally:
                 tmp.unlink(missing_ok=True)
@@ -305,17 +324,32 @@ def _scan_dir(base: Path, root_real: Path, fresh: bool, refresh: bool):
     if fresh and prev and not refresh:
         # Fresh listing: re-check the newest files so an in-place overwrite of
         # recent work re-sorts. Paging requests (cursor) skip this.
-        newest = sorted(cur, key=lambda n: (cur[n], n), reverse=True)[:RECENT_RESTAT]
+        # The newest files are the head of the cached sorted list — a
+        # file first seen in this readdir was just stat'ed, so it never
+        # needs the re-check; cold folders (no cached list) sort as before.
+        cached_files = _DIR_FILES.get(key)
+        if cached_files is not None:
+            newest = [n for _m, n in cached_files[:RECENT_RESTAT]]
+        else:
+            newest = sorted(cur, key=lambda n: (cur[n], n),
+                            reverse=True)[:RECENT_RESTAT]
         for n in newest:
             try:
                 cur[n] = _path_mtime(os.path.join(key, n))
             except OSError:
                 cur.pop(n, None)
     if len(_DIR_INDEX) >= DIR_INDEX_MAX and key not in _DIR_INDEX:
-        _DIR_INDEX.pop(next(iter(_DIR_INDEX)))
+        oldest = next(iter(_DIR_INDEX))
+        _DIR_INDEX.pop(oldest)
+        _DIR_FILES.pop(oldest, None)
     _DIR_INDEX[key] = cur
+    if cur == prev and key in _DIR_FILES:
+        # Nothing changed: reuse the cached sorted list.
+        files = _DIR_FILES[key]
+    else:
+        files = sorted(((m, n) for n, m in cur.items()), reverse=True)  # newest first
+        _DIR_FILES[key] = files
     subdirs.sort()
-    files = sorted(((m, n) for n, m in cur.items()), reverse=True)  # newest first
     return files, subdirs, cold
 
 

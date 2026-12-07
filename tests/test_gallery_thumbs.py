@@ -61,6 +61,34 @@ def test_concurrent_requests_generate_each_thumbnail_once(env, tmp_path, monkeyp
     assert g._thumb_locks == {}                          # lock table doesn't grow
 
 
+def test_concurrent_decodes_capped_at_three(env, tmp_path, monkeypatch):
+    """Distinct thumbnails decoding at once are capped at 3 by the
+    decode semaphore (the per-thumbnail lock only dedupes the same
+    thumb). Fails on the old code (all 8 decode concurrently)."""
+    real_open = Image.open
+    in_flight = {"n": 0, "max": 0}
+    guard = threading.Lock()
+
+    def counting_open(src, *a, **k):
+        with guard:
+            in_flight["n"] += 1
+            in_flight["max"] = max(in_flight["max"], in_flight["n"])
+        try:
+            time.sleep(0.05)  # hold the decode window open
+            return real_open(src, *a, **k)
+        finally:
+            with guard:
+                in_flight["n"] -= 1
+
+    monkeypatch.setattr(g.Image, "open", counting_open)
+    srcs = [env / f"i{i:02d}.png" for i in range(8)]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(g.get_thumbnail, srcs))
+    assert in_flight["max"] <= 3
+    assert in_flight["max"] > 1  # the test really did run concurrently
+    assert len(cached(tmp_path)) == 8  # all eight still produced
+
+
 def test_failed_generation_leaves_no_partial_files_and_recovers(env, tmp_path):
     bad = env / "i11.png"
     bad.write_bytes(b"not an image")
