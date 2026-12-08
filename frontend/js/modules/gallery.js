@@ -206,6 +206,17 @@ function panelHTML() {
        below a usable strip no matter what else loads above/below it. */
     @media (max-width: 900px) {
       .gal-grid { min-height: 40vh; }
+      /* Tighten (2026-12-08b): the wrapped header rows read as loose
+         bands on a phone; smaller gap + padding pulls them together. */
+      .gal-header { gap: 4px; padding: 8px 12px; }
+      /* Folder strip (2026-12-08b): on mobile folder cells leave the
+         image grid and live in a horizontal chip row above it — the
+         tree index stays reachable without eating grid real estate.
+         syncFolderStrip() moves the cells; this styles them. */
+      .gal-folders { display: none; gap: 8px; overflow-x: auto; padding: 8px 12px; scrollbar-width: none; }
+      .gal-folders .gal-cell.folder { flex-direction: row; min-width: 110px; height: 44px;
+        padding: 0 12px; gap: 8px; }
+      .gal-folders .gal-cell.folder .ficon { font-size: 18px; }
       .gal-header h1 { font-size: 15px; }
       .gal-header h1 .subtitle { display: none; }
       [data-act="toggle-controls"] { display: inline-block; }
@@ -223,8 +234,8 @@ function panelHTML() {
     <h1>Gallery <span class="subtitle">— generated images</span></h1>
     <button class="ee-btn gal-btn" data-act="toggle-controls" title="Show or hide the gallery controls">☰ Controls</button>
     <div class="gal-crumbs" data-id="crumbs"></div>
-    <div class="gal-bookmarks" data-id="bookmarks"></div>
     <div class="gal-ctl">
+    <div class="gal-bookmarks" data-id="bookmarks"></div>
     <select data-act="bank" title="Gallery bank — primary is the Comfy output folder; extra banks are read-only unless marked writable"></select>
     <select data-act="sort" title="Sort — server-side, applies to the whole folder listing and its paging">
       <option value="new">Newest first</option>
@@ -244,6 +255,7 @@ function panelHTML() {
     <button class="ee-btn gal-btn danger" data-act="delete-mode" title="Mark images for pending delete" aria-label="Mark for deletion">🚨</button>
     </div>
   </div>
+  <div class="gal-folders" data-id="folders"></div>
   <div class="gal-grid" data-id="grid"></div>
   <!-- Issue #14 A2: provenance search/browse sits under the grid so the
        header row stays put; it searches gallery banks + the library. -->
@@ -298,6 +310,7 @@ export class Gallery {
     panel.innerHTML = panelHTML();
     this.panel = panel;
     this.el = {
+      folders: panel.querySelector('[data-id="folders"]'),
       grid: panel.querySelector('[data-id="grid"]'),
       crumbs: panel.querySelector('[data-id="crumbs"]'),
       bookmarks: panel.querySelector('[data-id="bookmarks"]'),
@@ -342,6 +355,10 @@ export class Gallery {
     }
     this.items = [];
     this.cursor = null;
+    // Mobile folder strip: keep cells on the correct side of the 900px
+    // breakpoint when the window flips (rotate, resize, devtools).
+    window.matchMedia('(max-width: 900px)').addEventListener('change',
+      () => this.syncFolderStrip());
     // Folder bookmarks + last folder (2026-11-29): the last-opened
     // folder is restored on reload ('' = root); bookmarks are plain
     // folder paths in localStorage, bank-agnostic like the restore.
@@ -1225,6 +1242,7 @@ export class Gallery {
     this.loading = false;
     if (!keep) this.anchor = null;
     this.el.grid.innerHTML = '';
+    this.el.folders.innerHTML = '';
     this.items = []; this.cursor = null;
     this.selected.clear();
     this.lastSelKey = null;
@@ -1340,10 +1358,30 @@ export class Gallery {
     this.loading = false;
   }
 
+  // Mobile folder strip (2026-12-08b): under 900px folder cells live in
+  // .gal-folders above the grid; desktop keeps them as the grid's first
+  // cells (layout unchanged). Called after every folder insert and on
+  // breakpoint flips so a rotated/resized window stays consistent.
+  syncFolderStrip() {
+    if (!this.el.folders) return;
+    const mobile = window.matchMedia('(max-width: 900px)').matches;
+    if (mobile) {
+      for (const c of Array.from(this.el.grid.children))
+        if (c.classList.contains('folder')) this.el.folders.appendChild(c);
+      this.el.folders.style.display = this.el.folders.children.length ? 'flex' : 'none';
+    } else {
+      for (const c of Array.from(this.el.folders.children))
+        this.el.grid.insertBefore(c, this.el.grid.firstChild);
+      this.el.folders.style.display = 'none';
+    }
+  }
+
   addFolderCell(name) {
     // Idempotent: the structure-first fetch and the full listing both
     // render folders, and the second pass must not duplicate the first.
-    if ([...this.el.grid.children].some(c => c.dataset.folder === name)) return;
+    // Checks both hosts: on mobile the first pass landed in the strip.
+    const hosts = [this.el.grid, this.el.folders];
+    if (hosts.some(h => Array.from(h.children).some(c => c.dataset.folder === name))) return;
     const cell = document.createElement('div');
     cell.className = 'gal-cell folder';
     cell.dataset.folder = name;
@@ -1354,6 +1392,7 @@ export class Gallery {
     cell.append(icon, label);
     cell.addEventListener('click', () => this.setDir(joinDir(this.dir, name)));
     this.el.grid.insertBefore(cell, this.el.grid.firstChild);
+    this.syncFolderStrip();
   }
 
   buildCellShell(item) {

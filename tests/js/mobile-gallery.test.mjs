@@ -101,3 +101,33 @@ test('finding 9: safe-area insets under 900px', () => {
   assert.match(m, /padding-top: calc\(6px \+ env\(safe-area-inset-top\)\);/);
   assert.match(m, /padding-bottom: calc\(3px \+ env\(safe-area-inset-bottom\)\);/);
 });
+
+test('finding 10 (2026-12-08b): bookmarks live in the controls drawer; desktop keeps display:contents', () => {
+  // Bookmarks div nested inside .gal-ctl: on desktop display:contents keeps
+  // it a direct flex item in the same visual position; on mobile it hides
+  // with the drawer.
+  assert.match(gallery, /<div class="gal-ctl">\s*\n\s*<div class="gal-bookmarks" data-id="bookmarks"><\/div>/);
+  assert.doesNotMatch(gallery, /<div class="gal-bookmarks" data-id="bookmarks"><\/div>\s*\n\s*<div class="gal-ctl">/);
+});
+
+test('finding 11 (2026-12-08b): folder strip under 900px; cells move out of the grid', () => {
+  // Strip host exists before the grid, hidden by default (desktop never shows it).
+  assert.match(gallery, /<div class="gal-folders" data-id="folders"><\/div>\s*\n\s*<div class="gal-grid" data-id="grid"><\/div>/);
+  assert.match(gallery, /\.gal-folders \{ display: none;/);
+  const m = mobile('js/modules/gallery.js');
+  assert.match(m, /\.gal-folders \{ display: none; gap: 8px; overflow-x: auto;/);
+  assert.match(m, /\.gal-folders \.gal-cell\.folder \{ flex-direction: row; min-width: 110px; height: 44px;/);
+  // Cells actually move: sync exists, is called from addFolderCell, and the
+  // idempotence check covers both hosts so a re-render cannot duplicate.
+  assert.match(gallery, /syncFolderStrip\(\) \{/);
+  assert.match(gallery, /this\.el\.grid\.insertBefore\(cell, this\.el\.grid\.firstChild\);\s*\n\s*this\.syncFolderStrip\(\);/);
+  assert.match(gallery, /hosts\.some\(h => Array\.from\(h\.children\)\.some\(c => c\.dataset\.folder === name\)\)/);
+  // Breakpoint flip re-syncs, and the reload clears the strip with the grid.
+  assert.match(gallery, /matchMedia\('\(max-width: 900px\)'\)\.addEventListener\('change',\s*\n\s*\(\) => this\.syncFolderStrip\(\)\)/);
+  assert.match(gallery, /this\.el\.folders\.innerHTML = '';/);
+});
+
+test('finding 12 (2026-12-08b): mobile header tightens gap + padding under 900px', () => {
+  const m = mobile('js/modules/gallery.js');
+  assert.match(m, /\.gal-header \{ gap: 4px; padding: 8px 12px; \}/);
+});
