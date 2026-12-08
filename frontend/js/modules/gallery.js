@@ -225,6 +225,21 @@ function panelHTML() {
       .gal-ctl { display: none; }
       .gal-header.show-ctl .gal-ctl { display: flex; flex-wrap: wrap; gap: 10px; }
       .gal-crumbs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+      /* Back-chip nav (2026-12-08c): replaces the crumb trail on mobile. */
+      .crumb-up { background: #22223a; border: 1px solid #4a4a6c; color: #d4d4e0;
+        min-height: 44px; padding: 0 14px; border-radius: 6px; font-size: 14px;
+        cursor: pointer; flex: none; max-width: 60vw; overflow: hidden;
+        text-overflow: ellipsis; white-space: nowrap; }
+      .crumb-up:hover { color: #e0e0f0; }
+      .crumb-cur { color: #e0e0f0; font-weight: 600; font-size: 14px;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      /* Viewer provenance (2026-12-08c): the head line and the no-record
+         placeholders crowd the zoomed image on a phone — compact the
+         section and hide the placeholder lines (body is already closed
+         by default; ▾ expands). */
+      .gal-viewer [data-id="viewer-prov"] .ee-prov { border-top: none; margin: 0; padding: 2px 16px 4px; }
+      .gal-viewer [data-id="viewer-prov"] .ee-prov > .quiet { display: none; }
+      .gal-viewer [data-id="viewer-prov"] .psummary { display: none; }
       .gal-crumbs .crumb { flex-shrink: 0; max-width: 42vw; overflow: hidden;
         text-overflow: ellipsis; white-space: nowrap; }
       .gal-header select, .gal-header .ee-btn, .gal-crumbs .crumb,
@@ -1174,6 +1189,25 @@ export class Gallery {
   renderCrumbs() {
     const host = this.el.crumbs;
     host.innerHTML = '';
+    // Mobile (2026-12-08c): a back chip + current folder name replaces
+    // the trail — no horizontal scroll, no wrap-nudge into the next row.
+    // Desktop keeps the full breadcrumb trail.
+    if (window.matchMedia('(max-width: 900px)').matches) {
+      if (this.dir) {
+        const parent = this.dir.includes('/') ? this.dir.slice(0, this.dir.lastIndexOf('/')) : '';
+        const up = document.createElement('button');
+        up.className = 'crumb-up';
+        up.textContent = '‹ ' + (parent ? parent.split('/').pop() : 'root');
+        up.title = 'Up one level';
+        up.addEventListener('click', () => { this.setDir(parent); });
+        host.appendChild(up);
+      }
+      const cur = document.createElement('span');
+      cur.className = 'crumb-cur';
+      cur.textContent = this.dir ? this.dir.split('/').pop() : 'All folders';
+      host.appendChild(cur);
+      return;
+    }
     const crumbs = crumbsFor(this.dir);
     crumbs.forEach((c, i) => {
       if (i) {

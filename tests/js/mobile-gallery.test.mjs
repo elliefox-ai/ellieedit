@@ -146,3 +146,19 @@ test('finding 13 (2026-12-08b): provenance panel joins the controls drawer under
   const m = mobile('js/modules/gallery.js');
   assert.match(m, /\.gal-ctl > \[data-id="prov-search"\] \{ width: 100%; \}/);
 });
+
+test('finding 14 (2026-12-08c): back-chip nav replaces the crumb trail on mobile', () => {
+  assert.match(gallery, /if \(window\.matchMedia\('\(max-width: 900px\)'\)\.matches\) \{\s*\n\s*if \(this\.dir\) \{\s*\n\s*const parent =/);
+  assert.match(gallery, /up\.className = 'crumb-up';/);
+  assert.match(gallery, /cur\.className = 'crumb-cur';/);
+  const m = mobile('js/modules/gallery.js');
+  assert.match(m, /\.crumb-up \{ background: #22223a; border: 1px solid #4a4a6c; color: #d4d4e0;/);
+  assert.match(m, /\.crumb-cur \{ color: #e0e0f0; font-weight: 600; font-size: 14px;/);
+});
+
+test('finding 15 (2026-12-08c): viewer provenance compact; placeholder lines hidden under 900px', () => {
+  const m = mobile('js/modules/gallery.js');
+  assert.match(m, /\.gal-viewer \[data-id="viewer-prov"\] \.ee-prov \{ border-top: none; margin: 0; padding: 2px 16px 4px; \}/);
+  assert.match(m, /\.gal-viewer \[data-id="viewer-prov"\] \.ee-prov > \.quiet \{ display: none; \}/);
+  assert.match(m, /\.gal-viewer \[data-id="viewer-prov"\] \.psummary \{ display: none; \}/);
+});
