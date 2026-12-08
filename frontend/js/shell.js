@@ -47,8 +47,17 @@ function activate(name) {
     const m = mounted.get(n);
     if (m) m.panelEl.classList.toggle('active', n === name);
   }
+  let activeBtn = null;
   for (const btn of tabbar.children) {
-    btn.classList.toggle('active', btn.dataset.name === name);
+    const on = btn.dataset.name === name;
+    btn.classList.toggle('active', on);
+    if (on) activeBtn = btn;
+  }
+  // Mobile (2026-12-08): the tab bar scrolls horizontally, so keep the
+  // active tab from sitting half-cut off the right edge on narrow
+  // screens. Desktop never scrolls the bar, so this is a no-op there.
+  if (activeBtn && window.matchMedia('(max-width: 900px)').matches) {
+    activeBtn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
   // Modules re-sync on activation (e.g. Gallery re-reads the pending manifest
   // so marked/badge state can never go stale after a Ladder round).

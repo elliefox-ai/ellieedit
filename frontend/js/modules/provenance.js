@@ -53,7 +53,22 @@ function ensureStyle() {
     .ee-provsearch .row .meta { font-size: 11px; color: #8a8ab0; white-space: nowrap;
       overflow: hidden; text-overflow: ellipsis; }
     .ee-provsearch .row .bank { font-size: 10px; color: #6c6c8e; border: 1px solid #4a4a6c;
-      border-radius: 8px; padding: 1px 6px; flex: none; }`;
+      border-radius: 8px; padding: 1px 6px; flex: none; }
+    /* Mobile (2026-12-08): the results toggle is mobile-only — hidden
+       above 900px, so desktop never sees it and never collapses. */
+    .ee-provsearch .restoggle { display: none; background: #22223a; color: #d4d4e0;
+      border: 1px solid #4a4a6c; border-radius: 4px; padding: 4px 10px;
+      font-size: 12px; cursor: pointer; align-self: flex-start; }
+    @media (max-width: 900px) {
+      .ee-provsearch .restoggle { display: block; min-height: 44px; }
+      .ee-provsearch.collapsed .results { display: none; }
+      .ee-provsearch input { min-height: 44px; font-size: 16px; }
+      .ee-provsearch .refreshbtn { min-height: 44px; }
+      .ee-provsearch .row .prompt, .ee-provsearch .row .meta {
+        white-space: normal; display: -webkit-box; -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical; overflow: hidden; }
+      .ee-provsearch .row .bank { display: none; }
+    }`;
   document.head.appendChild(st);
 }
 
@@ -260,6 +275,32 @@ export function renderProvenanceSearch(container, opts = {}) {
   refreshBtn.textContent = '↻ Refresh index';
   refreshBtn.title = 'Rescan the library for new provenance records';
   root.appendChild(refreshBtn);
+  // Mobile results toggle (2026-12-08): on narrow screens the results
+  // list (~260px) crushes the gallery grid to a sliver, so it starts
+  // collapsed and expands on demand. The search still runs on mount in
+  // the background, so expanding shows loaded results. Desktop never
+  // sees the toggle (display:none above 900px) and never collapses.
+  const resToggle = document.createElement('button');
+  resToggle.className = 'restoggle';
+  resToggle.type = 'button';
+  resToggle.setAttribute('aria-expanded', 'true');
+  root.appendChild(resToggle);
+  let resultCount = 0;
+  function syncToggle() {
+    const collapsed = root.classList.contains('collapsed');
+    resToggle.textContent = collapsed
+      ? `Show results${resultCount ? ` (${resultCount})` : ''}`
+      : 'Hide results';
+    resToggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  }
+  resToggle.addEventListener('click', () => {
+    root.classList.toggle('collapsed');
+    syncToggle();
+  });
+  if (window.matchMedia('(max-width: 900px)').matches) {
+    root.classList.add('collapsed');
+  }
+  syncToggle();
   const results = document.createElement('div');
   results.className = 'results';
   root.appendChild(results);
@@ -283,6 +324,8 @@ export function renderProvenanceSearch(container, opts = {}) {
       status.textContent = rows.length
         ? `${data.count} result${data.count === 1 ? '' : 's'} · ${data.indexed} indexed`
         : (q ? 'No matches.' : 'No provenance records indexed yet.');
+      resultCount = rows.length;
+      syncToggle();
       for (const res of rows) {
         const row = document.createElement('div');
         row.className = 'row';
