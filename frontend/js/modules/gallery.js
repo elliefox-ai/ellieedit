@@ -35,6 +35,12 @@ function panelHTML() {
     }
     .gal-header h1 { font-size: 17px; font-weight: 600; color: #e0e0f0; }
     .gal-header h1 .subtitle { color: #6c6c8e; font-weight: 400; font-size: 12px; margin-left: 8px; }
+    /* Mobile header collapse (2026-12-08): the controls wrapper is
+       display:contents on desktop, so the children stay direct flex
+       items of .gal-header and the desktop layout is byte-identical.
+       The toggle is hidden above 900px. */
+    .gal-ctl { display: contents; }
+    [data-act="toggle-controls"] { display: none; }
     /* Breadcrumb folder navigation (2026-10-09e) */
     .gal-crumbs { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
     .gal-crumbs .crumb {
@@ -196,11 +202,29 @@ function panelHTML() {
     .gal-viewer .navzone:hover { color: rgba(255,255,255,0.6); }
     .gal-viewer .navzone.left { left: 0; }
     .gal-viewer .navzone.right { right: 0; }
+    /* Mobile (2026-12-08): backstop floor so the grid can never collapse
+       below a usable strip no matter what else loads above/below it. */
+    @media (max-width: 900px) {
+      .gal-grid { min-height: 40vh; }
+      .gal-header h1 { font-size: 15px; }
+      .gal-header h1 .subtitle { display: none; }
+      [data-act="toggle-controls"] { display: inline-block; }
+      .gal-ctl { display: none; }
+      .gal-header.show-ctl .gal-ctl { display: flex; flex-wrap: wrap; gap: 10px; }
+      .gal-crumbs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+      .gal-crumbs .crumb { flex-shrink: 0; max-width: 42vw; overflow: hidden;
+        text-overflow: ellipsis; white-space: nowrap; }
+      .gal-header select, .gal-header .ee-btn, .gal-crumbs .crumb,
+      .gal-bookmarks .bmark, .gal-bookmarks .bmark-toggle { min-height: 44px; }
+      .gal-header select { font-size: 16px; }
+    }
   </style>
   <div class="gal-header">
     <h1>Gallery <span class="subtitle">— generated images</span></h1>
+    <button class="ee-btn gal-btn" data-act="toggle-controls" title="Show or hide the gallery controls">☰ Controls</button>
     <div class="gal-crumbs" data-id="crumbs"></div>
     <div class="gal-bookmarks" data-id="bookmarks"></div>
+    <div class="gal-ctl">
     <select data-act="bank" title="Gallery bank — primary is the Comfy output folder; extra banks are read-only unless marked writable"></select>
     <select data-act="sort" title="Sort — server-side, applies to the whole folder listing and its paging">
       <option value="new">Newest first</option>
@@ -217,7 +241,8 @@ function panelHTML() {
     <button class="ee-btn gal-btn" data-act="refresh" title="Check the current folder for new/removed files — cheap: does nothing when nothing changed, in-place update otherwise">⟳ Refresh</button>
     <button class="ee-btn gal-btn" data-act="dupe-review" title="Queue an incremental duplicate review of this folder — new files are checked against the existing dupe families, never a cold re-scan">🔍 Dupe review</button>
     <button class="ee-btn gal-btn" data-act="select-mode">☰ Select</button>
-    <button class="ee-btn gal-btn danger" data-act="delete-mode" title="Mark images for pending delete">🚨</button>
+    <button class="ee-btn gal-btn danger" data-act="delete-mode" title="Mark images for pending delete" aria-label="Mark for deletion">🚨</button>
+    </div>
   </div>
   <div class="gal-grid" data-id="grid"></div>
   <!-- Issue #14 A2: provenance search/browse sits under the grid so the
@@ -383,6 +408,13 @@ export class Gallery {
   // ---- toolbar / sticky bars --------------------------------------------
   bindChrome() {
     const act = n => this.panel.querySelector(`[data-act="${n}"]`);
+    // Mobile header collapse (2026-12-08): the toggle is display:none
+    // above 900px, so this listener is inert on desktop.
+    act('toggle-controls').addEventListener('click', () => {
+      const header = this.panel.querySelector('.gal-header');
+      const open = header.classList.toggle('show-ctl');
+      act('toggle-controls').textContent = open ? '✕ Controls' : '☰ Controls';
+    });
     this.el.selectBtn.addEventListener('click', () => this.setSelectMode(!this.selectMode));
     this.el.deleteBtn.addEventListener('click', () => this.setDeleteMode(!this.deleteMode));
     act('clear-sel').addEventListener('click', () => this.clearSelection());

@@ -80,6 +80,17 @@
   .ee-btn:hover:not(:disabled) { background: #4a4a6c; }
   .ee-btn:disabled { opacity: 0.4; cursor: default; }
   .ee-btn.primary { background: #5b4a8a; border-color: #7a6aaa; color: #fff; }
+  /* Mobile (2026-12-08): 44px tab targets. The tabbar fade, safe-area
+     insets live in the same query (findings 5 and 9). */
+  @media (max-width: 900px) {
+    .tab { min-height: 44px; }
+    #tabbar {
+      -webkit-mask-image: linear-gradient(to right, #000 92%, transparent 100%);
+      mask-image: linear-gradient(to right, #000 92%, transparent 100%);
+      padding-top: calc(6px + env(safe-area-inset-top));
+    }
+    #jobbar { padding-bottom: calc(3px + env(safe-area-inset-bottom)); }
+  }
 </style>
 </head>
 <body>
