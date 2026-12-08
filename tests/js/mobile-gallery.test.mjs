@@ -131,3 +131,18 @@ test('finding 12 (2026-12-08b): mobile header tightens gap + padding under 900px
   const m = mobile('js/modules/gallery.js');
   assert.match(m, /\.gal-header \{ gap: 4px; padding: 8px 12px; \}/);
 });
+
+test('finding 13 (2026-12-08b): provenance panel joins the controls drawer under 900px', () => {
+  // Mobile: panel moves into .gal-ctl (a tool, not a footer); desktop
+  // restores to its home slot under the grid via the remembered anchor.
+  assert.match(gallery, /syncProvHost\(\) \{/);
+  assert.match(gallery, /this\._provHome = this\.el\.provSearch\.parentNode;/);
+  assert.match(gallery, /this\._provAnchor = this\.el\.provSearch\.nextSibling;/);
+  assert.match(gallery, /if \(this\.el\.provSearch\.parentNode !== ctl\) ctl\.appendChild\(this\.el\.provSearch\);/);
+  assert.match(gallery, /this\._provHome\.insertBefore\(this\.el\.provSearch, this\._provAnchor\);/);
+  // Re-syncs on the same breakpoint flip as the folder strip.
+  assert.match(gallery, /this\.syncProvHost\(\);\s*\n\s*const mobile = window\.matchMedia/);
+  // Full-width inside the drawer, mobile-only.
+  const m = mobile('js/modules/gallery.js');
+  assert.match(m, /\.gal-ctl > \[data-id="prov-search"\] \{ width: 100%; \}/);
+});

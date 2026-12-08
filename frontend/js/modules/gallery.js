@@ -217,6 +217,8 @@ function panelHTML() {
       .gal-folders .gal-cell.folder { flex-direction: row; min-width: 110px; height: 44px;
         padding: 0 12px; gap: 8px; }
       .gal-folders .gal-cell.folder .ficon { font-size: 18px; }
+      /* Provenance panel inside the drawer: full-width row. */
+      .gal-ctl > [data-id="prov-search"] { width: 100%; }
       .gal-header h1 { font-size: 15px; }
       .gal-header h1 .subtitle { display: none; }
       [data-act="toggle-controls"] { display: inline-block; }
@@ -352,6 +354,13 @@ export class Gallery {
       renderProvenanceSearch(this.el.provSearch, {
         onOpen: (r) => this.openProvenanceResult(r),
       });
+      // Mobile drawer reorg (2026-12-08b): under 900px the provenance
+      // panel moves into the controls drawer (it's a tool, not a footer);
+      // desktop keeps it under the grid. Remember the home slot so the
+      // breakpoint flip can restore the exact position.
+      this._provHome = this.el.provSearch.parentNode;
+      this._provAnchor = this.el.provSearch.nextSibling;
+      this.syncProvHost();
     }
     this.items = [];
     this.cursor = null;
@@ -1364,6 +1373,7 @@ export class Gallery {
   // breakpoint flips so a rotated/resized window stays consistent.
   syncFolderStrip() {
     if (!this.el.folders) return;
+    this.syncProvHost();
     const mobile = window.matchMedia('(max-width: 900px)').matches;
     if (mobile) {
       for (const c of Array.from(this.el.grid.children))
@@ -1373,6 +1383,19 @@ export class Gallery {
       for (const c of Array.from(this.el.folders.children))
         this.el.grid.insertBefore(c, this.el.grid.firstChild);
       this.el.folders.style.display = 'none';
+    }
+  }
+
+  // Provenance panel host (2026-12-08b): mobile lives in the controls
+  // drawer; desktop returns to its home slot under the grid.
+  syncProvHost() {
+    if (!this.el.provSearch || !this._provHome) return;
+    const ctl = this.panel && this.panel.querySelector('.gal-ctl');
+    if (!ctl) return;
+    if (window.matchMedia('(max-width: 900px)').matches) {
+      if (this.el.provSearch.parentNode !== ctl) ctl.appendChild(this.el.provSearch);
+    } else if (this.el.provSearch.parentNode !== this._provHome) {
+      this._provHome.insertBefore(this.el.provSearch, this._provAnchor);
     }
   }
 
