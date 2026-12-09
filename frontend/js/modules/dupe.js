@@ -27,7 +27,9 @@ import { sigIsOverride, sigChipText } from './dupe-signals.js';
 import { zoomMembers, orderBySimilarity, twinInfo, nextUnhandled,
          TWIN_NEAR, listCacheDecision, listQuery, stragglerChips,
          proposalChip, proposalPanelHtml, groupByDate,
-         stragglerProgressText, proposalResultText, PROPOSAL_MOVE_LABEL } from './dupe-view.js';
+         stragglerProgressText, proposalResultText, PROPOSAL_MOVE_LABEL,
+         REVIEW_KEYMAP, REVIEW_HINT_TEXT, reviewAction, reviewStep,
+         nextReviewFocus, reviewProgressText } from './dupe-view.js';
 
 const api = (p, opts) => fetch(`/api/dupe${p}`, opts).then(r => {
   if (!r.ok) return r.json().then(e => Promise.reject(new Error(e.detail || r.status)));
@@ -327,6 +329,37 @@ registerModule({
       @media (hover:none), (pointer:coarse) {
         .kbd-btn, .kbd-legend { display:none !important; }
       }
+
+      /* ── Review mode (keyboard-first batch review, 2026-12-09) ──
+         Desktop-keyboard-only flow: a vertical member stack, g/b/u marks
+         on the focused row, commit-and-advance keys. The hint bar and
+         review button are gated in JS on a fine-pointer check; the keys
+         themselves are keydown-only so touch behavior is untouched. */
+      .review-stack { flex:1; overflow:auto; padding:8px 10px; }
+      .review-row { display:flex; gap:10px; align-items:center; padding:6px 8px;
+        border:1px solid transparent; border-radius:10px; cursor:pointer; }
+      .review-row.kbd-focus { border-color:#d4d4e0; background:#1d1d33;
+        outline:2px solid #d4d4e0; }
+      .review-row img { width:110px; height:110px; object-fit:contain;
+        border-radius:8px; background:#0c0c16; flex-shrink:0; }
+      .review-row .nm { font-size:11px; color:#8a8aaa; overflow:hidden;
+        text-overflow:ellipsis; white-space:nowrap; }
+      .review-row .vtag { margin-left:auto; font-size:12px; font-weight:700;
+        flex-shrink:0; }
+      .review-row .vtag.kept { color:#7de08a; }
+      .review-row .vtag.rejected { color:#e87a7a; }
+      .review-row .vtag.deferred { color:#e8c37a; }
+      .review-hint { display:flex; flex-wrap:wrap; gap:4px 12px; padding:8px 12px;
+        border-top:1px solid #2a2a44; background:#12121f; flex-shrink:0;
+        font-size:11px; color:#8a8aaa; }
+      .review-hint b { color:#e8c37a; font-weight:600; margin-right:4px; }
+      .review-head { display:flex; gap:10px; align-items:center; padding:8px 12px;
+        border-bottom:1px solid #2a2a44; font-size:12px; color:#b8b8d0;
+        flex-shrink:0; flex-wrap:wrap; }
+      .review-head .sess { color:#9fd0ae; font-weight:600; }
+      @media (hover:none), (pointer:coarse) {
+        .review-hint { display:none !important; }
+      }
     </style>
     <div class="dupe-wrap">
       <div class="dupe-top">
@@ -543,6 +576,125 @@ registerModule({
     let twinMap = new Map();
     // families deferred this session — skipped by Commit & next (step 4)
     const deferredFamilies = new Set();
+
+    // ── REVIEW MODE (keyboard-first batch review, 2026-12-09) ──────────
+    // r toggles; g/b/u mark the focused member, j/k/arrows move focus,
+    // Enter/c commit-and-advance, d defer-rest-and-skip, Esc exits.
+    // Desktop-keyboard-only: all handling is keydown; the hint bar and
+    // the Review button render only on fine-pointer devices (touch keeps
+    // the existing tap/swipe flow untouched). Session counters live in
+    // this tab closure, so they survive family-to-family navigation.
+    let reviewMode = false;
+    let reviewFocus = 0;
+    let sessionResolved = 0;   // families committed this session
+    const sessionSeen = new Set();  // distinct families opened this session
+    const finePointer = (() => {
+      try { return window.matchMedia('(hover: hover) and (pointer: fine)').matches; }
+      catch (_) { return false; }
+    })();
+
+    function toggleReviewMode() {
+      if (!current || committed || !el.detail.classList.contains('open')) return;
+      reviewMode = !reviewMode;
+      if (reviewMode) {
+        const firstOpen = current.members.findIndex(m => !draft.verdicts[m.path]);
+        reviewFocus = firstOpen < 0 ? 0 : firstOpen;
+        renderReviewMode();
+      } else {
+        renderSpread();
+      }
+    }
+
+    function exitReviewMode() { reviewMode = false; renderSpread(); }
+
+    function reviewMark(action) {
+      const m = current.members[reviewFocus];
+      if (!m) return;
+      if (action === 'unmark' && verdictOf(m)) {
+        setVerdict(m.path, null);           // un-mark stays on the row
+      } else if (action === 'unmark') {
+        setVerdict(m.path, 'deferred');
+        reviewFocus = nextReviewFocus(current.members, draft.verdicts, reviewFocus);
+      } else if (!verdictOf(m)) {
+        sigLogOverride(m.path, action === 'keep' ? 'kept' : 'rejected');
+        setVerdict(m.path, action === 'keep' ? 'kept' : 'rejected');
+        reviewFocus = nextReviewFocus(current.members, draft.verdicts, reviewFocus);
+      }
+      renderReviewMode();
+    }
+
+    function reviewDeferSkip() {
+      for (const m of unhandled()) draft.verdicts[m.path] = 'deferred';
+      persistDraft();
+      commitAndNext();
+    }
+
+    function renderReviewMode() {
+      if (!current || committed || !reviewMode) return;
+      closeMenu();
+      el.detail.innerHTML = '';
+      const head = document.createElement('div');
+      head.className = 'review-head';
+      const pk = picks().length, rj = rejectedMembers().length;
+      const df = current.members.filter(m => verdictOf(m) === 'deferred').length;
+      head.innerHTML =
+        `<span class="fam-id">${current.id}</span>` +
+        `<span>${current.members.length} members</span>` +
+        `<span class="verdict-tag kept">${pk} picked</span>` +
+        `<span class="verdict-tag rejected">${rj} rejected</span>` +
+        `<span>${df} deferred</span>` +
+        `<span class="sess">${reviewProgressText(sessionResolved, sessionSeen.size)}</span>`;
+      el.detail.appendChild(head);
+
+      const stack = document.createElement('div');
+      stack.className = 'review-stack';
+      current.members.forEach((m, i) => {
+        const row = document.createElement('div');
+        row.className = `review-row${i === reviewFocus ? ' kbd-focus' : ''}`;
+        const img = document.createElement('img');
+        img.loading = 'lazy';
+        setImg(img, m);
+        const nm = document.createElement('div');
+        nm.className = 'nm';
+        nm.textContent = m.name;
+        const v = verdictOf(m);
+        const tag = document.createElement('span');
+        tag.className = `vtag ${v ? DRAFT_CLASSES[v] : ''}`;
+        tag.textContent = v ? `# ${i + 1} · ${v}` : `# ${i + 1}`;
+        row.append(img, nm, tag);
+        row.addEventListener('click', () => {
+          reviewFocus = i;
+          renderReviewMode();
+        });
+        stack.appendChild(row);
+      });
+      stack.querySelectorAll('.review-row')[reviewFocus]
+        ?.scrollIntoView({ block: 'nearest' });
+      el.detail.appendChild(stack);
+
+      const hint = document.createElement('div');
+      hint.className = 'review-hint';
+      REVIEW_KEYMAP.forEach(([k, v]) => {
+        const s = document.createElement('span');
+        s.innerHTML = `<b>${k}</b>${v}`;
+        hint.appendChild(s);
+      });
+      el.detail.appendChild(hint);
+      updateSaveBadge();
+    }
+
+    function handleReviewKey(e) {
+      const k = e.key;
+      if (k === 'Escape') { exitReviewMode(); e.preventDefault(); return; }
+      const act = reviewAction(k);
+      if (!act) return;
+      e.preventDefault();
+      if (act === 'keep' || act === 'reject' || act === 'unmark') reviewMark(act);
+      else if (act === 'next') { reviewFocus = reviewStep(current.members, reviewFocus, 1); renderReviewMode(); }
+      else if (act === 'prev') { reviewFocus = reviewStep(current.members, reviewFocus, -1); renderReviewMode(); }
+      else if (act === 'commit') commitAndNext();
+      else if (act === 'defer-skip') reviewDeferSkip();
+    }
     // LIST CACHE (2026-10-08n): rendered listing payloads held in memory,
     // keyed by the index:ledger mtime key the server exposes on /status and
     // /families. Returning from a family (or re-activating the tab) with an
@@ -927,6 +1079,7 @@ registerModule({
       if (!current || !el.detail.classList.contains('open')) return;
       try {
         const k = e.key;
+        if (reviewMode) { handleReviewKey(e); return; }   // review level first
         if (k === 'Escape') { stepBackLevel(); e.preventDefault(); return; }
         const sift = el.detail.querySelector('#ss-sift');
         if (sift) {                       // SIFT level: grid nav + keep/reject
@@ -967,6 +1120,7 @@ registerModule({
           return;
         }
         if (committed) return;            // SPREAD level
+        if (k === 'r' || k === 'R') { toggleReviewMode(); e.preventDefault(); return; }
         if (k === 'ArrowLeft') kbCycle(-1);
         else if (k === 'ArrowRight') kbCycle(1);
         else if (k === 'a' || k === 'A') { const ch = championMember(); if (!verdictOf(ch)) doPick(ch); }
@@ -2137,8 +2291,19 @@ registerModule({
         ['←/→', 'cycle champion through challengers'],
         ['A', 'pick the champion'],
         ['F', 'reject the champion'],
+        ['R', 'keyboard review mode — g/b/u per member'],
         ['Esc', 'back to families'],
       ]));
+      if (finePointer) {
+        const rv = document.createElement('button');
+        rv.id = 'ss-review-btn';
+        rv.className = 'ee-btn kbd-btn';
+        rv.textContent = '⌨ Review';
+        rv.dataset.kbd = 'R';
+        rv.title = 'keyboard review mode: g keep · b reject · u unmark/defer · Enter commit & next';
+        rv.addEventListener('click', toggleReviewMode);
+        head.appendChild(rv);
+      }
       el.detail.appendChild(head);
 
       // fan band
@@ -2387,6 +2552,8 @@ registerModule({
         current = f;
         committed = false;
         commitSummary = null;
+        reviewMode = false;              // every new family opens in the spread/zoom
+        sessionSeen.add(f.id);           // review-mode session progress
         // fresh family, fresh save display (the queue itself is untouched —
         // an in-flight POST from the previous family still completes).
         saveState = 'idle'; saveStamp = '';
@@ -2470,7 +2637,7 @@ registerModule({
       }
     }
 
-    el.back.addEventListener('click', () => { familyDrafts.delete(current?.id); renderList(); });
+    el.back.addEventListener('click', () => { reviewMode = false; familyDrafts.delete(current?.id); renderList(); });
 
     // ── COMMIT (shared path, 2026-10-08m step 4) ── toCommitPayload()
     // builds the verdict POST body from the draft; commitFamily() sends it
@@ -2518,6 +2685,7 @@ registerModule({
         }
         committed = true;
         listDirty = true;   // listing state changed — next render refetches
+        sessionResolved++;  // review-mode session counter (any commit path)
         commitSummary = `${pendingNote} · ${keeps} picked · ${melds} melded · ${rejects} rejected`;
         renderCommitted(commitSummary);
         job(`committed — ${pendingNote}`, 'ok');
