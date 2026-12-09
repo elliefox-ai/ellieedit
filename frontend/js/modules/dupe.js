@@ -27,7 +27,7 @@ import { sigIsOverride, sigChipText } from './dupe-signals.js';
 import { zoomMembers, orderBySimilarity, twinInfo, nextUnhandled,
          TWIN_NEAR, listCacheDecision, listQuery, stragglerChips,
          proposalChip, proposalPanelHtml, groupByDate,
-         stragglerProgressText } from './dupe-view.js';
+         stragglerProgressText, proposalResultText, PROPOSAL_MOVE_LABEL } from './dupe-view.js';
 
 const api = (p, opts) => fetch(`/api/dupe${p}`, opts).then(r => {
   if (!r.ok) return r.json().then(e => Promise.reject(new Error(e.detail || r.status)));
@@ -335,6 +335,8 @@ registerModule({
         <span class="pill" data-f="all">All</span>
         <span class="pill" data-f="straggler" title="import batch — files the original scan never indexed, found by the straggler scan">Stragglers</span>
       <span class="pill" data-f="folder" title="in-gallery incremental folder scans — new files checked against the existing families">Folder scans</span>
+        <span class="pill" data-f="proposals" title="membership proposals from the cluster engine — rule on each with Meld / Keep / Reject">Proposals</span>
+        <button class="ee-btn" id="dupe-scan-stragglers" title="run the straggler scan in the background — new files not in any family">Scan for stragglers</button>
         <span class="seg" id="dupe-viewseg" title="browse the same queue by family or by date">
           <span class="seg-btn active" data-v="families">Families</span><span class="seg-btn" data-v="dates">Dates</span>
         </span>
@@ -391,6 +393,7 @@ registerModule({
       console.log(`[dupe trace] ${msg}`);
     }
     // ── draft state ──
+    let moveIntoFamily = false;   // proposal panel checkbox (2026-12-09)
     // Per-family drafts survive tab switches: switching away no longer
     // wipes an in-progress verdict when a family detail is open.
     const familyDrafts = new Map(); // family_id -> {verdicts, picks, melded}
@@ -455,13 +458,18 @@ registerModule({
         n < 3 ? new Promise(r => setTimeout(r, 1000 * n)).then(() => attempt(n + 1))
               : Promise.reject(e));
       saveQueue = saveQueue.then(() => attempt(1)).then(
-        () => {
+        (data) => {
           savePending--;
           saveFailed = false;
           saveState = savePending ? 'saving' : 'saved';
           saveStamp = new Date().toTimeString().slice(0, 8);
           listDirty = true;   // the family may have left the unresolved queue
           updateSaveBadge();
+          // Proposal-flow feedback (2026-12-09): the verdict response reports
+          // what the proposal ruling did — merged family + file disposition,
+          // separate materialization, or a distinct failure line.
+          const ptext = proposalResultText(data && data.proposal);
+          if (ptext) job(ptext, data.proposal.success ? 'ok' : 'err');
         },
         (e) => {
           savePending--;
@@ -597,6 +605,20 @@ registerModule({
     }
     pollStragglerScan();
 
+    // Straggler scan trigger (2026-12-09): the only control that FIRES the
+    // scan (the poller above only watches it). Background mode + poll.
+    panel.querySelector('#dupe-scan-stragglers')?.addEventListener('click', async () => {
+      try {
+        await api('/scan-stragglers', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ background: true }),
+        });
+        job('straggler scan started', 'ok');
+        if (!scanPollTimer) scanPollTimer = setInterval(pollStragglerScan, 5000);
+        pollStragglerScan();
+      } catch (e) { job(`scan failed to start: ${e.message}`, 'err'); }
+    });
+
     function skeletons(n = 6) {
       const grid = document.createElement('div');
       grid.className = 'fam-grid';
@@ -660,7 +682,7 @@ registerModule({
 
     function renderCountLine(shown, data) {
       // "showing 40 of 627 families" (2026-10-08n pagination UI)
-      const target = (filter === 'all' || filter === 'straggler') ? data.total
+      const target = (filter === 'all' || filter === 'straggler' || filter === 'proposals') ? data.total
         : (data.counts ? data.counts[filter] : null);
       el.count.textContent = (target != null && target !== shown)
         ? `showing ${shown} of ${target} families`
@@ -730,7 +752,7 @@ registerModule({
       try {
         const [s, data] = await Promise.all([
           api('/status'),
-          api(`/families?state=${listQuery(filter).state}&source=${listQuery(filter).source}&cursor=`),
+          api(`/families?state=${q.state}&source=${q.source}&proposals=${q.proposals || 0}&cursor=`),
         ]);
         if (seq !== viewSeq) return;      // user did something since — drop
         const freshKey = s.key || null;
@@ -789,8 +811,11 @@ registerModule({
       job(firstPage ? 'loading families…' : 'loading more…');
       try {
         const q = listQuery(filter);
-        const data = await api(`/families?state=${q.state}&source=${q.source}&cursor=${encodeURIComponent(nextCursor)}`);
+        const data = await api(`/families?state=${q.state}&source=${q.source}&proposals=${q.proposals || 0}&cursor=${encodeURIComponent(nextCursor)}`);
         if (seq !== viewSeq) { trace(`renderList(${seq}) stale — a newer render won`); return; }
+        // Proposals queue count (2026-12-09): pill reads 'Proposals (N)'.
+        const pPill = el.pills.find(p => p.dataset.f === 'proposals');
+        if (pPill) pPill.textContent = `Proposals (${data.total ?? 0})`;
         if (data.key) listKey = data.key;
         if (firstPage) listDirty = false;
         const cached = listCache.get(filter) ||
@@ -990,6 +1015,13 @@ registerModule({
       el.detail.querySelector('#ss-menu')?.remove();
       document.removeEventListener('pointerdown', menuOutside);
     }
+
+    // Move checkbox (2026-12-09): delegated change listener — the proposal
+    // panel is re-rendered per detail view, so bind once on the container.
+    el.detail.addEventListener('change', (e) => {
+      if (e.target && e.target.id === 'ss-move-into-family')
+        moveIntoFamily = e.target.checked;
+    });
 
     function doMeld() {
       if (draft.picks.length !== 2) return;
@@ -2369,6 +2401,7 @@ registerModule({
         draft = saved ? { verdicts: { ...saved.verdicts },
                          picks: [...saved.picks], melded: saved.melded || null }
                       : { verdicts: {}, picks: [], melded: null };
+        moveIntoFamily = false;   // per-family option — never leaks (2026-12-09)
         familyDrafts.delete(fid);
         loadSignals(fid);   // lazy, non-blocking — detail renders first
         // resolved families: pre-load existing verdicts as the committed truth
@@ -2446,13 +2479,17 @@ registerModule({
     // still backs out without committing, and Pending confirm remains the
     // only destructive endpoint.
     function toCommitPayload() {
-      return {
+      const payload = {
         members: draft.verdicts,
         note: el.note.value.trim(),
         // ADDITIVE rank payload (Sift, 2026-10-08c): 1-based order of the
         // picks. Server tolerates its absence; old clients never send it.
         ranks: Object.fromEntries(draft.picks.map((p, i) => [p, i + 1])),
       };
+      // ADDITIVE proposal move option (2026-12-09): only sent when the
+      // operator checked the box on the proposal panel.
+      if (moveIntoFamily) payload.move_into_family = true;
+      return payload;
     }
 
     async function commitFamily() {
@@ -2466,11 +2503,13 @@ registerModule({
         return false;
       }
       try {
-        await api(`/families/${current.id}/verdict`, {
+        const data = await api(`/families/${current.id}/verdict`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(toCommitPayload()),
         });
+        const ptext = proposalResultText(data && data.proposal);
+        if (ptext) job(ptext, data.proposal.success ? 'ok' : 'err');
         let pendingNote = 'no rejects — ledger only';
         if (rejects) {
           const r = await api(`/families/${current.id}/send-pending`, { method: 'POST' });

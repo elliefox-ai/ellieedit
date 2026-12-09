@@ -164,6 +164,7 @@ export function listCacheDecision(cachedKey, freshKey, dirty) {
 export function listQuery(filter) {
   if (filter === "straggler") return { state: "all", source: "straggler" };
   if (filter === "folder") return { state: "unresolved", source: "cluster-engine-v2" };
+  if (filter === "proposals") return { state: "unresolved", source: "", proposals: 1 };
   return { state: filter, source: "" };
 }
 
@@ -208,6 +209,29 @@ export function proposalChip(f) {
 export const PROPOSAL_HINT =
   'Meld = merge into the family · Keep = stays separate · Reject = discard the new file';
 
+// Move option label for the accept flow (2026-12-09): checkbox on the
+// proposal panel; when checked the verdict POST carries move_into_family
+// and the server moves the staging file into the family folder.
+export const PROPOSAL_MOVE_LABEL = 'move file into family folder';
+
+// Post-verdict proposal feedback line (2026-12-09): pure text from the
+// verdict response's `proposal` block — success vs failure are visibly
+// distinct, and the merge line says exactly what happened to the file.
+export function proposalResultText(p) {
+  if (!p) return null;
+  if (!p.success)
+    return `proposal apply failed: ${p.error || 'unknown error'}`;
+  if (p.action === 'merge') {
+    const mv = (p.moved || []).length;
+    return `Merged into ${p.merged_family} — ${p.member_count} members · ` +
+      (mv ? `proposal file moved (${mv})` : 'proposal file left in staging');
+  }
+  if (p.action === 'separate')
+    return `Separated into ${p.family} — now its own family ` +
+      `(${p.member_count} members)`;
+  return null;
+}
+
 // Side-by-side strip: the new file(s) next to the matched member of the
 // established family. `pm` is the detail payload's proposed_merge (with the
 // server-built `matched` member view); `members` the family's own members.
@@ -225,7 +249,10 @@ export function proposalPanelHtml(pm, members) {
     `<div class="ss-proposal-pair">` +
     fig(mine, `new: ${(mine && mine.name) || ''}${extra}`) +
     fig(pm.matched, `in family: ${(pm.matched && pm.matched.name) || pm.matched_member || ''}`) +
-    `</div><div class="ss-proposal-hint">${esc(PROPOSAL_HINT)}</div>`;
+    `</div><div class="ss-proposal-hint">${esc(PROPOSAL_HINT)}</div>` +
+    `<label class="ss-proposal-move">` +
+    `<input type="checkbox" id="ss-move-into-family"> ` +
+    `${esc(PROPOSAL_MOVE_LABEL)}</label>`;
 }
 
 // Dates view: representative time of a family = MEDIAN member mtime (epoch

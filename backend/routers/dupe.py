@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -804,7 +805,8 @@ def scan_folder_status():
 @router.get("/families")
 def families(state: str = "unresolved", cursor: str = "",
              offset: int = 0, limit: int = 0,
-             include_archived: int = 0, source: str = ""):
+             include_archived: int = 0, source: str = "",
+             proposals: int = 0):
     if state == "committed":
         state = "resolved"   # lifecycle-view name for the same ledger state
     if state not in ("unresolved", "resolved", "all"):
@@ -883,6 +885,10 @@ def families(state: str = "unresolved", cursor: str = "",
         source = "straggler-scan"
     if source:
         rows = [r for r in rows if r.get("source") == source]
+    # Proposals queue (2026-12-09): proposals=1 narrows to families carrying
+    # a proposed_merge pointer — the ruled/unruled proposal queue view.
+    if proposals:
+        rows = [r for r in rows if r.get("proposed_merge")]
     start = 0
     if cursor:
         try:
@@ -915,7 +921,10 @@ def families(state: str = "unresolved", cursor: str = "",
                 m["verdict"] = vmap.get(m["path"])
                 m["member_state"] = states.get(m["path"], "disk")
     total_all = len(idx["families"])
-    if source:
+    if proposals:
+        total_all = sum(1 for f in idx["families"]
+                        if f.get("proposed_merge"))
+    elif source:
         total_all = sum(1 for f in idx["families"]
                         if f.get("source", "") == source)
     next_cursor = page[-1]["id"] if page and start + size < len(rows) else None
@@ -1392,6 +1401,10 @@ class VerdictBody(BaseModel):
     # members verdict stays a plain string; readers must tolerate ranks being
     # absent on any entry (older ledger lines never carry it).
     ranks: dict[str, int] = {}
+    # ADDITIVE (2026-12-09, proposal flow): on a MELDED proposal ruling, move
+    # the proposal's staging file(s) into the target family's canonical
+    # directory. Default OFF — preserves the historical ledger-only behavior.
+    move_into_family: bool = False
 
 
 @router.post("/families/{fid}/verdict")
@@ -1427,15 +1440,169 @@ def post_verdict(fid: str, body: VerdictBody):
     LEDGER.parent.mkdir(parents=True, exist_ok=True)
     with LEDGER.open("a") as fh:            # append-only by design
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    proposal_out = None
     if fam.get("proposed_merge"):
-        # inc.3: a ruled proposal materialises immediately (melded = merge).
-        # Best effort — the verdict is already durably in the ledger.
+        proposal_out = _apply_proposal(fid, fam, body.move_into_family)
+    return {"ok": True, "state": _family_state(fid), "entry": entry,
+            "proposal": proposal_out}
+
+
+def _sha256_of(p: Path) -> str:
+    h = hashlib.sha256()
+    with p.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _unique_target(dst_dir: Path, name: str) -> Path:
+    """dst_dir/name, or name-1.ext / name-2.ext ... on collision."""
+    cand = dst_dir / name
+    if not cand.exists():
+        return cand
+    stem, ext = os.path.splitext(name)
+    for i in range(1, 1000):
+        cand = dst_dir / f"{stem}-{i}{ext}"
+        if not cand.exists():
+            return cand
+    raise HTTPException(409, "no free target name after 1000 collision suffixes")
+
+
+def _apply_proposal(fid: str, fam: dict, move_into_family: bool) -> dict:
+    """Materialise THIS ruled proposal immediately and report what happened.
+    Never raises for expected outcomes — failures come back as
+    {"success": false, "error": ...} so the UI can show them distinctly
+    (fix 5, 2026-12-09); the verdict itself is already durably in the ledger."""
+    try:
+        from backend import cluster_engine as _ce
+        res = _ce.apply_decisions(DUPE_ROOT, DUPE_DATA, _proposal_decisions())
+    except Exception as e:                     # materialization failed
+        log.exception("proposal apply failed (verdict is recorded)")
+        return {"success": False, "error": f"materialization failed: {e}"}
+    acted = _proposal_decisions().get(fid)
+    if acted == "merge":
+        merged_id = (res.get("merged_map") or {}).get(fid)
+        if not merged_id:
+            return {"success": False, "action": "merge",
+                    "error": "merge not materialized — family already exists "
+                             "or the merged cluster dissolved (skipped)"}
+        merged = json.loads((DUPE_DATA / "families" / f"{merged_id}.json").read_text())
+        out = {"success": True, "action": "merge", "merged_family": merged_id,
+               "member_count": len(merged.get("members", [])),
+               "materialized": True, "moved": [], "staging_left": False}
+        if move_into_family:
+            out.update(_move_proposal_files(fid, fam, merged))
+            out["staging_left"] = not out["moved"]
+        else:
+            out["staging_left"] = True
+        return out
+    if acted == "separate":
+        sep_id = (res.get("separated_map") or {}).get(fid)
+        if not sep_id:
+            return {"success": False, "action": "separate",
+                    "error": "separate not materialized — family already "
+                             "exists or has no live members (skipped)"}
+        sep = json.loads((DUPE_DATA / "families" / f"{sep_id}.json").read_text())
+        return {"success": True, "action": "separate", "family": sep_id,
+                "member_count": len(sep.get("members", [])),
+                "materialized": True}
+    return {"success": False, "error": "family is not a ruled proposal"}
+
+
+def _move_proposal_files(fid: str, prop: dict, merged: dict) -> dict:
+    """Move the proposal's staging file(s) into the target family's
+    canonical directory (the directory of the merged family's first
+    member). Safe by construction: target-name collision -> -N suffix,
+    sha256 verified identical after the move, jail-checked into DUPE_ROOT,
+    merged-family paths + index first_member updated to the new
+    root-relative location, and the move recorded as an appended ledger
+    note (append-only — existing records are never rewritten)."""
+    members = merged.get("members", [])
+    if not members:
+        return {"success": False, "error": "merged family has no members"}
+    target_dir = Path(_ce_abs(members[0])).parent
+    moved, errors = [], []
+    new_paths = {m.get("path", ""): None for m in members}   # placeholder
+    new_paths = {}
+    for m in prop.get("members", []):
+        src = Path(_ce_abs(m))
         try:
-            from backend import cluster_engine as _ce
-            _ce.apply_decisions(DUPE_ROOT, DUPE_DATA, _proposal_decisions())
-        except Exception:
-            log.exception("proposal merge apply failed (verdict is recorded)")
-    return {"ok": True, "state": _family_state(fid), "entry": entry}
+            src.resolve().relative_to(DUPE_ROOT.resolve())
+        except ValueError:
+            errors.append(f"outside dupe root, not moved: {m.get('path', '')}")
+            continue
+        if not src.is_file():
+            errors.append(f"missing on disk, not moved: {m.get('path', '')}")
+            continue
+        before = _sha256_of(src)
+        dst = _unique_target(target_dir, src.name)
+        try:
+            shutil.move(str(src), str(dst))
+        except OSError as e:
+            errors.append(f"move failed: {m.get('path', '')}: {e}")
+            continue
+        if _sha256_of(dst) != before:
+            errors.append(f"hash changed after move: {dst.name} — left in place")
+            continue
+        rel = str(dst.resolve().relative_to(DUPE_ROOT.resolve()))
+        moved.append({"from": m.get("path", ""), "to": rel})
+        new_paths[m.get("path", "")] = rel
+    if moved:
+        _rewrite_moved_paths(merged, new_paths)
+        _log_move_note(fid, moved)
+    out = {"moved": moved}
+    if errors:
+        out["move_errors"] = errors
+        out["success"] = bool(moved)
+    return out
+
+
+def _ce_abs(m: dict) -> str:
+    """Absolute path of a family member dict (abs_path or root-relative path)."""
+    from backend.cluster_engine import _abs_of
+    return _abs_of(m, DUPE_ROOT)
+
+
+def _rewrite_moved_paths(merged: dict, new_paths: dict) -> None:
+    """Point the freshly-written merged family (file + index row) at the
+    post-move root-relative member paths."""
+    changed = False
+    for m in merged.get("members", []):
+        rel = new_paths.get(m.get("path", ""))
+        if rel:
+            m["path"] = rel
+            m["abs_path"] = rel
+            changed = True
+    if not changed:
+        return
+    if merged.get("members"):
+        merged["first_member"] = merged["members"][0].get("path", "")
+    p = DUPE_DATA / "families" / f"{merged['id']}.json"
+    tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(merged, indent=1))
+    tmp.replace(p)
+    try:
+        idx = json.loads((DUPE_DATA / "index.json").read_text())
+        for row in idx.get("families", []):
+            if row.get("id") == merged["id"]:
+                row["first_member"] = merged.get("first_member", row.get("first_member", ""))
+        itmp = DUPE_DATA / "index.json.tmp"
+        itmp.write_text(json.dumps(idx, indent=1))
+        itmp.replace(DUPE_DATA / "index.json")
+    except (OSError, json.JSONDecodeError):
+        log.warning("index first_member refresh failed for %s", merged["id"])
+
+
+def _log_move_note(fid: str, moved: list[dict]) -> None:
+    """Append an audit note to the ledger recording the file move.
+    Append-only: existing ledger records are never rewritten."""
+    note = "proposal file moved: " + "; ".join(
+        f"{mv['from']} -> {mv['to']}" for mv in moved)
+    entry = {"ts": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+             "family": fid, "members": {}, "note": note[:500]}
+    LEDGER.parent.mkdir(parents=True, exist_ok=True)
+    with LEDGER.open("a") as fh:
+        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
 class SendBody(BaseModel):
