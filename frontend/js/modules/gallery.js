@@ -287,7 +287,7 @@ function panelHTML() {
     <button class="ee-btn primary" data-act="ladder">Ladder <span data-id="sel-count">0</span></button>
   </div>
   <div class="gal-bar marking" data-id="marking-bar">
-    <span class="msg" data-id="mark-msg">Marking for delete — nothing is deleted until you confirm in the Deletion view.</span>
+    <span class="msg" data-id="mark-msg" title="Click toggles one image; shift-click marks the whole visible range from the last clicked image">Marking for delete — nothing is deleted until you confirm in the Deletion view. <small>Shift-click marks a range.</small></span>
     <button class="ee-btn" data-act="exit-marking">Exit marking</button>
     <button class="ee-btn primary" data-act="done-marking">✓ Done marking (<span data-id="mark-count">0</span>)</button>
   </div>
