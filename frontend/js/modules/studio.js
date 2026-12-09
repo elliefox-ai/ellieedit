@@ -2592,16 +2592,22 @@ export function mountStudio(panel, jobbar) {
       ...(curCaps().scale_mode ? { scale_mode: scaleMode } : {}),
     });
   }
-  // A provenance recipe carries the *concrete* workflow id (e.g.
-  // klein-4b-edit); the form only offers families. Derive the family +
-  // model + mode from the id so ReUse restores the workflow too
-  // (studio eval §4). Returns null when the id isn't in the families map.
+  // Derive family + model from a concrete workflow id (see applyState).
+  // ROLE (2026-12-09, S5): provenance records carry only the concrete id —
+  // never an explicit Generate/Edit flag — and the klein family shares ONE
+  // id between gen and edit (denoise-gated self-edit), so for such ids the
+  // record genuinely cannot say which mode produced the image. Role is
+  // 'edit' only when the id matches an edit graph DISTINCT from its gen
+  // graph (moss-edit); 'gen' when it uniquely matches a gen graph; null
+  // when ambiguous or unknown. applyState leaves the current mode untouched
+  // on null — never assume.
   function deriveWorkflow(id) {
     for (const [fam, fd] of Object.entries(FAMILY_MODELS)) {
       const models = (fd && fd.models) || {};
       for (const [model, mv] of Object.entries(models)) {
-        if (mv && mv.gen === id) return { family: fam, model, edit: false };
-        if (mv && mv.edit === id) return { family: fam, model, edit: true };
+        if (mv && mv.gen === id && mv.edit !== id) return { family: fam, model, role: 'gen' };
+        if (mv && mv.edit === id && mv.gen !== id) return { family: fam, model, role: 'edit' };
+        if (mv && mv.gen === id && mv.edit === id) return { family: fam, model, role: null };
       }
     }
     return null;
@@ -2613,22 +2619,28 @@ export function mountStudio(panel, jobbar) {
       let matched = false;
       if (dw && [...el.wf.options].some(o => o.value === dw.family)) {
         el.wf.value = dw.family;
-        wfModel = dw.model; wfEdit = dw.edit;
+        wfModel = dw.model;
+        // S5 (2026-12-09): the record's id identifies the ROLE only when it
+        // distinguishes gen from edit. Ambiguous (klein shared ids) or
+        // unknown -> the user's current Generate/Edit choice stands, never
+        // overridden by a guess. A distinct edit graph (moss-edit) still
+        // selects Edit mode.
+        if (dw.role === 'edit') wfEdit = true;
+        else if (dw.role === 'gen') wfEdit = false;
         matched = true;
       } else if ([...el.wf.options].some(o => o.value === st.workflow && !o.disabled)) {
         el.wf.value = st.workflow;
         matched = true;
       }
       if (matched) {
-        // A saved model/mode (from _last or a preset) wins over the
-        // derived default — but only when it names a real model of this
-        // family, and edit only when that model has an edit graph
-        // (studio wishlist §6a). Without one, the derive/first-model
-        // default stands (old states).
+        // A saved model (from _last or a preset) wins over the derived
+        // default — but only when it names a real model of this family;
+        // an explicit edit:true in the saved state selects Edit only when
+        // that model has an edit graph (studio wishlist §6a).
         const v = familyVariants();
         if (st.model && v && v[st.model]) {
           wfModel = st.model;
-          wfEdit = st.edit === true && !!(v[st.model].edit);
+          if (st.edit === true) wfEdit = !!(v[st.model].edit);
         }
         saveFamilyState(); renderVariants();
       }
