@@ -327,9 +327,11 @@ function panelHTML() {
     .st-lovrow .fn { font-size: 13px; color: #d8d8ee; overflow-wrap: anywhere; }
     .st-lovrow .fp { font-size: 11px; color: #6c6c8e; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
     .st-lovrow .ctl { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
-    .st-lovslider { flex: 1; min-width: 0; }
-    .st-lovnum { width: 64px; background: #161628; border: 1px solid #4a4a6c; color: #d8d8ee;
-      border-radius: 4px; padding: 3px 5px; font-size: 12px; }
+    /* st-root input sets width:100% at (0,2,1) — these need equal-or-higher
+       specificity or the numeric box fills the row and crushes the slider
+       (bug found live 2026-12-09, both browsers). */
+    .st-root input.st-lovslider { flex: 1 1 auto; width: 100%; min-width: 0; }
+    .st-root input.st-lovnum { width: 64px; flex: 0 0 64px; padding: 3px 5px; font-size: 12px; }
     .st-lovticks { position: relative; height: 14px; margin-top: 2px; flex: 1; min-width: 0; }
     .st-lovticks span { position: absolute; transform: translateX(-50%); font-size: 10px; color: #6c6c8e; }
     .st-lovrow .str { font-size: 12px; color: #b39ae0; background: #161628; border-radius: 4px; padding: 2px 8px; min-width: 52px; text-align: center; }
