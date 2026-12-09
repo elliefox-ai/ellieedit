@@ -1569,9 +1569,10 @@ def test_stage4_canvas_aspect_compare_pins():
     assert "syncComparer(); fitFrame(); updateSaveButtons();" not in show
     # B+C (rewritten 2026-12-09, compare-bar rework): the bar is a
     # reference SELECTOR + separate Split toggle. The selector shows
-    # whenever a working image is loaded; Split engages only when a real
+    # whenever a Result is displayed — working image OR candidate
+    # preview (bug fix 2026-12-09); Split engages only when a real
     # reference exists; the divider drag is gated on .comparing.
-    assert "el.cmpbar.style.display = s ? 'flex' : 'none';" in studio
+    assert "el.cmpbar.style.display = (s || previewUrl) ? 'flex' : 'none';" in studio
     assert "const compare = !!(splitOn && refMode !== 'result' && refUrlFor(s) && (previewUrl || s));" in studio
     assert "if (!el.frame.classList.contains('comparing')) return;" in studio
     # .comparing still gates the divider and the clip; the
@@ -1604,16 +1605,37 @@ def test_compare_bar_rework_selector_pins():
     # Result selected while split was on -> nothing to split against
     assert "if (refMode === 'result') splitOn = false;" in studio
     # Split disabled with a hint while Result is selected (kinder than a
-    # self-split); ref buttons locked during a candidate preview
+    # self-split); ref buttons usable whenever a Result displays — only
+    # Input needs a working image (bug fix 2026-12-09: the blanket
+    # previewUrl disable locked Result/Input until Pin)
     assert "splitBtn.disabled = refMode === 'result';" in studio
     assert "Select Input or Pinned first" in studio
-    assert "b.disabled = !!previewUrl || (b.dataset.ref === 'input' && !s);" in studio
+    assert "b.disabled = b.dataset.ref === 'input' && !s;" in studio
+    assert "!!previewUrl ||" not in studio
+    # bug fix 2026-12-09 (Alexander's live report): Result = the displayed
+    # render — candidate preview when one is up, else the stack's viewed
+    # entry — because a fresh render previews WITHOUT promoting and never
+    # touches the stack; every selector mode used to show the Input.
+    assert "function resultUrl()" in studio
+    assert "if (previewUrl) return previewUrl;" in studio
+    assert "el['img-b'].src = resultUrl();" in studio
+    # each new-Result landing resets the selector to Result
+    assert studio.count("refMode = 'result'; splitOn = false; cmpPct = 100;") == 3
+    # pinning ONLY records the baseline: savePin/unpin never repaint the
+    # canvas (the old showCurrent() call nulled the preview and swapped
+    # the canvas to the source image)
+    savepin = studio.split("function savePin(")[1].split("function unpin(")[0]
+    assert "syncPinBtn(); showCurrent()" not in savepin and "showCurrent();" not in savepin
+    assert "syncRefImage(); syncPinBtn();" in savepin
+    unpin = studio.split("function unpin(")[1].split("function syncPinBtn()")[0]
+    assert "showCurrent()" not in unpin
     # reference resolution: Input = the working image (stack source),
     # Pinned = the pin only for the current workflow configuration
     assert "if (refMode === 'input') return source(s).url;" in studio
     assert "if (refMode === 'pinned' && pin && pin.key === pinKey()) return pin.url;" in studio
-    # no stack: no bar, no Input (syncComparer hides the bar entirely)
-    assert "el.cmpbar.style.display = s ? 'flex' : 'none';" in studio
+    # no result displayed: no bar (syncComparer hides it entirely);
+    # a candidate preview alone keeps it up
+    assert "el.cmpbar.style.display = (s || previewUrl) ? 'flex' : 'none';" in studio
     # Pinned select button + Restore button exist only while a pin exists
     assert "pinBtn.hidden = !pin;" in studio
     assert "pinBtn.disabled = !pin || pin.key !== pinKey();" in studio
@@ -1646,9 +1668,11 @@ def test_stage4_compare_scale_header_pins():
     (the name already lives in the header chip; dims/seed stay in the
     Provenance tab)."""
     studio = (Path(__file__).parent.parent / "frontend" / "js" / "modules" / "studio.js").read_text()
-    # frame sized from the PRIMARY layer (output in stack mode, candidate
-    # preview while previewing) — not unconditionally from img-a
-    assert "const primary = previewUrl ? el['img-a'] : el['img-b'];" in studio
+    # frame sized from the PRIMARY layer — img-b unconditionally under
+    # the selector contract (bug fix 2026-12-09): img-b paints over
+    # img-a and holds the displayed Result (preview or stack entry),
+    # so it is always the primary
+    assert "const primary = el['img-b'];" in studio
     fit = studio.split("function fitFrame()")[1].split("function syncLayerScale()")[0]
     assert "primary.naturalWidth" in fit
     assert "const img = el['img-a'];" not in fit
@@ -1671,9 +1695,9 @@ def test_stage4_compare_scale_header_pins():
     assert "img.style.objectFit = 'fill';" in sync
     assert "sizeLayer(secondary, sW * scale, sH * scale);" not in sync
     assert "const sW = secondary.naturalWidth" not in sync
-    # showCurrent listens on both layers' loads; the complete guard is on
-    # img-b (the primary in stack mode — showCurrent nulls previewUrl)
-    show = studio.split("function showCurrent()")[1].split("function syncComparer()")[0]
+    # showResult listens on both layers' loads; the complete guard is on
+    # img-b (the primary)
+    show = studio.split("function showResult()")[1].split("function syncComparer()")[0]
     assert "el['img-b'].addEventListener('load', () => fitFrame(), { once: true });" in show
     assert "if (el['img-b'].complete) fitFrame();" in show
     # cmpbar lives in the header, not inside the frame; static pill, no
@@ -1740,10 +1764,16 @@ def test_stage4_six_fixes_pins():
     assert "setTimeout(() => el.candoverlay.classList.remove('open'), 3500)" not in studio
     # 6 — candidate tap unhides a cleared frame so the preview lands;
     # preview only, no auto-promote
+    # candidate tap lands via showResult: img-b gets the Result, the
+    # frame unhide and fit live there (cleared-canvas fix 2026-11-18
+    # preserved — showResult unhides before fitting)
     rc = studio.split("function renderCandidates()")[1].split("// ── generate: batch")[0]
-    assert "if (el.frame.hidden) {" in rc
-    assert "el.frame.hidden = false;" in rc
-    assert "el.canvasarea.classList.add('has-image')" in rc
+    assert "showResult();" in rc
+    assert "el['img-a'].src = previewUrl" not in studio
+    # frame-unhide lives in showResult now (cleared-canvas fix 2026-11-18
+    # preserved there — it unhides before fitting)
+    sr = studio.split("function showResult()")[1].split("function syncComparer")[0]
+    assert "el.frame.hidden = false;" in sr and "el.canvasarea.classList.add('has-image');" in sr
     assert "promoteCandidate(previewed)" in rc
 
 
@@ -1791,8 +1821,9 @@ def test_stage4_canvas_preview_pins():
     appeared; and the strip rebuild dropped the .sel ring on every tap."""
     studio = (Path(__file__).parent.parent / "frontend" / "js" / "modules" / "studio.js").read_text()
     # the preview always lands in all three paths (run completion,
-    # candidate tap, mask run)
-    assert studio.count("The preview always lands") == 3
+    # candidate tap, mask run) — via showResult, resetting the selector
+    assert studio.count("showResult();") >= 4
+    assert studio.count("refMode = 'result'; splitOn = false; cmpPct = 100;") == 3
     assert "if (!compareOn) {" not in studio   # candidate gates gone; the
     # filter preview that shared the flag went with the filters section
     assert "previewed = collected[0]" in studio   # first candidate is the viewed one
@@ -1801,7 +1832,10 @@ def test_stage4_canvas_preview_pins():
     # canvas unhides the frame so the preview lands) alongside
     # showCurrent; it no longer names the candidate on a badge — the
     # badge overlay is gone, the name lives in the header chip
-    assert studio.count("el.frame.hidden = false;") == 3
+    # unhide consolidated into showResult (one owner for all Result
+    # landings, including the no-working-image first render)
+    assert studio.count("el.frame.hidden = false;") == 1
+    assert "el.frame.hidden = false;" in studio.split("function showResult()")[1]
     assert "el.badge.textContent" not in studio
     # the strip rebuild re-applies the viewed candidate's ring from previewed
     assert "const selPath = previewed ? previewed.path : null;" in studio
