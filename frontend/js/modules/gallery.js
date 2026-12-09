@@ -165,7 +165,22 @@ function panelHTML() {
     .gal-bar.pendingbar .msg { white-space: pre-wrap; }
     .gal-bar.pendingbar .ee-btn.primary { background: #6a2020; border-color: #d04040; }
     .gal-bar.pendingbar.confirming .ee-btn.primary { background: #a02020; }
-    /* Viewer */
+    /* G9 move sheet (2026-12-09): a plain modal list of candidate
+       folders; scoped selectors keep specificity local. */
+    .gal-movesheet { position: absolute; inset: 0; z-index: 90; background: rgba(8,8,16,0.7);
+      display: flex; align-items: center; justify-content: center; }
+    .gal-movesheet[hidden] { display: none; }
+    .gal-movesheet-card { background: #1d1d33; border: 1px solid #4a4a6c; border-radius: 10px;
+      padding: 14px 16px; min-width: min(320px, 86vw); max-height: 70vh;
+      display: flex; flex-direction: column; gap: 10px; }
+    .gal-movesheet-title { color: #e0e0f0; font-size: 14px; font-weight: 600; }
+    .gal-movesheet-list { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; }
+    .gal-movesheet-list .mvdir { text-align: left; background: #22223a; color: #d4d4e0;
+      border: 1px solid #4a4a6c; border-radius: 6px; padding: 8px 12px; min-height: 40px;
+      font-size: 13px; cursor: pointer; }
+    .gal-movesheet-list .mvdir:hover { border-color: #7a7aff; color: #fff; }
+    .gal-movesheet-list .mvdir:disabled { opacity: 0.5; cursor: default; }
+    .gal-movesheet-list .mvdir .mvn { color: #8a8ab0; font-size: 11px; }
     .gal-viewer {
       display: none; position: absolute; inset: 0; background: rgba(8,8,16,0.96);
       z-index: 50; flex-direction: column; touch-action: none;
@@ -283,6 +298,7 @@ function panelHTML() {
     <button class="ee-btn" data-act="blend-pair" style="display:none">Blend pair</button>
     <button class="ee-btn" data-act="to-facecycle-multi" style="display:none">→ FaceCycle</button>
     <button class="ee-btn" data-act="to-puppet-multi" style="display:none">→ Puppet layers</button>
+    <button class="ee-btn" data-act="move-multi" style="display:none" title="Move the selected images into another folder of the same bank">📁 Move to folder…</button>
     <button class="ee-btn" data-act="promote-multi" style="display:none">⬆ Promote</button>
     <button class="ee-btn primary" data-act="ladder">Ladder <span data-id="sel-count">0</span></button>
   </div>
@@ -295,6 +311,13 @@ function panelHTML() {
     <button class="ee-btn primary" data-act="pd-delete-all">Delete all</button>
     <button class="ee-btn" data-act="pd-audit" title="Last pending-manifest mutations">◷ audit</button>
     <span class="msg" data-id="pd-msg"></span>
+  </div>
+  <div class="gal-movesheet" data-id="move-sheet" hidden>
+    <div class="gal-movesheet-card">
+      <div class="gal-movesheet-title">Move N images to…</div>
+      <div class="gal-movesheet-list" data-id="move-dirs"></div>
+      <button class="ee-btn" data-act="move-cancel">Cancel</button>
+    </div>
   </div>
   <div class="gal-viewer" data-id="viewer">
     <div class="bar">
@@ -361,6 +384,9 @@ export class Gallery {
       sortSel: panel.querySelector('[data-act="sort"]'),
       pdMsg: panel.querySelector('[data-id="pd-msg"]'),
       pdDeleteAll: panel.querySelector('[data-act="pd-delete-all"]'),
+      moveSheet: panel.querySelector('[data-id="move-sheet"]'),
+      moveDirs: panel.querySelector('[data-id="move-dirs"]'),
+      moveTitle: panel.querySelector('.gal-movesheet-title'),
     };
     // Issue #14 A2: provenance search/browse under the grid — global
     // across gallery banks + the library; opening a result navigates
@@ -472,6 +498,8 @@ export class Gallery {
     act('refresh').addEventListener('click', () => this.cheapRefresh());
     act('dupe-review').addEventListener('click', () => this.queueDupeReview());
     act('to-puppet-multi').addEventListener('click', () => this.launchPuppetMulti());
+    act('move-multi').addEventListener('click', () => this.openMoveSheet());
+    act('move-cancel').addEventListener('click', () => { this.el.moveSheet.hidden = true; });
     act('promote-multi').addEventListener('click', () => this.promoteMulti());
     this.el.bankSel.addEventListener('change', () => this.setBank(this.el.bankSel.value));
     this.el.sortSel.addEventListener('change', () => {
@@ -880,6 +908,9 @@ export class Gallery {
     const pm = this.panel.querySelector('[data-act="promote-multi"]');
     pm.style.display = n >= 1 ? '' : 'none';
     pm.textContent = `⬆ Promote ${n}`;
+    const mv = this.panel.querySelector('[data-act="move-multi"]');
+    mv.style.display = n >= 1 ? '' : 'none';
+    mv.textContent = `📁 Move ${n} to folder…`;
     this.updateSelectBtn();
   }
 
@@ -925,6 +956,89 @@ export class Gallery {
     window.dispatchEvent(new CustomEvent('ellieedit:activate', { detail: { name: 'facecycle' } }));
     window.dispatchEvent(new CustomEvent('ellieedit:facecycle-handoff',
       { detail: { urls: plan.urls, names: plan.names, provenance: plan.provenance } }));
+  }
+
+  // ── G9 multi-select move (2026-12-09) ───────────────────────────────
+  // A plain folder-picker sheet over the current folder's world: the bank
+  // root, the ancestor chain of the open folder, and its visible subfolders.
+  // Each item moves within its own bank (POST /api/gallery/move), the
+  // server verifies every file at its destination, and the UI reports
+  // exactly which files moved and which didn't. Moved files leave the
+  // selection; failures stay selected.
+  moveDirChoices() {
+    const dirs = new Set(['']);
+    const parts = (this.dir || '').split('/').filter(Boolean);
+    for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join('/'));
+    for (const cell of this.el.grid.children) {
+      if (cell.dataset.folder) dirs.add(joinDir(this.dir, cell.dataset.folder));
+    }
+    dirs.delete(this.dir);   // moving into the open folder is a no-op
+    return [...dirs];
+  }
+
+  openMoveSheet() {
+    const n = this.selected.size;
+    if (!n) return;
+    this.el.moveTitle.textContent = `Move ${n} image${n === 1 ? '' : 's'} to…`;
+    const list = this.el.moveDirs;
+    list.innerHTML = '';
+    for (const d of this.moveDirChoices()) {
+      const b = document.createElement('button');
+      b.className = 'mvdir';
+      b.textContent = d || '📁 Bank root';
+      b.title = d || 'Bank root';
+      b.addEventListener('click', () => this.moveSelected(d));
+      list.appendChild(b);
+    }
+    this.el.moveSheet.hidden = false;
+  }
+
+  async moveSelected(destDir) {
+    const items = [...this.selected.values()];
+    if (!items.length) { this.el.moveSheet.hidden = true; return; }
+    for (const b of this.el.moveDirs.children) b.disabled = true;
+    this.el.moveTitle.textContent = `Moving ${items.length}…`;
+    try {
+      const r = await fetch('/api/gallery/move', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          dest_dir: destDir,
+          items: items.map(i => ({ path: relOf(i), bank: i.bank || 'primary' })),
+        }),
+      });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.status);
+      const j = await r.json();
+      const failed = [];
+      const movedKeys = new Set();
+      for (const res of (j.results || [])) {
+        const item = items.find(i => relOf(i) === res.path && (i.bank || 'primary') === res.bank);
+        if (!item) continue;
+        if (res.ok && res.dest) movedKeys.add(keyOf(item));
+        else failed.push(`${item.name} — ${res.error || 'move failed'}`);
+      }
+      // Reflect reality: moved files leave the grid (their folder changed).
+      for (const k of movedKeys) {
+        const cell = this.cellForKey(k);
+        cell?.remove();
+        this.items = this.items.filter(i => keyOf(i) !== k);
+        this.selected.delete(k);
+      }
+      this.el.moveSheet.hidden = true;
+      if (failed.length) {
+        this.toast(`Moved ${movedKeys.size}, failed ${failed.length}: ${failed.join('; ')}`, true);
+        this.updateActionBars();   // failures stay selected
+      } else {
+        this.toast(`Moved ${movedKeys.size} to ${destDir || 'the bank root'}`);
+        this.clearSelection();
+      }
+      this.updateStatus();
+      this.updateMarkCount();
+    } catch (err) {
+      this.toast(`Move failed: ${err.message}`, true);
+      this.el.moveSheet.hidden = true;
+    } finally {
+      for (const b of this.el.moveDirs.children) b.disabled = false;
+    }
   }
 
   // ---- pending delete manifest -------------------------------------------

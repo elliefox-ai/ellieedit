@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Response as FResponse, UploadFile
+from pydantic import BaseModel
 from fastapi.responses import FileResponse, Response
 from PIL import Image
 
@@ -637,6 +638,83 @@ def cleanup_tmp_dir():
     except OSError as e:
         log.warning("tmp sweep: TMP_DIR scan skipped: %s", e)
     return removed
+
+
+class MoveItem(BaseModel):
+    path: str
+    bank: str = "primary"
+
+
+class MoveBody(BaseModel):
+    items: list[MoveItem]
+    dest_dir: str = ""
+
+
+@router.post("/move")
+def move_images(body: MoveBody):
+    """Move images into ``dest_dir`` (bank-relative) — G9 multi-select move,
+    the folder-to-folder sibling of the single-image Promote move.
+
+    Each item moves WITHIN its own bank root (a mixed-bank selection moves
+    every file to the same relative folder in its own bank); the primary
+    bank uses the strict gallery jail (no dupe-pool fallback on a move).
+    Read-only banks are a per-file failure, never a whole-request 400 —
+    the response reports each file so the UI can say exactly what moved.
+    Journal-safe: every item is verified at its destination before it is
+    counted as moved; a failure leaves the source untouched."""
+    results = []
+    for it in body.items:
+        entry = {"path": it.path, "bank": it.bank or "primary"}
+        try:
+            if entry["bank"] != "primary":
+                b = bank_by_id(entry["bank"])
+                if b is None:
+                    raise HTTPException(400, f"unknown gallery bank: {entry['bank']}")
+                if not b["writable"]:
+                    raise HTTPException(400, f"bank '{b['label']}' is read-only — cannot move")
+                root = b["root"]
+                src = bank_jailed(entry["bank"], it.path)
+            else:
+                root = GALLERY_ROOT
+                src = jailed(it.path)
+            if not src.is_file():
+                raise HTTPException(404, "source not found")
+            drel = (body.dest_dir or "").strip().strip("/").replace("\\", "/")
+            if not drel or drel.startswith("..") or "/../" in f"/{drel}/":
+                raise HTTPException(400, "destination escapes the bank root")
+            dest_dir = (root / drel).resolve()
+            root_real = root.resolve()
+            if dest_dir != root_real and root_real not in dest_dir.parents:
+                raise HTTPException(400, "destination escapes the bank root")
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest = dest_dir / src.name
+            i = 1
+            while dest.exists():
+                dest = dest_dir / f"{src.stem}-{i}{src.suffix}"
+                i += 1
+            try:
+                os.replace(src, dest)
+            except OSError as e:
+                if getattr(e, "errno", None) != 18:  # EXDEV
+                    raise
+                import shutil
+                shutil.move(str(src), str(dest))
+            # Journal-safe: only report moved when the bytes are really there.
+            if not dest.is_file():
+                raise HTTPException(500, "move did not land at the destination")
+            entry["ok"] = True
+            entry["dest"] = dest.relative_to(root_real).as_posix()
+        except HTTPException as e:
+            entry["ok"] = False
+            entry["error"] = e.detail
+        except OSError as e:
+            entry["ok"] = False
+            entry["error"] = str(e)
+        results.append(entry)
+    moved = [r for r in results if r["ok"]]
+    log.info("gallery move: %d moved, %d failed -> %s", len(moved),
+             len(results) - len(moved), body.dest_dir)
+    return {"moved": len(moved), "results": results}
 
 
 @router.get("/thumb")
