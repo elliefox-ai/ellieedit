@@ -197,6 +197,19 @@ export function createStudioState({
       return recipe;
     },
 
+    // Restore-from-pinned twin (2026-12-09): load ANY path's provenance
+    // through the same endpoint + recipeFromRecord normalizer as
+    // applySettingsTo, without touching the working-image store. Returns
+    // the normalized recipe or null when nothing is usable.
+    async applySettingsFromPath(path) {
+      if (!path || !fetchImpl) return null;
+      try {
+        const r = await fetchImpl(`/api/foxden/provenance?path=${encodeURIComponent(path)}`);
+        if (!r.ok) return null;
+        return recipeFromRecord(await r.json());
+      } catch { return null; }
+    },
+
     // Restore from storage at load time: rehydrate, then validity-check +
     // refetch provenance lazily. Returns the restored snapshot (or empty).
     restore() {

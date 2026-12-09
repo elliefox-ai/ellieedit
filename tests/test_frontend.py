@@ -1567,28 +1567,72 @@ def test_stage4_canvas_aspect_compare_pins():
     assert "el['img-b'].addEventListener('load', () => fitFrame(), { once: true });" in show
     assert "if (el['img-b'].complete) fitFrame();" in show
     assert "syncComparer(); fitFrame(); updateSaveButtons();" not in show
-    # B+C: the bar is visible whenever there is something to compare —
-    # a render in the stack, or a candidate preview against the source
-    # (a preview with no working image has no source, so that term
-    # needs a stack too)
-    assert "el.cmpbar.style.display = ((s && s.idx > 0) || (previewUrl && s)) ? 'flex' : 'none';" in studio
-    # compare engages in preview mode too (not just idx > 0), so the
-    # bar is not just visible but functional on a single-entry stack;
-    # the divider drag is waived the same way
-    assert "const compare = !!(compareOn && (previewUrl || (s && s.idx > 0)));" in studio
-    assert "if (!compareOn || (!previewUrl && (!stack || stack.idx <= 0))) return;" in studio
+    # B+C (rewritten 2026-12-09, compare-bar rework): the bar is a
+    # reference SELECTOR + separate Split toggle. The selector shows
+    # whenever a working image is loaded; Split engages only when a real
+    # reference exists; the divider drag is gated on .comparing.
+    assert "el.cmpbar.style.display = s ? 'flex' : 'none';" in studio
+    assert "const compare = !!(splitOn && refMode !== 'result' && refUrlFor(s) && (previewUrl || s));" in studio
+    assert "if (!el.frame.classList.contains('comparing')) return;" in studio
     # .comparing still gates the divider and the clip; the
     # .st-frame.comparing .st-cmpbar rule went away with the bar's move
     # to the header (syncComparer's inline display owns visibility now)
     assert "el.frame.classList.toggle('comparing', compare);" in studio
     assert ".st-frame.comparing .st-cmpbar" not in studio
-    # C: Before is preview-aware — in preview mode img-a is the
-    # candidate and img-b the source, so Before needs img-b fully
-    # visible (cmpPct 100), not clipped away (0)
-    assert "cmpPct = b.dataset.c === 'before' ? (previewUrl ? 100 : 0) : 50;" in studio
-    assert "(previewUrl ? cmpPct >= 100 : cmpPct <= 0)" in studio
-    # Split highlight already excludes the preview-Before state (100)
-    assert "mode === 'split' && compare && cmpPct < 100" in studio
+    # old compareOn/previous-entry machinery fully removed (not dead code)
+    assert "compareOn" not in studio
+    assert "compareEntry" not in studio and "dataset.c" not in studio
+    # a fresh split opens at the middle, not indistinguishable-from-Result
+    assert "if (splitOn && cmpPct >= 100) cmpPct = 50;" in studio
+
+
+def test_compare_bar_rework_selector_pins():
+    """Compare-bar rework (2026-12-09, Alexander's design): the bar is a
+    reference SELECTOR (Result | Input | Pinned) plus a separate Split
+    toggle; Pinned exists only while a pin is stored for the workflow;
+    Restore Settings from Pinned reuses the ReUse loader path."""
+    studio = (Path(__file__).parent.parent / "frontend" / "js" / "modules" / "studio.js").read_text()
+    state = (Path(__file__).parent.parent / "frontend" / "js" / "modules" / "studio-state.js").read_text()
+    # selector markup: three exclusive ref buttons + dedicated split toggle
+    assert 'data-ref="result"' in studio and 'data-ref="input"' in studio and 'data-ref="pinned"' in studio
+    assert "data-split" in studio and 'data-ref="pinned" hidden' in studio
+    assert 'data-c=' not in studio   # old Before/Split buttons gone
+    # state machine: refMode chooses the reference; splitOn engages the clip
+    assert "let refMode = 'result', splitOn = false, cmpPct = 100;" in studio
+    assert "refMode = r.dataset.ref;" in studio
+    assert "splitOn = !splitOn;" in studio
+    # Result selected while split was on -> nothing to split against
+    assert "if (refMode === 'result') splitOn = false;" in studio
+    # Split disabled with a hint while Result is selected (kinder than a
+    # self-split); ref buttons locked during a candidate preview
+    assert "splitBtn.disabled = refMode === 'result';" in studio
+    assert "Select Input or Pinned first" in studio
+    assert "b.disabled = !!previewUrl || (b.dataset.ref === 'input' && !s);" in studio
+    # reference resolution: Input = the working image (stack source),
+    # Pinned = the pin only for the current workflow configuration
+    assert "if (refMode === 'input') return source(s).url;" in studio
+    assert "if (refMode === 'pinned' && pin && pin.key === pinKey()) return pin.url;" in studio
+    # no stack: no bar, no Input (syncComparer hides the bar entirely)
+    assert "el.cmpbar.style.display = s ? 'flex' : 'none';" in studio
+    # Pinned select button + Restore button exist only while a pin exists
+    assert "pinBtn.hidden = !pin;" in studio
+    assert "pinBtn.disabled = !pin || pin.key !== pinKey();" in studio
+    assert "el.restorepin.hidden = !pin;" in studio
+    # Restore button: a button (not a menu item), Alexander's label, next
+    # to Load settings from working image
+    assert 'data-id="restorepin"' in studio
+    assert ">Restore Settings from Pinned</button>" in studio
+    reuse_i = studio.index('data-id="reuse"')
+    restore_i = studio.index('data-id="restorepin"')
+    assert reuse_i < restore_i, "Restore sits right after Load-settings-from-working-image"
+    # Restore loads the PINNED file's recipe through the SAME loader path
+    # as ReUse: the provenance endpoint + recipeFromRecord normalizer
+    assert "studioState().applySettingsFromPath(pin.path)" in studio
+    assert "async applySettingsFromPath(path)" in state
+    assert "recipeFromRecord(await r.json())" in state
+    assert "applyState(recipe);" in studio.split("el.restorepin.addEventListener")[1].split("});")[0]
+    # old always-visible-thumbnail scope: none — no new thumbnail markup
+    assert 'data-id="pinthumb"' not in studio
 
 
 def test_stage4_compare_scale_header_pins():
