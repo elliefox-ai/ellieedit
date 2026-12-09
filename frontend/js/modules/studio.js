@@ -618,12 +618,12 @@ function panelHTML() {
     <div class="st-loraoverlay" data-id="loraoverlay">
       <div class="st-striphead">
         <h2>LoRA inspector</h2>
-        <!-- S7 (2026-12-09): compact Name/Date sort, default Name. Date
-             sorts pinned-first by first-seen order (the listing data
-             carries no mtime); everything else falls back to Name. -->
+        <!-- S7 (2026-12-09): header sort control. Date was removed —
+             the listing carries no mtimes (DrvFs stat tax) and a sort
+             that silently isn't date is worse than none; a real date
+             sort needs cached mtimes (todo). -->
         <select class="st-lovsort" data-id="lovsort" aria-label="Sort order">
           <option value="name">Sort: Name</option>
-          <option value="date">Sort: Date</option>
         </select>
         <button class="ee-btn" data-id="loraclose">✕ Close</button>
       </div>
@@ -820,15 +820,22 @@ export function mountStudio(panel, jobbar) {
   let pin = null;              // { key, path, url } | null
   const pinKey = () => `${el.wf.value}/${composeWorkflow()}`;
   function loadPinForCurrentWf() {
+    let touched = false;
     try {
       const raw = localStorage.getItem(PIN_KEY_PREFIX + el.wf.value);
-      if (!raw) { if (pin) { pin = null; syncPinBtn(); } return; }
-      const saved = JSON.parse(raw);
-      if (!saved || typeof saved.path !== 'string' || !saved.path) return;
-      if (pin && pin.path === saved.path && pin.key === saved.key) { syncPinBtn(); return; }
-      pin = { key: saved.key, path: saved.path, url: galleryFileUrl(saved.path) };
-    } catch { /* corrupt slot ignored */ }
-    syncPinBtn();
+      if (!raw) {
+        if (pin) { pin = null; touched = true; }
+      } else {
+        const saved = JSON.parse(raw);
+        if (!saved || typeof saved.path !== 'string' || !saved.path) touched = true;
+        else if (pin && pin.path === saved.path && pin.key === saved.key) { /* unchanged */ }
+        else { pin = { key: saved.key, path: saved.path, url: galleryFileUrl(saved.path) }; touched = true; }
+      }
+    } catch { touched = true; /* corrupt slot ignored */ }
+    // Sync unconditionally: a fresh browser has no stored baseline, and
+    // the early-return used to skip syncPinBtn entirely — the Pin button
+    // then stayed hidden forever (bug 2026-12-09, fresh-browser report).
+    if (touched || !pin) syncPinBtn();
   }
   function savePin(entry) {
     pin = { key: pinKey(), path: entry.path, url: entry.url };
@@ -886,7 +893,7 @@ export function mountStudio(panel, jobbar) {
     // re-select, whose dims are already correct. showCurrent always
     // runs in stack mode (previewUrl is nulled above), so the primary
     // here is img-b.
-    syncComparer(); updateSaveButtons();
+    syncComparer(); updateSaveButtons(); syncPinBtn();
     el['img-a'].addEventListener('load', () => fitFrame(), { once: true });
     el['img-b'].addEventListener('load', () => fitFrame(), { once: true });
     if (el['img-b'].complete) fitFrame();
@@ -2225,7 +2232,9 @@ export function mountStudio(panel, jobbar) {
     // full path stays in the title tooltip and the inspector.
     const rn = document.createElement('span');
     rn.className = 'rn';
-    rn.textContent = name.split('/').pop().replace(/\.safetensors$/i, '');
+    // Windows paths use backslashes — normalize before the basename
+    // split or the tray shows the full path (bug 2026-12-09, screenshot).
+    rn.textContent = name.replace(/\\/g, '/').split('/').pop().replace(/\.safetensors$/i, '');
     rn.title = name;
     row.appendChild(rn);
     // The strength tag is the live readout for the hold-and-drag, on
