@@ -43,6 +43,7 @@ import time
 from pathlib import Path
 
 from . import provenance as _prov
+from . import provenance_hash_db as _hash_db
 from .provenance_embed import read_embedded_record
 
 log = logging.getLogger("ellieedit.provenance_index")
@@ -184,18 +185,34 @@ def _sha256_file(path) -> str | None:
 def _file_facts(path: Path, mtime_ns: int, size: int):
     """(sha256, embedded record) for one file, cached by path+mtime+size.
 
-    The cache is module-global and requests run in a threadpool, so the
-    get/evict/set sequence is lock-guarded: without it, two concurrent
-    searches race `next(iter(_file_cache))` against an insert and one
-    dies with 'dictionary changed size during iteration' (seen live
-    2026-12-04 16:48 as a Studio workflow-selection failure)."""
+    Two tiers. The in-memory cache is module-global and requests run
+    in a threadpool, so the get/evict/set sequence is lock-guarded:
+    without it, two concurrent searches race
+    `next(iter(_file_cache))` against an insert and one dies with
+    'dictionary changed size during iteration' (seen live
+    2026-12-04 16:48 as a Studio workflow-selection failure).
+
+    Between memory and the hash sits the SQLite sidecar
+    (provenance_hash_db): same (path, mtime_ns, size) key, persisted
+    across restarts, so a rebuild re-hashes only files that actually
+    changed (including files whose old in-memory entries were evicted
+    or lost to a restart). It stores exactly what this function would
+    have computed — sha256 plus embedded record — so a hit and a
+    miss are indistinguishable downstream. A miss falls through to
+    the real hash + embed read, which is then stored in BOTH tiers."""
     key = (str(path), mtime_ns, size)
     global _file_cache_bytes
     with _file_cache_lock:
         hit = _file_cache.get(key)
         if hit is not None:
             return hit
+    disk = _hash_db.get(key[0], key[1], key[2])
+    if disk is not None:
+        facts = disk
+    else:
         facts = (_sha256_file(path), read_embedded_record(path))
+        _hash_db.put(key[0], key[1], key[2], facts[0], facts[1])
+    with _file_cache_lock:
         nbytes = _entry_bytes(facts)
         # Evict oldest-first until BOTH caps admit the new entry.
         # The byte total is a running counter, so eviction is
@@ -315,6 +332,7 @@ def _assemble(entries_iter) -> tuple:
     for bank, abspath, rel, mtime_ns, size in entries_iter:
         total = (total + _entry_digest(abspath, mtime_ns, size)) % (1 << 256)
         nfiles += 1
+        _hash_db.note_seen(abspath)
         sha, embedded = _file_facts(abspath, mtime_ns, size)
         if sha is None:
             continue
@@ -377,6 +395,7 @@ def _do_refresh(roots) -> dict:
     t0 = time.time()
     fingerprint, index = _build_fresh(roots)
     _publish(fingerprint, index, time.time() - t0)
+    _hash_db.end_refresh()
     summary = current_summary()
     return summary if summary is not None else {"indexed": 0, "files": 0,
                                                  "seconds": 0.0}
