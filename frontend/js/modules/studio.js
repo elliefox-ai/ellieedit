@@ -510,14 +510,15 @@ function panelHTML() {
               <span class="st-rock-chevs" aria-hidden="true"><span>▲</span><span>▼</span></span>
               <span class="st-rock-hint">hold 1s, drag ↕</span>
             </div>
-            <div class="st-lorahead"><label>LoRAs <span data-id="lcount"></span></label><button data-id="lorapop" title="Open the LoRA inspector — full names, paths and big sliders">⤢ Inspect</button></div>
-            <div class="st-loraui" data-id="loraui"></div>
+            <!-- Presets ABOVE the LoRAs section (2026-12-09, S3 reorder) -->
             <label>Presets</label>
             <select data-id="preset-pick"><option value="">Presets…</option></select>
             <div class="st-row2" style="margin-top:6px">
               <button data-id="preset-save" title="Save current form as a preset">💾 Save preset</button>
               <button data-id="preset-del" title="Delete the selected preset">🗑 Delete</button>
             </div>
+            <div class="st-lorahead"><label>LoRAs <span data-id="lcount"></span></label><button data-id="lorapop" title="Open the LoRA inspector — full names, paths and big sliders">⤢ Inspect</button></div>
+            <div class="st-loraui" data-id="loraui"></div>
             <label style="margin-top:14px">Composition</label>
             <button data-id="reuse" style="width:100%" title="Apply the working image's generation settings to this form">↺ Load settings from working image</button>
             <label style="margin-top:14px"><input type="checkbox" data-id="save-all" style="width:auto"> save all outputs to gallery</label>
