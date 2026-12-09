@@ -289,3 +289,65 @@ export function groupByDate(items) {
   if (undated.length) out.push({ day: null, items: undated.map(r => r.f) });
   return out;
 }
+
+// ── Review mode (keyboard-first batch review, 2026-12-09) ──────────────
+// Pure helpers for the dupe tab's review mode: keymap, focus stepping,
+// and the session progress line. No DOM, no verdict mutation — dupe.js
+// owns the state and the actual setVerdict/commitAndNext calls.
+export const REVIEW_KEYMAP = [
+  ['g', 'keep (marked member advances)'],
+  ['b', 'reject (marked member advances)'],
+  ['u', 'unmark — or defer if unmarked'],
+  ['j/↓', 'next member'],
+  ['k/↑', 'previous member'],
+  ['Enter/c', 'commit & next family'],
+  ['d', 'defer the rest, commit, skip'],
+  ['Esc', 'exit review mode'],
+];
+
+export const REVIEW_HINT_TEXT = REVIEW_KEYMAP
+  .map(([k, v]) => `${k} ${v}`)
+  .join(' · ');
+
+// Key → review action. Lowercase single letters; Enter and 'c' both
+// commit. Returns null for anything unbound (mode ignores it).
+export function reviewAction(key) {
+  switch (key) {
+    case 'g': case 'G': return 'keep';
+    case 'b': case 'B': return 'reject';
+    case 'u': case 'U': return 'unmark';
+    case 'j': case 'J': case 'ArrowDown': return 'next';
+    case 'k': case 'K': case 'ArrowUp': return 'prev';
+    case 'Enter': case 'c': case 'C': return 'commit';
+    case 'd': case 'D': return 'defer-skip';
+    default: return null;
+  }
+}
+
+// Move the review focus within [0, members.length-1]; never wraps (a
+// long stack should stop at its ends, not teleport).
+export function reviewStep(members, idx, dir) {
+  const n = Array.isArray(members) ? members.length : 0;
+  if (!n) return 0;
+  return Math.max(0, Math.min(n - 1, (idx || 0) + (dir >= 0 ? 1 : -1)));
+}
+
+// After a g/b/u mark, land on the next unhandled member (nearest below
+// the marked index, wrapping once; -1 input tolerated → first unhandled).
+export function nextReviewFocus(members, verdicts, fromIdx) {
+  const n = Array.isArray(members) ? members.length : 0;
+  if (!n) return 0;
+  const start = fromIdx == null ? -1 : fromIdx;
+  for (let s = 1; s <= n; s++) {
+    const i = ((start + s) % n + n) % n;
+    if (!verdicts[members[i].path]) return i;
+  }
+  // everything handled → stay put (clamped)
+  return Math.max(0, Math.min(n - 1, start));
+}
+
+// "12/57 resolved this session" — kept/rejected/melded commits count;
+// seen counts distinct families opened this session.
+export function reviewProgressText(resolved, seen) {
+  return `${resolved}/${seen} resolved this session`;
+}
