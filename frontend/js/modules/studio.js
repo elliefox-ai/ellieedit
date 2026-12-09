@@ -117,6 +117,9 @@ function panelHTML() {
     .st-lrow.armed { border-color: #b39ae0; background: #1d1d33; }
     .st-lrow .rn { flex: 1; min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .st-lrow.parked .rn { color: #c9b97a; }
+    /* S4 (2026-12-09): the row's secondary folder line — small, dimmed,
+       never competes with the basename. */
+    .st-lrow .rn .rdir { font-size: 10px; color: #6c6c8e; }
     .st-lrow .str { font-size: 11px; color: #b39ae0; background: #161628; border-radius: 4px; padding: 2px 6px; }
     .st-lrow button { background: none; border: 1px solid #4a4a6c; color: #8a8aaa; border-radius: 6px;
       font-size: 12px; min-width: 38px; min-height: 34px; cursor: pointer; }
@@ -2353,8 +2356,16 @@ export function mountStudio(panel, jobbar) {
         const pinnedA = pins.active.get(n), pinnedS = pins.suspended.has(n);
         const rn = document.createElement('span');
         rn.className = 'rn';
-        rn.textContent = (pinnedA !== undefined ? '📌 ' : pinnedS ? '⏸ ' : '') +
-          n.replace(/\\/g, '/').split('/').slice(1).join('/') || n;
+        // S4 (2026-12-09): the FILENAME is the identifying part — the
+        // folder context already lives in the folder tree (root header +
+        // sub chips), so the row shows the basename prominently and the
+        // full path stays in the tooltip. A subfolder (root/sub/file)
+        // still gets a small secondary folder line so two same-named
+        // files in different subfolders are distinguishable.
+        const dirPart = n.replace(/\\/g, '/').split('/').slice(1, -1).join('/');
+        rn.innerHTML = (pinnedA !== undefined ? '📌 ' : pinnedS ? '⏸ ' : '') +
+          esc(n.replace(/\\/g, '/').split('/').pop().replace(/\.safetensors$/i, '')) +
+          (dirPart ? ` <span class="rdir">${esc(dirPart)}</span>` : '');
         rn.title = n;
         row.appendChild(rn);
         if (pinnedA !== undefined || pinnedS) {
