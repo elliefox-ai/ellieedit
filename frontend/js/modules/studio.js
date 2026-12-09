@@ -756,6 +756,12 @@ export function mountStudio(panel, jobbar) {
     sizeLayer(secondary, fW, fH);
   }
   window.addEventListener('resize', fitFrame);
+  // S2 (2026-12-09): returning to the tab sometimes left the frame sized
+  // for the PREVIOUS image (layout settled while hidden, or the last load
+  // listener fired against a stale clientHeight). Re-fit on refocus using
+  // the existing fitFrame — never a duplicate sizing routine.
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) fitFrame(); });
+  window.addEventListener('focus', fitFrame);
 
   function applyZoom() {
     const t = zoomScale === 1 ? '' : `translate(${zoomTx}px, ${zoomTy}px) scale(${zoomScale})`;
