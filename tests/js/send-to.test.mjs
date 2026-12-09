@@ -149,3 +149,27 @@ test('planSend: unknown tab, validation errors and gate refusals all stay on the
   assert.ok(planSend({ target: 'foxden', urls: [G] }, { available, receivers: rx2 }).route);
   assert.deepEqual(seen, ['foxden']);
 });
+
+test('L12 (2026-12-09): library source never carries a gallery path to Studio', () => {
+  // Library files live under LIBRARY_ROOT; their provenance path must NOT
+  // become the store path (Studio loads store paths via /api/gallery/file
+  // and would report "file not found"). Instead the payload arrives
+  // path-less, so Studio binds the bytes via /api/filters/store.
+  const lib = planSend({
+    target: 'studio', source: 'Library',
+    urls: ['/api/library/file?path=tag%2Fshot.png'],
+    names: ['shot.png'],
+    provenance: { kind: 'library', paths: ['tag/shot.png'] },
+  }, { available: ['gallery', 'studio'] });
+  assert.equal(lib.route.target, 'studio');
+  assert.equal(lib.route.events[0].detail.path, undefined);
+  assert.equal(lib.route.events[0].detail.source, 'Library');
+  // Gallery sends keep their jailed rel path (unchanged behavior).
+  const gal = planSend({
+    target: 'studio', source: 'Gallery',
+    urls: ['/api/gallery/file?path=sub%2Fa.png'],
+    names: ['a.png'],
+    provenance: { kind: 'gallery', paths: ['sub/a.png'] },
+  }, { available: ['gallery', 'studio'] });
+  assert.equal(gal.route.events[0].detail.path, 'sub/a.png');
+});

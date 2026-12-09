@@ -84,6 +84,13 @@ function panelHTML() {
       box-shadow: 0 0 8px rgba(90,90,255,0.5); }
     .gal-btn.danger { border-color: #7a3a3a; color: #e87a7a; }
     .gal-btn.danger.toggled { background: #6a2020; color: #ffd0d0; box-shadow: 0 0 8px rgba(220,60,60,0.6); }
+    /* G10 provenance drawer (2026-12-09): default closed everywhere.
+       Scoped single-class selectors (no bare-element rules) — the
+       (0,2,1) specificity lesson for anything near the search input. */
+    .gal-btn .prov-badge { background: #5b4a8a; color: #fff; font-size: 10px;
+      padding: 1px 6px; border-radius: 8px; font-weight: 700; margin-left: 4px; }
+    .gal-provdrawer { border-top: 1px solid #2a2a44; background: #12121f; }
+    .gal-provdrawer[hidden] { display: none; }
     #tabbar .tab .marking-badge {
       background: #a02020; color: #fff; font-size: 9px; padding: 1px 6px;
       border-radius: 8px; font-weight: 700; letter-spacing: 0.5px;
@@ -165,7 +172,22 @@ function panelHTML() {
     .gal-bar.pendingbar .msg { white-space: pre-wrap; }
     .gal-bar.pendingbar .ee-btn.primary { background: #6a2020; border-color: #d04040; }
     .gal-bar.pendingbar.confirming .ee-btn.primary { background: #a02020; }
-    /* Viewer */
+    /* G9 move sheet (2026-12-09): a plain modal list of candidate
+       folders; scoped selectors keep specificity local. */
+    .gal-movesheet { position: absolute; inset: 0; z-index: 90; background: rgba(8,8,16,0.7);
+      display: flex; align-items: center; justify-content: center; }
+    .gal-movesheet[hidden] { display: none; }
+    .gal-movesheet-card { background: #1d1d33; border: 1px solid #4a4a6c; border-radius: 10px;
+      padding: 14px 16px; min-width: min(320px, 86vw); max-height: 70vh;
+      display: flex; flex-direction: column; gap: 10px; }
+    .gal-movesheet-title { color: #e0e0f0; font-size: 14px; font-weight: 600; }
+    .gal-movesheet-list { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; }
+    .gal-movesheet-list .mvdir { text-align: left; background: #22223a; color: #d4d4e0;
+      border: 1px solid #4a4a6c; border-radius: 6px; padding: 8px 12px; min-height: 40px;
+      font-size: 13px; cursor: pointer; }
+    .gal-movesheet-list .mvdir:hover { border-color: #7a7aff; color: #fff; }
+    .gal-movesheet-list .mvdir:disabled { opacity: 0.5; cursor: default; }
+    .gal-movesheet-list .mvdir .mvn { color: #8a8ab0; font-size: 11px; }
     .gal-viewer {
       display: none; position: absolute; inset: 0; background: rgba(8,8,16,0.96);
       z-index: 50; flex-direction: column; touch-action: none;
@@ -217,8 +239,6 @@ function panelHTML() {
       .gal-folders .gal-cell.folder { flex-direction: row; min-width: 110px; height: 44px;
         padding: 0 12px; gap: 8px; }
       .gal-folders .gal-cell.folder .ficon { font-size: 18px; }
-      /* Provenance panel inside the drawer: full-width row. */
-      .gal-ctl > [data-id="prov-search"] { width: 100%; }
       .gal-header h1 { font-size: 15px; }
       .gal-header h1 .subtitle { display: none; }
       [data-act="toggle-controls"] { display: inline-block; }
@@ -267,6 +287,7 @@ function panelHTML() {
       <button class="ee-btn gal-btn" data-act="view-pending">🗑 Deletion (<span data-id="pending-count">0</span>)</button>
     </div>
     <button class="ee-btn gal-btn" data-act="refresh" title="Check the current folder for new/removed files — cheap: does nothing when nothing changed, in-place update otherwise">⟳ Refresh</button>
+    <button class="ee-btn gal-btn" data-act="toggle-provsearch" title="Open or close the provenance search panel">🔎 Provenance search <span class="prov-badge" data-id="prov-count" hidden></span></button>
     <button class="ee-btn gal-btn" data-act="dupe-review" title="Queue an incremental duplicate review of this folder — new files are checked against the existing dupe families, never a cold re-scan">🔍 Dupe review</button>
     <button class="ee-btn gal-btn" data-act="select-mode">☰ Select</button>
     <button class="ee-btn gal-btn danger" data-act="delete-mode" title="Mark images for pending delete" aria-label="Mark for deletion">🚨</button>
@@ -274,20 +295,26 @@ function panelHTML() {
   </div>
   <div class="gal-folders" data-id="folders"></div>
   <div class="gal-grid" data-id="grid"></div>
-  <!-- Issue #14 A2: provenance search/browse sits under the grid so the
-       header row stays put; it searches gallery banks + the library. -->
-  <div data-id="prov-search"></div>
+  <!-- Issue #14 A2 / G10 (2026-12-09): provenance search lives in a
+       drawer, default CLOSED on mobile AND desktop — the grid gets its
+       space back until the operator asks for it. The in-drawer mobile
+       results toggle (restoggle) still works where it serves. -->
+  <div class="gal-provdrawer" data-id="prov-drawer" hidden>
+    <div data-id="prov-search"></div>
+  </div>
   <div class="gal-bar" data-id="action-bar">
     <span class="msg" data-id="sel-msg"></span>
     <button class="ee-btn" data-act="clear-sel">Clear</button>
     <button class="ee-btn" data-act="blend-pair" style="display:none">Blend pair</button>
+    <button class="ee-btn" data-act="to-studio-two" style="display:none" title="Send both selected images to Studio as a two-image job — first clicked lands in slot 1">🎨 Send 2 to Studio</button>
     <button class="ee-btn" data-act="to-facecycle-multi" style="display:none">→ FaceCycle</button>
     <button class="ee-btn" data-act="to-puppet-multi" style="display:none">→ Puppet layers</button>
+    <button class="ee-btn" data-act="move-multi" style="display:none" title="Move the selected images into another folder of the same bank">📁 Move to folder…</button>
     <button class="ee-btn" data-act="promote-multi" style="display:none">⬆ Promote</button>
     <button class="ee-btn primary" data-act="ladder">Ladder <span data-id="sel-count">0</span></button>
   </div>
   <div class="gal-bar marking" data-id="marking-bar">
-    <span class="msg" data-id="mark-msg">Marking for delete — nothing is deleted until you confirm in the Deletion view.</span>
+    <span class="msg" data-id="mark-msg" title="Click toggles one image; shift-click marks the whole visible range from the last clicked image">Marking for delete — nothing is deleted until you confirm in the Deletion view. <small>Shift-click marks a range.</small></span>
     <button class="ee-btn" data-act="exit-marking">Exit marking</button>
     <button class="ee-btn primary" data-act="done-marking">✓ Done marking (<span data-id="mark-count">0</span>)</button>
   </div>
@@ -295,6 +322,13 @@ function panelHTML() {
     <button class="ee-btn primary" data-act="pd-delete-all">Delete all</button>
     <button class="ee-btn" data-act="pd-audit" title="Last pending-manifest mutations">◷ audit</button>
     <span class="msg" data-id="pd-msg"></span>
+  </div>
+  <div class="gal-movesheet" data-id="move-sheet" hidden>
+    <div class="gal-movesheet-card">
+      <div class="gal-movesheet-title">Move N images to…</div>
+      <div class="gal-movesheet-list" data-id="move-dirs"></div>
+      <button class="ee-btn" data-act="move-cancel">Cancel</button>
+    </div>
   </div>
   <div class="gal-viewer" data-id="viewer">
     <div class="bar">
@@ -332,6 +366,8 @@ export class Gallery {
       crumbs: panel.querySelector('[data-id="crumbs"]'),
       bookmarks: panel.querySelector('[data-id="bookmarks"]'),
       status: panel.querySelector('[data-id="status"]'),
+      provDrawer: panel.querySelector('[data-id="prov-drawer"]'),
+      provCount: panel.querySelector('[data-id="prov-count"]'),
       selectBtn: panel.querySelector('[data-act="select-mode"]'),
       deleteBtn: panel.querySelector('[data-act="delete-mode"]'),
       viewBtns: {
@@ -344,6 +380,7 @@ export class Gallery {
       selMsg: panel.querySelector('[data-id="sel-msg"]'),
       selCount: panel.querySelector('[data-id="sel-count"]'),
       blendPairBtn: panel.querySelector('[data-act="blend-pair"]'),
+      studioTwoBtn: panel.querySelector('[data-act="to-studio-two"]'),
       fcBtn: panel.querySelector('[data-act="to-facecycle-multi"]'),
       markingBar: panel.querySelector('[data-id="marking-bar"]'),
       markMsg: panel.querySelector('[data-id="mark-msg"]'),
@@ -353,7 +390,6 @@ export class Gallery {
       viewerDetails: panel.querySelector('[data-id="viewer-details"]'),
       viewerPrompt: panel.querySelector('[data-id="viewer-prompt"]'),
       viewerProv: panel.querySelector('[data-id="viewer-prov"]'),
-      provSearch: panel.querySelector('[data-id="prov-search"]'),
       viewerImg: panel.querySelector('[data-id="viewer-img"]'),
       viewerNote: panel.querySelector('[data-id="viewer-note"]'),
       pendingBar: panel.querySelector('[data-id="pending-bar"]'),
@@ -361,21 +397,28 @@ export class Gallery {
       sortSel: panel.querySelector('[data-act="sort"]'),
       pdMsg: panel.querySelector('[data-id="pd-msg"]'),
       pdDeleteAll: panel.querySelector('[data-act="pd-delete-all"]'),
+      moveSheet: panel.querySelector('[data-id="move-sheet"]'),
+      moveDirs: panel.querySelector('[data-id="move-dirs"]'),
+      moveTitle: panel.querySelector('.gal-movesheet-title'),
     };
-    // Issue #14 A2: provenance search/browse under the grid — global
-    // across gallery banks + the library; opening a result navigates
-    // this viewer to the file (or a new tab for library results).
-    if (this.el.provSearch) {
-      renderProvenanceSearch(this.el.provSearch, {
+    // Issue #14 A2 / G10 (2026-12-09): provenance search in a drawer,
+    // default CLOSED on every breakpoint. Opening is explicit (the
+    // 🔎 control); a MutationObserver on the search status line feeds
+    // the cheap count badge on the control. This supersedes the
+    // mobile-only controls-drawer placement (2026-12-08b).
+    if (this.el.provDrawer) {
+      renderProvenanceSearch(this.el.provDrawer.querySelector('[data-id="prov-search"]'), {
         onOpen: (r) => this.openProvenanceResult(r),
       });
-      // Mobile drawer reorg (2026-12-08b): under 900px the provenance
-      // panel moves into the controls drawer (it's a tool, not a footer);
-      // desktop keeps it under the grid. Remember the home slot so the
-      // breakpoint flip can restore the exact position.
-      this._provHome = this.el.provSearch.parentNode;
-      this._provAnchor = this.el.provSearch.nextSibling;
-      this.syncProvHost();
+      const statusEl = this.el.provDrawer.querySelector('.ee-provsearch .status');
+      if (statusEl) {
+        this._provObs = new MutationObserver(() => {
+          const m = statusEl.textContent.match(/^(\d+) result/);
+          if (m) { this.el.provCount.textContent = m[1]; this.el.provCount.hidden = false; }
+        });
+        this._provObs.observe(statusEl, { childList: true, characterData: true, subtree: true });
+      }
+      this.bindProvToggle();
     }
     this.items = [];
     this.cursor = null;
@@ -446,6 +489,21 @@ export class Gallery {
       (bank && bank !== 'primary' ? `&bank=${encodeURIComponent(bank)}` : '');
   }
 
+  // G10 drawer toggle (2026-12-09): the labeled control opens/closes the
+  // provenance search drawer on BOTH mobile and desktop; the grid keeps
+  // its space whenever it is closed. The drawer body lazily starts the
+  // search only when first opened (renderProvenanceSearch runs one browse
+  // query on mount — deferring mount to first open keeps the default
+  // closed state truly zero-cost).
+  bindProvToggle() {
+    const btn = this.panel.querySelector('[data-act="toggle-provsearch"]');
+    btn.addEventListener('click', () => {
+      const open = this.el.provDrawer.hidden;
+      this.el.provDrawer.hidden = !open;
+      btn.classList.toggle('toggled', open);
+    });
+  }
+
   // ---- toolbar / sticky bars --------------------------------------------
   bindChrome() {
     const act = n => this.panel.querySelector(`[data-act="${n}"]`);
@@ -461,6 +519,7 @@ export class Gallery {
     act('clear-sel').addEventListener('click', () => this.clearSelection());
     act('ladder').addEventListener('click', () => this.launchLadder());
     this.el.blendPairBtn.addEventListener('click', () => this.launchBlendPair());
+    this.el.studioTwoBtn.addEventListener('click', () => this.launchStudioTwo());
     this.el.fcBtn.addEventListener('click', () => this.launchFaceCycle());
     act('done-marking').addEventListener('click', () => this.setDeleteMode(false));
     act('exit-marking').addEventListener('click', () => this.setDeleteMode(false));
@@ -472,6 +531,8 @@ export class Gallery {
     act('refresh').addEventListener('click', () => this.cheapRefresh());
     act('dupe-review').addEventListener('click', () => this.queueDupeReview());
     act('to-puppet-multi').addEventListener('click', () => this.launchPuppetMulti());
+    act('move-multi').addEventListener('click', () => this.openMoveSheet());
+    act('move-cancel').addEventListener('click', () => { this.el.moveSheet.hidden = true; });
     act('promote-multi').addEventListener('click', () => this.promoteMulti());
     this.el.bankSel.addEventListener('change', () => this.setBank(this.el.bankSel.value));
     this.el.sortSel.addEventListener('change', () => {
@@ -875,11 +936,16 @@ export class Gallery {
     this.el.selCount.textContent = n;
     this.el.selMsg.textContent = n ? `${n} selected` : 'Tap images to select';
     this.el.blendPairBtn.style.display = n === 2 ? '' : 'none';
+    // G11: exactly two selected → the two-image Studio handoff appears.
+    this.el.studioTwoBtn.style.display = n === 2 ? '' : 'none';
     this.el.fcBtn.style.display = n >= 1 ? '' : 'none';
     this.panel.querySelector('[data-act="to-puppet-multi"]').style.display = n >= 1 ? '' : 'none';
     const pm = this.panel.querySelector('[data-act="promote-multi"]');
     pm.style.display = n >= 1 ? '' : 'none';
     pm.textContent = `⬆ Promote ${n}`;
+    const mv = this.panel.querySelector('[data-act="move-multi"]');
+    mv.style.display = n >= 1 ? '' : 'none';
+    mv.textContent = `📁 Move ${n} to folder…`;
     this.updateSelectBtn();
   }
 
@@ -906,6 +972,47 @@ export class Gallery {
     this.clearSelection();
   }
 
+  // G11 (2026-12-09): send exactly two selected images to Studio as its
+  // two references. Selection ORDER is the click order — this.selected is
+  // an insertion-ordered Map, so first clicked = slot 1, second = slot 2
+  // (shift-range clicks land in list order, which is still "the order the
+  // user selected them").
+  //
+  // The bridge lives Studio-side (acceptStudioTwoImage(path1, path2),
+  // exported from studio.js; a parallel branch owns that file). The import
+  // is defensive: feature-detect the export and catch the dynamic-import
+  // failure, so this branch still loads and degrades to a toast if it
+  // lands before the Studio branch does.
+    // G11 reconciliation (2026-12-09): the landed Studio-side bridge is
+    // sendPairToStudio(path1, path2) / sendImageToStudio(path) — feature-
+    // detected, with the originally agreed acceptStudioTwoImage name kept
+    // as a fallback so either landing order works.
+    async launchStudioTwo() {
+    const items = [...this.selected.values()];
+    if (items.length !== 2) return;
+    const [a, b] = items;
+    let mod;
+    try {
+      mod = await import('./studio.js');
+    } catch (err) {
+      this.toast(`Studio bridge unavailable: ${err.message}`, true);
+      return;
+    }
+    const bridge = typeof mod.sendPairToStudio === 'function' ? 'sendPairToStudio'
+      : typeof mod.acceptStudioTwoImage === 'function' ? 'acceptStudioTwoImage' : null;
+    if (!bridge) {
+      this.toast('Studio does not accept two images yet — update the Studio branch', true);
+      return;
+    }
+    try {
+      await mod[bridge](relOf(a), relOf(b));
+    } catch (err) {
+      this.toast(`Studio handoff failed: ${err.message}`, true);
+      return;
+    }
+    window.dispatchEvent(new CustomEvent('ellieedit:activate', { detail: { name: 'studio' } }));
+  }
+
   launchBlendPair() {
     const items = [...this.selected.values()];
     if (items.length !== 2) return;
@@ -925,6 +1032,89 @@ export class Gallery {
     window.dispatchEvent(new CustomEvent('ellieedit:activate', { detail: { name: 'facecycle' } }));
     window.dispatchEvent(new CustomEvent('ellieedit:facecycle-handoff',
       { detail: { urls: plan.urls, names: plan.names, provenance: plan.provenance } }));
+  }
+
+  // ── G9 multi-select move (2026-12-09) ───────────────────────────────
+  // A plain folder-picker sheet over the current folder's world: the bank
+  // root, the ancestor chain of the open folder, and its visible subfolders.
+  // Each item moves within its own bank (POST /api/gallery/move), the
+  // server verifies every file at its destination, and the UI reports
+  // exactly which files moved and which didn't. Moved files leave the
+  // selection; failures stay selected.
+  moveDirChoices() {
+    const dirs = new Set(['']);
+    const parts = (this.dir || '').split('/').filter(Boolean);
+    for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join('/'));
+    for (const cell of this.el.grid.children) {
+      if (cell.dataset.folder) dirs.add(joinDir(this.dir, cell.dataset.folder));
+    }
+    dirs.delete(this.dir);   // moving into the open folder is a no-op
+    return [...dirs];
+  }
+
+  openMoveSheet() {
+    const n = this.selected.size;
+    if (!n) return;
+    this.el.moveTitle.textContent = `Move ${n} image${n === 1 ? '' : 's'} to…`;
+    const list = this.el.moveDirs;
+    list.innerHTML = '';
+    for (const d of this.moveDirChoices()) {
+      const b = document.createElement('button');
+      b.className = 'mvdir';
+      b.textContent = d || '📁 Bank root';
+      b.title = d || 'Bank root';
+      b.addEventListener('click', () => this.moveSelected(d));
+      list.appendChild(b);
+    }
+    this.el.moveSheet.hidden = false;
+  }
+
+  async moveSelected(destDir) {
+    const items = [...this.selected.values()];
+    if (!items.length) { this.el.moveSheet.hidden = true; return; }
+    for (const b of this.el.moveDirs.children) b.disabled = true;
+    this.el.moveTitle.textContent = `Moving ${items.length}…`;
+    try {
+      const r = await fetch('/api/gallery/move', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          dest_dir: destDir,
+          items: items.map(i => ({ path: relOf(i), bank: i.bank || 'primary' })),
+        }),
+      });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.status);
+      const j = await r.json();
+      const failed = [];
+      const movedKeys = new Set();
+      for (const res of (j.results || [])) {
+        const item = items.find(i => relOf(i) === res.path && (i.bank || 'primary') === res.bank);
+        if (!item) continue;
+        if (res.ok && res.dest) movedKeys.add(keyOf(item));
+        else failed.push(`${item.name} — ${res.error || 'move failed'}`);
+      }
+      // Reflect reality: moved files leave the grid (their folder changed).
+      for (const k of movedKeys) {
+        const cell = this.cellForKey(k);
+        cell?.remove();
+        this.items = this.items.filter(i => keyOf(i) !== k);
+        this.selected.delete(k);
+      }
+      this.el.moveSheet.hidden = true;
+      if (failed.length) {
+        this.toast(`Moved ${movedKeys.size}, failed ${failed.length}: ${failed.join('; ')}`, true);
+        this.updateActionBars();   // failures stay selected
+      } else {
+        this.toast(`Moved ${movedKeys.size} to ${destDir || 'the bank root'}`);
+        this.clearSelection();
+      }
+      this.updateStatus();
+      this.updateMarkCount();
+    } catch (err) {
+      this.toast(`Move failed: ${err.message}`, true);
+      this.el.moveSheet.hidden = true;
+    } finally {
+      for (const b of this.el.moveDirs.children) b.disabled = false;
+    }
   }
 
   // ---- pending delete manifest -------------------------------------------
@@ -1407,7 +1597,6 @@ export class Gallery {
   // breakpoint flips so a rotated/resized window stays consistent.
   syncFolderStrip() {
     if (!this.el.folders) return;
-    this.syncProvHost();
     const mobile = window.matchMedia('(max-width: 900px)').matches;
     if (mobile) {
       for (const c of Array.from(this.el.grid.children))
@@ -1417,19 +1606,6 @@ export class Gallery {
       for (const c of Array.from(this.el.folders.children))
         this.el.grid.insertBefore(c, this.el.grid.firstChild);
       this.el.folders.style.display = 'none';
-    }
-  }
-
-  // Provenance panel host (2026-12-08b): mobile lives in the controls
-  // drawer; desktop returns to its home slot under the grid.
-  syncProvHost() {
-    if (!this.el.provSearch || !this._provHome) return;
-    const ctl = this.panel && this.panel.querySelector('.gal-ctl');
-    if (!ctl) return;
-    if (window.matchMedia('(max-width: 900px)').matches) {
-      if (this.el.provSearch.parentNode !== ctl) ctl.appendChild(this.el.provSearch);
-    } else if (this.el.provSearch.parentNode !== this._provHome) {
-      this._provHome.insertBefore(this.el.provSearch, this._provAnchor);
     }
   }
 

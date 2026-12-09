@@ -111,8 +111,14 @@ export function routeSend(detail) {
   if (target === 'studio') {
     // Stage 3 unified verb: "set as working image". First url wins; the
     // provenance path (a jailed gallery rel path) is what the store keeps.
+    // L12 (2026-12-09): library files live under LIBRARY_ROOT, NOT a
+    // gallery bank — their provenance path would be stored and then
+    // loaded via /api/gallery/file ("file not found"). Omit the path for
+    // library-source payloads so Studio takes its path-less binding
+    // route (fetch the /api/library/file url → /api/filters/store),
+    // exactly like Puppet composite exports.
     const d = { url: urls[0], name: names[0], source: source || 'Gallery' };
-    if (provenance && Array.isArray(provenance.paths) && provenance.paths[0]) d.path = provenance.paths[0];
+    if (source !== 'Library' && provenance && Array.isArray(provenance.paths) && provenance.paths[0]) d.path = provenance.paths[0];
     if (recipe) d.recipe = recipe;
     return { target, label, events: [{ type: 'ellieedit:studio-set-working', detail: d }] };
   }

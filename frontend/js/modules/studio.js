@@ -117,6 +117,9 @@ function panelHTML() {
     .st-lrow.armed { border-color: #b39ae0; background: #1d1d33; }
     .st-lrow .rn { flex: 1; min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .st-lrow.parked .rn { color: #c9b97a; }
+    /* S4 (2026-12-09): the row's secondary folder line — small, dimmed,
+       never competes with the basename. */
+    .st-lrow .rn .rdir { font-size: 10px; color: #6c6c8e; }
     .st-lrow .str { font-size: 11px; color: #b39ae0; background: #161628; border-radius: 4px; padding: 2px 6px; }
     .st-lrow button { background: none; border: 1px solid #4a4a6c; color: #8a8aaa; border-radius: 6px;
       font-size: 12px; min-width: 38px; min-height: 34px; cursor: pointer; }
@@ -256,20 +259,9 @@ function panelHTML() {
     .st-genfab .inner { position: relative; width: 62px; height: 62px; border-radius: 50%; background: #5b4a8a;
       display: grid; place-items: center; font-size: 11.5px; line-height: 1.2; text-align: center; }
     .st-genfab.running .inner { background: #3a2a5a; }
-    .st-bottomhandle { position: fixed; left: 50%; bottom: env(safe-area-inset-bottom, 0px); transform: translateX(-50%); z-index: 96; display: none;
-      background: rgba(22,22,40,.9); border: 1px solid #4a4a6c; border-bottom: 0; border-radius: 12px 12px 0 0;
-      color: #8a8aaa; font-size: 11px; padding: 6px 26px 8px; min-height: 44px; letter-spacing: .08em;
-      transition: bottom .25s ease; }
-    /* Candidates tab follows the drawer (2026-11-29): when the drawer is
-       open the tab rides 8px above its top edge instead of sitting
-       fixed at the bottom on top of the drawer's .ov-actions buttons.
-       The lift is applied by syncBottomHandle() in JS (see below) from
-       the drawer's actual rendered height — never a fixed 45vh, since a
-       short drawer (few candidates) is much shorter than its max-height.
-       The bottom transition matches the drawer's .25s slide so the tab
-       travels with it; translateX(-50%) centering is untouched. */
-    .st-root.st-immersive .st-bottomhandle { display: block; }
-    .st-bottomhandle .grip { display: block; width: 44px; height: 4px; border-radius: 2px; background: #4a4a6c; margin: 0 auto 5px; }
+    .st-bottomhandle { display: none; }
+    /* The candidates tab lives in the drawer header (S1, 2026-12-09) —
+       the old fixed floating tab and its JS-follow behavior are gone. */
     /* Immersive prompt drawer (2026-11-18): the rail — and its prompt
        fields — is hidden in fullscreen, so the prompt lives in a
        bottom-left pop-out. Toggle and drawer exist only in immersive. */
@@ -284,10 +276,21 @@ function panelHTML() {
     .st-promptdrawer textarea { width: 100%; box-sizing: border-box; min-height: 90px; resize: vertical; }
     .st-promptdrawer .st-pd-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: #8a8aaa; }
     .st-promptdrawer .st-pd-head button { min-height: 44px; min-width: 44px; }
+    /* Candidates drawer (2026-12-09, S1 rework): the CANDIDATES button IS
+       the drawer's header — it sits at the top of the drawer, in flow,
+       and moves with it; it never floats over the candidate strip or the
+       save actions. The body (candidates + save bar) expands below the
+       header only while .open is set; closed, just the header shows. */
     .st-candoverlay { position: fixed; left: 0; right: 0; bottom: 0; z-index: 95; background: rgba(18,18,31,.97);
-      border-top: 1px solid #4a4a6c; padding: 14px 20px 18px; transform: translateY(105%); transition: transform .25s ease;
-      max-height: 45vh; overflow-y: auto; }
-    .st-candoverlay.open { transform: translateY(0); }
+      border-top: 1px solid #4a4a6c; padding: 0 20px; display: none; }
+    .st-root.st-immersive .st-candoverlay { display: block; }
+    .st-candoverlay .ov-head { display: flex; align-items: center; gap: 12px; padding: 10px 0; }
+    .st-candoverlay .ov-head .st-bottomhandle { position: static; transform: none; min-height: 44px;
+      font-size: 11px; letter-spacing: .08em; padding: 6px 18px; background: #161628;
+      border: 1px solid #4a4a6c; border-radius: 10px; color: #8a8aaa; flex: 0 0 auto; }
+    .st-candoverlay .ov-head .note { font-size: 11px; color: #6c6c8e; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .st-candoverlay .ov-body { display: none; max-height: 45vh; overflow-y: auto; padding-bottom: 18px; }
+    .st-candoverlay.open .ov-body { display: block; }
     .st-candoverlay .ov-actions { display: flex; gap: 8px; margin-top: 12px; }
     .st-candoverlay .ov-actions button { flex: 1; font-size: 12.5px; min-height: 44px; min-width: 0; }
     /* LoRA inspector overlay (2026-11-16): the same bottom-sheet pattern
@@ -303,6 +306,10 @@ function panelHTML() {
     .st-loraoverlay [data-id="loraovbody"] { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
     .st-lovctl { position: sticky; top: 0; z-index: 2; background: rgba(18,18,31,.98); padding: 8px 0 6px;
       display: flex; flex-direction: column; gap: 6px; }
+    /* S7 (2026-12-09): compact sort select in the inspector header —
+       inline with the title row, never expands the header stack.
+       Specificity >= (0,2,1) per the input-width rule. */
+    .st-root select.st-lovsort { width: auto; flex: 0 0 auto; font-size: 11px; padding: 4px 8px; min-height: 30px; border-radius: 6px; }
     .st-lovctl .st-chip { min-height: 30px; padding: 4px 9px; }
     /* Generation history overlay (2026-11-27): the same bottom-sheet
        pattern as the LoRA inspector — the stack as a list, oldest
@@ -375,6 +382,10 @@ function panelHTML() {
         <button data-c="before">Before</button>
         <button data-c="split">Split</button>
       </div>
+      <!-- Pin Current (2026-12-09, S6): pins the viewed render as the
+           Before-side baseline. Persists per workflow family in
+           localStorage; the button toggles to Unpin. -->
+      <button data-id="pinbase" title="Pin the current image as the Before baseline for this workflow" hidden>📌 Pin</button>
       <button data-id="history" title="Generation history — view, re-base, or step back through the stack">🕘 History</button>
       <button data-id="paste" title="Paste an image from the clipboard as the working image">📋 Paste</button>
       <button data-id="copy" title="Copy the working image to the clipboard (downloads if clipboard is unavailable)">⧉ Copy</button>
@@ -506,14 +517,15 @@ function panelHTML() {
               <span class="st-rock-chevs" aria-hidden="true"><span>▲</span><span>▼</span></span>
               <span class="st-rock-hint">hold 1s, drag ↕</span>
             </div>
-            <div class="st-lorahead"><label>LoRAs <span data-id="lcount"></span></label><button data-id="lorapop" title="Open the LoRA inspector — full names, paths and big sliders">⤢ Inspect</button></div>
-            <div class="st-loraui" data-id="loraui"></div>
+            <!-- Presets ABOVE the LoRAs section (2026-12-09, S3 reorder) -->
             <label>Presets</label>
             <select data-id="preset-pick"><option value="">Presets…</option></select>
             <div class="st-row2" style="margin-top:6px">
               <button data-id="preset-save" title="Save current form as a preset">💾 Save preset</button>
               <button data-id="preset-del" title="Delete the selected preset">🗑 Delete</button>
             </div>
+            <div class="st-lorahead"><label>LoRAs <span data-id="lcount"></span></label><button data-id="lorapop" title="Open the LoRA inspector — full names, paths and big sliders">⤢ Inspect</button></div>
+            <div class="st-loraui" data-id="loraui"></div>
             <label style="margin-top:14px">Composition</label>
             <button data-id="reuse" style="width:100%" title="Apply the working image's generation settings to this form">↺ Load settings from working image</button>
             <label style="margin-top:14px"><input type="checkbox" data-id="save-all" style="width:auto"> save all outputs to gallery</label>
@@ -589,22 +601,30 @@ function panelHTML() {
       <div class="st-pd-head"><span>Prompt</span><button data-id="promptdrawer-close" title="Close prompt drawer">✕</button></div>
       <textarea data-id="promptdrawer-text" rows="4" placeholder="describe the image…"></textarea>
     </div>
-    <button class="st-bottomhandle" data-id="bottomhandle"><span class="grip"></span>CANDIDATES ▴</button>
     <div class="st-candoverlay" data-id="candoverlay">
-      <div class="st-striphead">
-        <h2>Candidates</h2>
+      <div class="ov-head">
+        <button class="st-bottomhandle" data-id="bottomhandle">CANDIDATES ▴</button>
         <span class="note">nothing auto-saves — <em>next run overwrites unretrieved candidates</em></span>
       </div>
-      <div class="st-cands" data-id="ovcands"></div>
-      <div class="ov-actions st-savebar">
-        <button data-save="over" title="Save over the original file">Save over</button>
-        <button data-save="new" title="Save as a new file">Save new</button>
-        <button data-save="library" title="Save to Library">📚 Library</button>
+      <div class="ov-body">
+        <div class="st-cands" data-id="ovcands"></div>
+        <div class="ov-actions st-savebar">
+          <button data-save="over" title="Save over the original file">Save over</button>
+          <button data-save="new" title="Save as a new file">Save new</button>
+          <button data-save="library" title="Save to Library">📚 Library</button>
+        </div>
       </div>
     </div>
     <div class="st-loraoverlay" data-id="loraoverlay">
       <div class="st-striphead">
         <h2>LoRA inspector</h2>
+        <!-- S7 (2026-12-09): compact Name/Date sort, default Name. Date
+             sorts pinned-first by first-seen order (the listing data
+             carries no mtime); everything else falls back to Name. -->
+        <select class="st-lovsort" data-id="lovsort" aria-label="Sort order">
+          <option value="name">Sort: Name</option>
+          <option value="date">Sort: Date</option>
+        </select>
         <button class="ee-btn" data-id="loraclose">✕ Close</button>
       </div>
       <span class="st-hintline">Full names, full paths, big sliders — active and paused pins first, then everything else. Same pins as the tray.</span>
@@ -630,6 +650,7 @@ export function mountStudio(panel, jobbar) {
   const $ = id => panel.querySelector(`[data-id="${id}"]`);
   const el = Object.fromEntries(['chip', 'chip-name', 'chip-chain', 'clear', 'fit', 'imm',
     'history', 'paste', 'copy', 'historyoverlay', 'histbody', 'histback', 'histclose', 'historyline',
+    'pinbase',
     'canvasarea', 'frame', 'img-a', 'wrap-b', 'img-b', 'maskview', 'cmpbar', 'cmpdiv',
     'strip', 'cands', 'wf', 'segrow', 'seg-model', 'seg-model-lab', 'seg-edit', 'prompt', 'promptmode', 'prompt-wrap', 'motley-wrap',
     'motley-mode', 'motley-genre', 'motley-count', 'motley-seed', 'motley-reroll', 'motley-preview',
@@ -640,7 +661,7 @@ export function mountStudio(panel, jobbar) {
     'mask', 'mask-paint', 'mask-erase', 'brush', 'mask-clear', 'mask-undo', 'mask-hide', 'mask-last',
     'mstatus',
     'provtable', 'parentchain', 'runbtn', 'edgetab', 'genfab', 'fabring', 'fabinner',
-    'bottomhandle', 'candoverlay', 'ovcands', 'loraoverlay', 'loraovbody', 'loraclose',
+    'bottomhandle', 'candoverlay', 'ovcands', 'loraoverlay', 'loraovbody', 'loraclose', 'lovsort',
     'promptfab', 'promptdrawer', 'promptdrawer-text', 'promptdrawer-close',
     'toast', 'toasttext'].map(k => [k, $(k)]));
 
@@ -751,6 +772,12 @@ export function mountStudio(panel, jobbar) {
     sizeLayer(secondary, fW, fH);
   }
   window.addEventListener('resize', fitFrame);
+  // S2 (2026-12-09): returning to the tab sometimes left the frame sized
+  // for the PREVIOUS image (layout settled while hidden, or the last load
+  // listener fired against a stale clientHeight). Re-fit on refocus using
+  // the existing fitFrame — never a duplicate sizing routine.
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) fitFrame(); });
+  window.addEventListener('focus', fitFrame);
 
   function applyZoom() {
     const t = zoomScale === 1 ? '' : `translate(${zoomTx}px, ${zoomTy}px) scale(${zoomScale})`;
@@ -783,12 +810,61 @@ export function mountStudio(panel, jobbar) {
     applyZoom();
   }
 
+  // ── Pin Current baseline (2026-12-09, S6) ──
+  // One pinned baseline for the Before side, keyed to the current workflow
+  // family+composed id and persisted in localStorage (survives reload;
+  // the URL is rebuilt from the stored server path on demand). Pinned
+  // baseline survives new renders; Before/Split compare against it instead
+  // of the stack's previous entry while it is active for this workflow.
+  const PIN_KEY_PREFIX = 'ellieedit.studio.baseline.';
+  let pin = null;              // { key, path, url } | null
+  const pinKey = () => `${el.wf.value}/${composeWorkflow()}`;
+  function loadPinForCurrentWf() {
+    try {
+      const raw = localStorage.getItem(PIN_KEY_PREFIX + el.wf.value);
+      if (!raw) { if (pin) { pin = null; syncPinBtn(); } return; }
+      const saved = JSON.parse(raw);
+      if (!saved || typeof saved.path !== 'string' || !saved.path) return;
+      if (pin && pin.path === saved.path && pin.key === saved.key) { syncPinBtn(); return; }
+      pin = { key: saved.key, path: saved.path, url: galleryFileUrl(saved.path) };
+    } catch { /* corrupt slot ignored */ }
+    syncPinBtn();
+  }
+  function savePin(entry) {
+    pin = { key: pinKey(), path: entry.path, url: entry.url };
+    try { localStorage.setItem(PIN_KEY_PREFIX + el.wf.value,
+      JSON.stringify({ key: pin.key, path: pin.path })); } catch { /* session-only then */ }
+    syncPinBtn(); showCurrent();
+    say(`pinned baseline: ${entry.name || entry.path}`);
+  }
+  function unpin() {
+    pin = null;
+    try { localStorage.removeItem(PIN_KEY_PREFIX + el.wf.value); } catch { /* ignore */ }
+    syncPinBtn(); showCurrent();
+    say('baseline unpinned');
+  }
+  function syncPinBtn() {
+    el.pinbase.hidden = !stack;
+    el.pinbase.textContent = pin ? '📌 Unpin' : '📌 Pin';
+    el.pinbase.title = pin ? `Unpin baseline (${pin.path.split('/').pop()})`
+      : 'Pin the current image as the Before baseline for this workflow';
+  }
+  el.pinbase.addEventListener('click', () => {
+    if (pin) { unpin(); return; }
+    const entry = (previewed && previewed.path) ? previewed
+      : (stack && current(stack) && current(stack).path) ? current(stack) : null;
+    if (!entry || !entry.path) { say('nothing pinnable — view a render with a server path first', true); return; }
+    savePin(entry);
+  });
+  el.wf.addEventListener('change', loadPinForCurrentWf);
+
   function showCurrent() {
     const s = stack;
     previewUrl = null;
     if (!s) {
       el.frame.hidden = true;
       el.canvasarea.classList.remove('has-image');
+      syncPinBtn();
       updateSaveButtons();
       return;
     }
@@ -796,7 +872,9 @@ export function mountStudio(panel, jobbar) {
     if (s.idx === 0) compareOn = false;
     el.frame.hidden = false;
     el.canvasarea.classList.add('has-image');
-    el['img-a'].src = prev.url;
+    // Pinned baseline (S6): while active for this workflow, the Before
+    // side shows the pinned image, not the stack's previous entry.
+    el['img-a'].src = (pin && pin.key === pinKey() && s.idx > 0) ? pin.url : prev.url;
     el['img-b'].src = cur.url;
     // Fit after load: fitting synchronously here reads the previous
     // image's dimensions (or nothing — the new image hasn't loaded),
@@ -1663,9 +1741,6 @@ export function mountStudio(panel, jobbar) {
     el.strip.classList.toggle('st-running', busy);
     // Save-all button: disabled while no candidate has a server path.
     el.saveall.disabled = !list.some(c => c.path);
-    // Rebuilding the strip can change the drawer height while it is open
-    // (candidates added/removed) — re-derive the tab position from it.
-    syncBottomHandle();
   }
 
   // ── generate: batch N = N sequential runs, one candidate set ──
@@ -2068,7 +2143,29 @@ export function mountStudio(panel, jobbar) {
                            moss: 'moss', zengorestyle: '_Flux2Klein' };
   const loraUI = { q: '', auto: true, root: null, sub: null, openRoot: null,
                    openActive: true, openPaused: false, ovQ: '',
-                   ovStatus: 'all', ovRoot: null };
+                   ovStatus: 'all', ovRoot: null, ovSort: 'name' };
+  // S7 (2026-12-09): inspector sort. The /config listing is bare strings —
+  // the backend scan deliberately stats nothing (the per-entry stat was the
+  // DrvFs tax) — so no file mtime exists in the listing data, and there is
+  // no manifest either. Date therefore sorts by FIRST-SEEN: the pins Set
+  // preserves insertion order, so pinned loras come first, oldest pin
+  // first; everything unpinned keeps Name order after them. Default Name.
+  const loraFirstSeenIndex = name => {
+    const a = [...pins.active.keys()].indexOf(name);
+    if (a >= 0) return a;
+    const s = [...pins.suspended.keys()].indexOf(name);
+    return s >= 0 ? 1000 + s : Infinity;
+  };
+  const sortLoraNames = list => {
+    if (loraUI.ovSort === 'date') {
+      return [...list].sort((x, y) => {
+        const fx = loraFirstSeenIndex(x), fy = loraFirstSeenIndex(y);
+        if (fx !== fy) return fx - fy;
+        return x.localeCompare(y);
+      });
+    }
+    return [...list].sort((x, y) => x.localeCompare(y));
+  };
   const loraRootOf = n => (/[\\/]/.test(n) ? n.replace(/\\/g, '/').split('/')[0] : '(root)');
   const loraSubOf = n => { const p = n.replace(/\\/g, '/').split('/'); return p.length > 2 ? p[1] : null; };
   const loraDefFolder = () => LORA_WF_FOLDER[el.wf.value] || null;
@@ -2292,8 +2389,16 @@ export function mountStudio(panel, jobbar) {
         const pinnedA = pins.active.get(n), pinnedS = pins.suspended.has(n);
         const rn = document.createElement('span');
         rn.className = 'rn';
-        rn.textContent = (pinnedA !== undefined ? '📌 ' : pinnedS ? '⏸ ' : '') +
-          n.replace(/\\/g, '/').split('/').slice(1).join('/') || n;
+        // S4 (2026-12-09): the FILENAME is the identifying part — the
+        // folder context already lives in the folder tree (root header +
+        // sub chips), so the row shows the basename prominently and the
+        // full path stays in the tooltip. A subfolder (root/sub/file)
+        // still gets a small secondary folder line so two same-named
+        // files in different subfolders are distinguishable.
+        const dirPart = n.replace(/\\/g, '/').split('/').slice(1, -1).join('/');
+        rn.innerHTML = (pinnedA !== undefined ? '📌 ' : pinnedS ? '⏸ ' : '') +
+          esc(n.replace(/\\/g, '/').split('/').pop().replace(/\.safetensors$/i, '')) +
+          (dirPart ? ` <span class="rdir">${esc(dirPart)}</span>` : '');
         rn.title = n;
         row.appendChild(rn);
         if (pinnedA !== undefined || pinnedS) {
@@ -2470,19 +2575,19 @@ export function mountStudio(panel, jobbar) {
     // ACTIVE — pinned and on; PAUSED — pinned but suspended. Both come
     // first (pins keep their order), regardless of folder grouping below.
     if (st === 'all' || st === 'active') {
-      const list = [...pins.active.keys()].filter(matches);
+      const list = sortLoraNames([...pins.active.keys()].filter(matches));
       if (list.length) { section('act', `ACTIVE — ${list.length}`); for (const n of list) body.appendChild(lovRow(n)); }
     }
     if (st === 'all' || st === 'paused') {
-      const list = [...pins.suspended.keys()].filter(matches);
+      const list = sortLoraNames([...pins.suspended.keys()].filter(matches));
       if (list.length) { section('pau', `PAUSED — ${list.length}`); for (const n of list) body.appendChild(lovRow(n)); }
     }
     // NOT PINNED — everything else, grouped by workflow folder
     // (default folder first), capped per folder; search narrows.
     if (st === 'all' || st === 'off') {
       for (const root of roots) {
-        const inF = allLoras.filter(n => loraRootOf(n) === root && matches(n) &&
-          !pins.active.has(n) && !pins.suspended.has(n));
+        const inF = sortLoraNames(allLoras.filter(n => loraRootOf(n) === root && matches(n) &&
+          !pins.active.has(n) && !pins.suspended.has(n)));
         if (!inF.length) continue;
         section('', `${root} — ${inF.length} not pinned`);
         for (const n of inF.slice(0, 100)) body.appendChild(lovRow(n));
@@ -2592,16 +2697,22 @@ export function mountStudio(panel, jobbar) {
       ...(curCaps().scale_mode ? { scale_mode: scaleMode } : {}),
     });
   }
-  // A provenance recipe carries the *concrete* workflow id (e.g.
-  // klein-4b-edit); the form only offers families. Derive the family +
-  // model + mode from the id so ReUse restores the workflow too
-  // (studio eval §4). Returns null when the id isn't in the families map.
+  // Derive family + model from a concrete workflow id (see applyState).
+  // ROLE (2026-12-09, S5): provenance records carry only the concrete id —
+  // never an explicit Generate/Edit flag — and the klein family shares ONE
+  // id between gen and edit (denoise-gated self-edit), so for such ids the
+  // record genuinely cannot say which mode produced the image. Role is
+  // 'edit' only when the id matches an edit graph DISTINCT from its gen
+  // graph (moss-edit); 'gen' when it uniquely matches a gen graph; null
+  // when ambiguous or unknown. applyState leaves the current mode untouched
+  // on null — never assume.
   function deriveWorkflow(id) {
     for (const [fam, fd] of Object.entries(FAMILY_MODELS)) {
       const models = (fd && fd.models) || {};
       for (const [model, mv] of Object.entries(models)) {
-        if (mv && mv.gen === id) return { family: fam, model, edit: false };
-        if (mv && mv.edit === id) return { family: fam, model, edit: true };
+        if (mv && mv.gen === id && mv.edit !== id) return { family: fam, model, role: 'gen' };
+        if (mv && mv.edit === id && mv.gen !== id) return { family: fam, model, role: 'edit' };
+        if (mv && mv.gen === id && mv.edit === id) return { family: fam, model, role: null };
       }
     }
     return null;
@@ -2613,22 +2724,28 @@ export function mountStudio(panel, jobbar) {
       let matched = false;
       if (dw && [...el.wf.options].some(o => o.value === dw.family)) {
         el.wf.value = dw.family;
-        wfModel = dw.model; wfEdit = dw.edit;
+        wfModel = dw.model;
+        // S5 (2026-12-09): the record's id identifies the ROLE only when it
+        // distinguishes gen from edit. Ambiguous (klein shared ids) or
+        // unknown -> the user's current Generate/Edit choice stands, never
+        // overridden by a guess. A distinct edit graph (moss-edit) still
+        // selects Edit mode.
+        if (dw.role === 'edit') wfEdit = true;
+        else if (dw.role === 'gen') wfEdit = false;
         matched = true;
       } else if ([...el.wf.options].some(o => o.value === st.workflow && !o.disabled)) {
         el.wf.value = st.workflow;
         matched = true;
       }
       if (matched) {
-        // A saved model/mode (from _last or a preset) wins over the
-        // derived default — but only when it names a real model of this
-        // family, and edit only when that model has an edit graph
-        // (studio wishlist §6a). Without one, the derive/first-model
-        // default stands (old states).
+        // A saved model (from _last or a preset) wins over the derived
+        // default — but only when it names a real model of this family;
+        // an explicit edit:true in the saved state selects Edit only when
+        // that model has an edit graph (studio wishlist §6a).
         const v = familyVariants();
         if (st.model && v && v[st.model]) {
           wfModel = st.model;
-          wfEdit = st.edit === true && !!(v[st.model].edit);
+          if (st.edit === true) wfEdit = !!(v[st.model].edit);
         }
         saveFamilyState(); renderVariants();
       }
@@ -3016,45 +3133,37 @@ export function mountStudio(panel, jobbar) {
   }
 
   // ── fullscreen (immersive) mode ──
-  // Candidates tab follows the drawer (2026-11-29): when the drawer is
-  // open the tab rides 8px above the drawer's top edge, so it never
-  // overlaps drawer content (notably the .ov-actions buttons) and never
-  // touches the drawer's border. The lift is derived from the drawer's
-  // actual rendered height (offsetHeight — content height capped at the
-  // 45vh max-height, so a short drawer lifts the tab only a short way),
-  // never a fixed value. Closed, the inline bottom is cleared and the
-  // CSS default (env(safe-area-inset-bottom)) applies again. The .25s
-  // bottom transition on .st-bottomhandle matches the drawer's slide, so
-  // the tab travels with it instead of jumping.
-  const TAB_DRAWER_GAP = 8;   // px between the open tab and the drawer top
-  function syncBottomHandle() {
-    if (el.candoverlay.classList.contains('open')) {
-      el.bottomhandle.style.bottom = `${el.candoverlay.offsetHeight + TAB_DRAWER_GAP}px`;
-    } else {
-      el.bottomhandle.style.bottom = '';
-    }
+  // Candidates drawer (S1, 2026-12-09): the CANDIDATES button is the
+  // drawer's in-flow header (see .st-candoverlay .ov-head) — it always
+  // sits at the top of the drawer and moves with it, so it can never
+  // cover the candidates or the save actions. Toggling just expands /
+  // collapses the drawer BODY below the header; the label arrow tracks
+  // the state. The old fixed floating tab + JS height-following
+  // (syncBottomHandle) are gone entirely.
+  function syncCandHead() {
+    el.bottomhandle.textContent = el.candoverlay.classList.contains('open')
+      ? 'CANDIDATES ▾' : 'CANDIDATES ▴';
   }
   function setImmersive(on) {
     root.classList.toggle('st-immersive', on);
     el.imm.textContent = on ? '⧉ Expanded' : '⛶ Fullscreen';
-    if (!on) { el.candoverlay.classList.remove('open'); el.loraoverlay.classList.remove('open'); el.historyoverlay.classList.remove('open'); el.promptdrawer.classList.remove('open'); syncBottomHandle(); }
+    if (!on) { el.candoverlay.classList.remove('open'); el.loraoverlay.classList.remove('open'); el.historyoverlay.classList.remove('open'); el.promptdrawer.classList.remove('open'); syncCandHead(); }
     else fitFrame();
   }
   el.imm.addEventListener('click', () => setImmersive(!root.classList.contains('st-immersive')));
   el.edgetab.addEventListener('click', () => setImmersive(false));   // the ONLY way back — always visible
-  el.bottomhandle.addEventListener('click', () => { el.candoverlay.classList.toggle('open'); syncBottomHandle(); });
+  el.bottomhandle.addEventListener('click', () => { el.candoverlay.classList.toggle('open'); syncCandHead(); });
   el.candoverlay.addEventListener('click', e => {
-    if (e.target === el.candoverlay) { el.candoverlay.classList.remove('open'); syncBottomHandle(); }
+    if (e.target === el.candoverlay) { el.candoverlay.classList.remove('open'); syncCandHead(); }
   });
-  // The drawer's height changes without a toggle — viewport resize, and
-  // renderCandidates() rebuilding the strip while it is open — so re-derive
-  // the tab position then too. A ResizeObserver on the drawer covers the
-  // remaining cases (candidate images loading in, content reflowing).
-  window.addEventListener('resize', syncBottomHandle);
-  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(syncBottomHandle).observe(el.candoverlay);
   // LoRA inspector overlay: same bottom-sheet open/close as the
   // candidates overlay (button, ✕, backdrop tap).
   el.lorapop.addEventListener('click', () => { renderLoraOverlay(); el.loraoverlay.classList.add('open'); });
+  // S7: sort select — re-render only while the inspector is open.
+  el.lovsort.addEventListener('change', () => {
+    loraUI.ovSort = el.lovsort.value === 'date' ? 'date' : 'name';
+    if (el.loraoverlay.classList.contains('open')) renderLoraOverlay();
+  });
   el.loraclose.addEventListener('click', () => el.loraoverlay.classList.remove('open'));
   el.loraoverlay.addEventListener('click', e => {
     if (e.target === el.loraoverlay) el.loraoverlay.classList.remove('open');
@@ -3190,7 +3299,7 @@ export function mountStudio(panel, jobbar) {
   function openOverlayInImmersive() {
     if (!root.classList.contains('st-immersive')) return;
     el.candoverlay.classList.add('open');
-    syncBottomHandle();
+    syncCandHead();
   }
   function setFabProgress(frac, label) {
     el.fabring.style.setProperty('--p', frac > 0 ? `${Math.round(frac * 100)}%` : '0%');
@@ -3228,11 +3337,72 @@ export function mountStudio(panel, jobbar) {
     }
   });
 
+  // ── Gallery pair bridge (G11, 2026-12-09) ── registered into the
+  // module-level export sendPairToStudio. Precedence: (a) current composed
+  // workflow already two-image (caps.refs >= 2) → keep it; (b) the current
+  // family has a two-image variant → switch the model toggle; (c) first
+  // available two-image workflow in config order wins. Slots: image1 →
+  // working image (reference 1) via the existing send-to mechanism,
+  // image2 → the Reference 2 slot (a gallery path, fetched into the slot
+  // like a picked File).
+  async function acceptPairFromGallery(path1, path2) {
+    if (!path1) return false;
+    const twoOf = id => ((capsOf(id).refs || 0) >= 2) ? id : null;
+    let target = null;
+    if (twoOf(composeWorkflow())) {
+      target = { keep: true };                                  // (a)
+    } else {
+      const v = familyVariants() || {};
+      for (const [model, mv] of Object.entries(v)) {            // (b) same family
+        if (twoOf(mv.gen) || twoOf(mv.edit)) { target = { family: el.wf.value, model }; break; }
+      }
+      if (!target) {
+        for (const w of wfDefs) {                               // (c) config order
+          if (!w.available || !twoOf(w.id)) continue;
+          let found = null;                                     // resolve id → family+model
+          for (const [fam, fd] of Object.entries(FAMILY_MODELS)) {
+            for (const [model, mv] of Object.entries((fd && fd.models) || {})) {
+              if (mv && (mv.gen === w.id || mv.edit === w.id)) { found = { family: fam, model }; break; }
+            }
+            if (found) break;
+          }
+          target = found || { family: w.family || w.id, model: null };
+          break;
+        }
+      }
+      if (!target) { toast('no two-image workflow available for the pair', true); return false; }
+      if ([...el.wf.options].some(o => o.value === target.family && !o.disabled)) {
+        el.wf.value = target.family;
+        restoreFamilyState();
+        const v2 = familyVariants();
+        if (target.model && v2 && v2[target.model]) wfModel = target.model;
+        saveFamilyState(); renderVariants();
+        if (loraUI.auto) loraUI.openRoot = null;
+        renderLoras();
+      } else {
+        toast(`cannot switch to ${target.family} — unavailable`, true);
+        return false;
+      }
+    }
+    // Slots: image 1 becomes the working image (reference 1), image 2 the
+    // Reference 2 slot.
+    try {
+      const blob = await (await fetch(galleryFileUrl(path2))).blob();
+      setRef2({ file: new File([blob], path2.split('/').pop(), { type: blob.type || 'image/png' }),
+                name: path2.split('/').pop(), url: URL.createObjectURL(blob) });
+    } catch (err) { toast(`reference 2 fetch failed: ${err.message}`, true); return false; }
+    sendImageToStudio(path1);
+    say(`pair received: working image + reference 2 (${target.keep ? 'workflow kept' : 'switched to a two-image workflow'})`);
+    return true;
+  }
+  _pairBridge = acceptPairFromGallery;
+
   // ── first paint: everything configures exactly ONCE, at mount. No
   // activation-event config reload — the store + session state survive
   // tab switches (chunk-A structural fix). ──
   (async () => {
     await loadConfig();
+    loadPinForCurrentWf();   // after config: the pin is keyed to the family
     loadMaskModels();   // after loadConfig: the /config families map is its fallback
     const last = await loadPresets();
     if (last) applyState(last);
@@ -3253,3 +3423,37 @@ registerModule({
   order: 0,
   mount: (panel, jobbar) => mountStudio(panel, jobbar),
 });
+
+// ── Gallery → Studio bridge (2026-12-09, G11) ──
+// The Gallery agent sends ONE or TWO images to Studio without editing
+// studio.js's internals: these module-level exports delegate into the
+// mounted instance via a registry mountStudio fills at mount.
+//
+//   sendImageToStudio(path, name)  — single image: reuses the EXISTING
+//     send-to mechanism (ellieedit:studio-set-working), so the working
+//     image flow is unchanged for Gallery's current single-image send.
+//   sendPairToStudio(path1, path2) — two images. Precedence chain:
+//     (a) Studio's current composed workflow already takes two images
+//         (caps.refs >= 2) → keep it; images go to the working image
+//         (reference 1) and Reference 2.
+//     (b) else the current FAMILY has a two-image variant (e.g. klein
+//         9b-v2) → switch the model toggle to it, same slots.
+//     (c) else switch to the first family (config order) that has a
+//         two-image workflow, same slots.
+//     The single-image slot uses the same path event as above; Reference
+//     2 accepts a gallery path by fetching its bytes into the slot.
+//
+// Both return false when Studio is not mounted (nothing to bridge into).
+let _pairBridge = null;   // set by mountStudio: async (path1, path2) => boolean
+export async function sendImageToStudio(path, name) {
+  if (!path) return false;
+  window.dispatchEvent(new CustomEvent('ellieedit:studio-set-working',
+    { detail: { path, name, source: 'gallery' } }));
+  return true;
+}
+export async function sendPairToStudio(path1, path2) {
+  if (_pairBridge) return _pairBridge(path1, path2);
+  // Studio not mounted (or pre-bridge build): degrade to the single-image
+  // send — the first image becomes the working image, the second is lost.
+  return sendImageToStudio(path1);
+}

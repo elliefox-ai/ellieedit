@@ -553,3 +553,58 @@ def test_list_dirs_only_subdir(client):
     assert j["subdirs"] == []
     assert [n["name"] for n in j["names"]] == ["c.png"]
     assert j["items"] == []
+
+
+# ---- G9 multi-select move (2026-12-09) --------------------------------------
+
+def _move_png_bytes():
+    buf = io.BytesIO()
+    Image.new("RGB", (10, 10)).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def test_move_happy_path_and_verify(client):
+    r = client.post("/api/gallery/move", json={
+        "dest_dir": "sub", "items": [{"path": "a.png"}]})
+    assert r.status_code == 200
+    j = r.json()
+    assert j["moved"] == 1
+    assert j["results"][0]["ok"] is True
+    assert j["results"][0]["dest"] == "sub/a.png"
+    root = gallery_mod.GALLERY_ROOT
+    assert (root / "sub" / "a.png").is_file()          # verified destination
+    assert not (root / "a.png").exists()               # move, not copy
+
+
+def test_move_collision_gets_suffix(client):
+    (gallery_mod.GALLERY_ROOT / "sub").mkdir(exist_ok=True)
+    (gallery_mod.GALLERY_ROOT / "sub" / "a.png").write_bytes(_move_png_bytes())
+    r = client.post("/api/gallery/move", json={
+        "dest_dir": "sub", "items": [{"path": "a.png"}]})
+    assert r.json()["results"][0]["dest"] == "sub/a-1.png"
+    assert (gallery_mod.GALLERY_ROOT / "sub" / "a-1.png").is_file()
+
+
+def test_move_missing_source_reports_per_file(client):
+    r = client.post("/api/gallery/move", json={
+        "dest_dir": "sub", "items": [{"path": "a.png"}, {"path": "gone.png"}]})
+    j = r.json()
+    assert j["moved"] == 1
+    assert j["results"][1]["ok"] is False
+    assert "not found" in j["results"][1]["error"]
+
+
+def test_move_dest_escape_rejected(client):
+    r = client.post("/api/gallery/move", json={
+        "dest_dir": "../outside", "items": [{"path": "a.png"}]})
+    assert r.status_code == 200
+    res = r.json()["results"][0]
+    assert res["ok"] is False
+    assert "escapes" in res["error"]
+    assert (gallery_mod.GALLERY_ROOT / "a.png").is_file()   # untouched
+
+
+def test_move_empty_selection_noop(client):
+    r = client.post("/api/gallery/move", json={"dest_dir": "sub", "items": []})
+    assert r.status_code == 200
+    assert r.json()["moved"] == 0

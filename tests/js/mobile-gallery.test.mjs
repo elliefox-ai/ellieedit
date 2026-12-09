@@ -132,19 +132,20 @@ test('finding 12 (2026-12-08b): mobile header tightens gap + padding under 900px
   assert.match(m, /\.gal-header \{ gap: 4px; padding: 8px 12px; \}/);
 });
 
-test('finding 13 (2026-12-08b): provenance panel joins the controls drawer under 900px', () => {
-  // Mobile: panel moves into .gal-ctl (a tool, not a footer); desktop
-  // restores to its home slot under the grid via the remembered anchor.
-  assert.match(gallery, /syncProvHost\(\) \{/);
-  assert.match(gallery, /this\._provHome = this\.el\.provSearch\.parentNode;/);
-  assert.match(gallery, /this\._provAnchor = this\.el\.provSearch\.nextSibling;/);
-  assert.match(gallery, /if \(this\.el\.provSearch\.parentNode !== ctl\) ctl\.appendChild\(this\.el\.provSearch\);/);
-  assert.match(gallery, /this\._provHome\.insertBefore\(this\.el\.provSearch, this\._provAnchor\);/);
-  // Re-syncs on the same breakpoint flip as the folder strip.
-  assert.match(gallery, /this\.syncProvHost\(\);\s*\n\s*const mobile = window\.matchMedia/);
-  // Full-width inside the drawer, mobile-only.
-  const m = mobile('js/modules/gallery.js');
-  assert.match(m, /\.gal-ctl > \[data-id="prov-search"\] \{ width: 100%; \}/);
+test('finding 13 (2026-12-09 G10): provenance search is a drawer, default CLOSED on both breakpoints', () => {
+  // Supersedes the 2026-12-08b mobile-only placement (syncProvHost is gone).
+  assert.doesNotMatch(gallery, /syncProvHost/);
+  // The drawer host sits under the grid, hidden by default, on every breakpoint.
+  assert.match(gallery, /<div class="gal-provdrawer" data-id="prov-drawer" hidden>/);
+  assert.match(gallery, /\.gal-provdrawer\[hidden\] \{ display: none; \}/);
+  // Opened only via the labeled control; toggle class + drawer flip together.
+  assert.match(gallery, /data-act="toggle-provsearch"/);
+  assert.match(gallery, /🔎 Provenance search/);
+  assert.match(gallery, /this\.el\.provDrawer\.hidden = !open;/);
+  // A cheap count badge on the control, fed from the search status line.
+  assert.match(gallery, /data-id="prov-count" hidden/);
+  // The mobile results toggle stays intact inside the drawer.
+  assert.match(prov, /className = 'restoggle'/);
 });
 
 test('finding 14 (2026-12-08c): back-chip nav replaces the crumb trail on mobile', () => {
