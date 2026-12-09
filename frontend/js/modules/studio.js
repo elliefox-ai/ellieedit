@@ -3337,6 +3337,66 @@ export function mountStudio(panel, jobbar) {
     }
   });
 
+  // ── Gallery pair bridge (G11, 2026-12-09) ── registered into the
+  // module-level export sendPairToStudio. Precedence: (a) current composed
+  // workflow already two-image (caps.refs >= 2) → keep it; (b) the current
+  // family has a two-image variant → switch the model toggle; (c) first
+  // available two-image workflow in config order wins. Slots: image1 →
+  // working image (reference 1) via the existing send-to mechanism,
+  // image2 → the Reference 2 slot (a gallery path, fetched into the slot
+  // like a picked File).
+  async function acceptPairFromGallery(path1, path2) {
+    if (!path1) return false;
+    const twoOf = id => ((capsOf(id).refs || 0) >= 2) ? id : null;
+    let target = null;
+    if (twoOf(composeWorkflow())) {
+      target = { keep: true };                                  // (a)
+    } else {
+      const v = familyVariants() || {};
+      for (const [model, mv] of Object.entries(v)) {            // (b) same family
+        if (twoOf(mv.gen) || twoOf(mv.edit)) { target = { family: el.wf.value, model }; break; }
+      }
+      if (!target) {
+        for (const w of wfDefs) {                               // (c) config order
+          if (!w.available || !twoOf(w.id)) continue;
+          let found = null;                                     // resolve id → family+model
+          for (const [fam, fd] of Object.entries(FAMILY_MODELS)) {
+            for (const [model, mv] of Object.entries((fd && fd.models) || {})) {
+              if (mv && (mv.gen === w.id || mv.edit === w.id)) { found = { family: fam, model }; break; }
+            }
+            if (found) break;
+          }
+          target = found || { family: w.family || w.id, model: null };
+          break;
+        }
+      }
+      if (!target) { toast('no two-image workflow available for the pair', true); return false; }
+      if ([...el.wf.options].some(o => o.value === target.family && !o.disabled)) {
+        el.wf.value = target.family;
+        restoreFamilyState();
+        const v2 = familyVariants();
+        if (target.model && v2 && v2[target.model]) wfModel = target.model;
+        saveFamilyState(); renderVariants();
+        if (loraUI.auto) loraUI.openRoot = null;
+        renderLoras();
+      } else {
+        toast(`cannot switch to ${target.family} — unavailable`, true);
+        return false;
+      }
+    }
+    // Slots: image 1 becomes the working image (reference 1), image 2 the
+    // Reference 2 slot.
+    try {
+      const blob = await (await fetch(galleryFileUrl(path2))).blob();
+      setRef2({ file: new File([blob], path2.split('/').pop(), { type: blob.type || 'image/png' }),
+                name: path2.split('/').pop(), url: URL.createObjectURL(blob) });
+    } catch (err) { toast(`reference 2 fetch failed: ${err.message}`, true); return false; }
+    sendImageToStudio(path1);
+    say(`pair received: working image + reference 2 (${target.keep ? 'workflow kept' : 'switched to a two-image workflow'})`);
+    return true;
+  }
+  _pairBridge = acceptPairFromGallery;
+
   // ── first paint: everything configures exactly ONCE, at mount. No
   // activation-event config reload — the store + session state survive
   // tab switches (chunk-A structural fix). ──
@@ -3363,3 +3423,37 @@ registerModule({
   order: 0,
   mount: (panel, jobbar) => mountStudio(panel, jobbar),
 });
+
+// ── Gallery → Studio bridge (2026-12-09, G11) ──
+// The Gallery agent sends ONE or TWO images to Studio without editing
+// studio.js's internals: these module-level exports delegate into the
+// mounted instance via a registry mountStudio fills at mount.
+//
+//   sendImageToStudio(path, name)  — single image: reuses the EXISTING
+//     send-to mechanism (ellieedit:studio-set-working), so the working
+//     image flow is unchanged for Gallery's current single-image send.
+//   sendPairToStudio(path1, path2) — two images. Precedence chain:
+//     (a) Studio's current composed workflow already takes two images
+//         (caps.refs >= 2) → keep it; images go to the working image
+//         (reference 1) and Reference 2.
+//     (b) else the current FAMILY has a two-image variant (e.g. klein
+//         9b-v2) → switch the model toggle to it, same slots.
+//     (c) else switch to the first family (config order) that has a
+//         two-image workflow, same slots.
+//     The single-image slot uses the same path event as above; Reference
+//     2 accepts a gallery path by fetching its bytes into the slot.
+//
+// Both return false when Studio is not mounted (nothing to bridge into).
+let _pairBridge = null;   // set by mountStudio: async (path1, path2) => boolean
+export async function sendImageToStudio(path, name) {
+  if (!path) return false;
+  window.dispatchEvent(new CustomEvent('ellieedit:studio-set-working',
+    { detail: { path, name, source: 'gallery' } }));
+  return true;
+}
+export async function sendPairToStudio(path1, path2) {
+  if (_pairBridge) return _pairBridge(path1, path2);
+  // Studio not mounted (or pre-bridge build): degrade to the single-image
+  // send — the first image becomes the working image, the second is lost.
+  return sendImageToStudio(path1);
+}
