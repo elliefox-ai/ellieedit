@@ -306,6 +306,10 @@ function panelHTML() {
     .st-loraoverlay [data-id="loraovbody"] { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
     .st-lovctl { position: sticky; top: 0; z-index: 2; background: rgba(18,18,31,.98); padding: 8px 0 6px;
       display: flex; flex-direction: column; gap: 6px; }
+    /* S7 (2026-12-09): compact sort select in the inspector header —
+       inline with the title row, never expands the header stack.
+       Specificity >= (0,2,1) per the input-width rule. */
+    .st-root select.st-lovsort { width: auto; flex: 0 0 auto; font-size: 11px; padding: 4px 8px; min-height: 30px; border-radius: 6px; }
     .st-lovctl .st-chip { min-height: 30px; padding: 4px 9px; }
     /* Generation history overlay (2026-11-27): the same bottom-sheet
        pattern as the LoRA inspector — the stack as a list, oldest
@@ -614,6 +618,13 @@ function panelHTML() {
     <div class="st-loraoverlay" data-id="loraoverlay">
       <div class="st-striphead">
         <h2>LoRA inspector</h2>
+        <!-- S7 (2026-12-09): compact Name/Date sort, default Name. Date
+             sorts pinned-first by first-seen order (the listing data
+             carries no mtime); everything else falls back to Name. -->
+        <select class="st-lovsort" data-id="lovsort" aria-label="Sort order">
+          <option value="name">Sort: Name</option>
+          <option value="date">Sort: Date</option>
+        </select>
         <button class="ee-btn" data-id="loraclose">✕ Close</button>
       </div>
       <span class="st-hintline">Full names, full paths, big sliders — active and paused pins first, then everything else. Same pins as the tray.</span>
@@ -650,7 +661,7 @@ export function mountStudio(panel, jobbar) {
     'mask', 'mask-paint', 'mask-erase', 'brush', 'mask-clear', 'mask-undo', 'mask-hide', 'mask-last',
     'mstatus',
     'provtable', 'parentchain', 'runbtn', 'edgetab', 'genfab', 'fabring', 'fabinner',
-    'bottomhandle', 'candoverlay', 'ovcands', 'loraoverlay', 'loraovbody', 'loraclose',
+    'bottomhandle', 'candoverlay', 'ovcands', 'loraoverlay', 'loraovbody', 'loraclose', 'lovsort',
     'promptfab', 'promptdrawer', 'promptdrawer-text', 'promptdrawer-close',
     'toast', 'toasttext'].map(k => [k, $(k)]));
 
@@ -2132,7 +2143,29 @@ export function mountStudio(panel, jobbar) {
                            moss: 'moss', zengorestyle: '_Flux2Klein' };
   const loraUI = { q: '', auto: true, root: null, sub: null, openRoot: null,
                    openActive: true, openPaused: false, ovQ: '',
-                   ovStatus: 'all', ovRoot: null };
+                   ovStatus: 'all', ovRoot: null, ovSort: 'name' };
+  // S7 (2026-12-09): inspector sort. The /config listing is bare strings —
+  // the backend scan deliberately stats nothing (the per-entry stat was the
+  // DrvFs tax) — so no file mtime exists in the listing data, and there is
+  // no manifest either. Date therefore sorts by FIRST-SEEN: the pins Set
+  // preserves insertion order, so pinned loras come first, oldest pin
+  // first; everything unpinned keeps Name order after them. Default Name.
+  const loraFirstSeenIndex = name => {
+    const a = [...pins.active.keys()].indexOf(name);
+    if (a >= 0) return a;
+    const s = [...pins.suspended.keys()].indexOf(name);
+    return s >= 0 ? 1000 + s : Infinity;
+  };
+  const sortLoraNames = list => {
+    if (loraUI.ovSort === 'date') {
+      return [...list].sort((x, y) => {
+        const fx = loraFirstSeenIndex(x), fy = loraFirstSeenIndex(y);
+        if (fx !== fy) return fx - fy;
+        return x.localeCompare(y);
+      });
+    }
+    return [...list].sort((x, y) => x.localeCompare(y));
+  };
   const loraRootOf = n => (/[\\/]/.test(n) ? n.replace(/\\/g, '/').split('/')[0] : '(root)');
   const loraSubOf = n => { const p = n.replace(/\\/g, '/').split('/'); return p.length > 2 ? p[1] : null; };
   const loraDefFolder = () => LORA_WF_FOLDER[el.wf.value] || null;
@@ -2542,19 +2575,19 @@ export function mountStudio(panel, jobbar) {
     // ACTIVE — pinned and on; PAUSED — pinned but suspended. Both come
     // first (pins keep their order), regardless of folder grouping below.
     if (st === 'all' || st === 'active') {
-      const list = [...pins.active.keys()].filter(matches);
+      const list = sortLoraNames([...pins.active.keys()].filter(matches));
       if (list.length) { section('act', `ACTIVE — ${list.length}`); for (const n of list) body.appendChild(lovRow(n)); }
     }
     if (st === 'all' || st === 'paused') {
-      const list = [...pins.suspended.keys()].filter(matches);
+      const list = sortLoraNames([...pins.suspended.keys()].filter(matches));
       if (list.length) { section('pau', `PAUSED — ${list.length}`); for (const n of list) body.appendChild(lovRow(n)); }
     }
     // NOT PINNED — everything else, grouped by workflow folder
     // (default folder first), capped per folder; search narrows.
     if (st === 'all' || st === 'off') {
       for (const root of roots) {
-        const inF = allLoras.filter(n => loraRootOf(n) === root && matches(n) &&
-          !pins.active.has(n) && !pins.suspended.has(n));
+        const inF = sortLoraNames(allLoras.filter(n => loraRootOf(n) === root && matches(n) &&
+          !pins.active.has(n) && !pins.suspended.has(n)));
         if (!inF.length) continue;
         section('', `${root} — ${inF.length} not pinned`);
         for (const n of inF.slice(0, 100)) body.appendChild(lovRow(n));
@@ -3126,6 +3159,11 @@ export function mountStudio(panel, jobbar) {
   // LoRA inspector overlay: same bottom-sheet open/close as the
   // candidates overlay (button, ✕, backdrop tap).
   el.lorapop.addEventListener('click', () => { renderLoraOverlay(); el.loraoverlay.classList.add('open'); });
+  // S7: sort select — re-render only while the inspector is open.
+  el.lovsort.addEventListener('change', () => {
+    loraUI.ovSort = el.lovsort.value === 'date' ? 'date' : 'name';
+    if (el.loraoverlay.classList.contains('open')) renderLoraOverlay();
+  });
   el.loraclose.addEventListener('click', () => el.loraoverlay.classList.remove('open'));
   el.loraoverlay.addEventListener('click', e => {
     if (e.target === el.loraoverlay) el.loraoverlay.classList.remove('open');
