@@ -724,8 +724,12 @@ export function mountStudio(panel, jobbar) {
   // particular the no-working-image run flow, where img-b is unset and
   // the frame would never size. (PR #31 fitted from img-a for the same
   // reason; the primary is whichever layer is on display.)
+  // img-b is ALWAYS the primary: it paints over img-a, and under the
+  // reference-selector contract img-b holds the displayed Result (a
+  // candidate preview when one is up, else the stack's viewed entry)
+  // while img-a is the reference layer revealed by Split.
   function fitFrame() {
-    const primary = previewUrl ? el['img-a'] : el['img-b'];
+    const primary = el['img-b'];
     const natW = primary.naturalWidth, natH = primary.naturalHeight;
     if (!natW || !natH || el.frame.hidden) return;
     const availW = Math.max(60, el.canvasarea.clientWidth - 24);
@@ -764,8 +768,8 @@ export function mountStudio(panel, jobbar) {
   // The primary is untouched by the stretch (its box already equals
   // the frame), so mask painting coordinates are unaffected.
   function syncLayerScale() {
-    const primary = previewUrl ? el['img-a'] : el['img-b'];
-    const secondary = previewUrl ? el['img-b'] : el['img-a'];
+    const primary = el['img-b'];
+    const secondary = el['img-a'];
     const pW = primary.naturalWidth, pH = primary.naturalHeight;
     const fW = el.frame.clientWidth, fH = el.frame.clientHeight;
     if (!pW || !pH || !fW || !fH) return;
@@ -854,17 +858,27 @@ export function mountStudio(panel, jobbar) {
     pin = { key: pinKey(), path: entry.path, url: entry.url };
     try { localStorage.setItem(PIN_KEY_PREFIX + el.wf.value,
       JSON.stringify({ key: pin.key, path: pin.path })); } catch { /* session-only then */ }
-    syncPinBtn(); showCurrent();
+    // Never repaint the canvas here (bug fix 2026-12-09, Alexander: "when
+    // I click pin, it swaps the canvas to the source image"): the old
+    // showCurrent() call nulled the candidate preview, replacing the
+    // displayed Result with the working image. Pinning ONLY records the
+    // baseline — refresh the reference layer + buttons, leave img-b alone.
+    syncRefImage(); syncPinBtn();
     say(`pinned baseline: ${entry.name || entry.path}`);
   }
   function unpin() {
     pin = null;
     try { localStorage.removeItem(PIN_KEY_PREFIX + el.wf.value); } catch { /* ignore */ }
-    syncPinBtn(); showCurrent();
+    // Unpin while the Pinned reference was selected: fall back to Result.
+    if (refMode === 'pinned') { refMode = 'result'; splitOn = false; }
+    syncRefImage(); syncPinBtn();
     say('baseline unpinned');
   }
   function syncPinBtn() {
-    el.pinbase.hidden = !stack;
+    // Pinnable = a Result with a server path is displayed — the viewed
+    // stack entry OR a candidate preview (bug fix 2026-12-09: a fresh
+    // render previews without promoting, so stack-only gating hid Pin).
+    el.pinbase.hidden = !(stack || (previewed && previewed.path));
     el.pinbase.textContent = pin ? '📌 Unpin' : '📌 Pin';
     el.pinbase.title = pin ? `Unpin baseline (${pin.path.split('/').pop()})`
       : 'Pin the current image as the Before baseline for this workflow';
@@ -904,11 +918,20 @@ export function mountStudio(panel, jobbar) {
     if (refMode === 'pinned' && pin && pin.key === pinKey()) return pin.url;
     return null;
   }
-  // Refresh only the reference layer — never while a candidate preview
-  // is up (the preview owns img-a; the ref buttons are disabled then).
+  // The URL of the RESULT the canvas displays: the candidate preview
+  // when one is up, else the stack's viewed entry. Bug fix (2026-12-09,
+  // Alexander's live report): a fresh render previews WITHOUT promoting
+  // — it never touches the stack — so "Result" must read the preview,
+  // not current(stack), or every selector mode shows the Input.
+  function resultUrl() {
+    if (previewUrl) return previewUrl;
+    return stack ? current(stack).url : null;
+  }
+  // Refresh only the reference layer. Works during a candidate preview
+  // too: img-b owns the Result, img-a is free to hold the reference.
   function syncRefImage() {
-    if (!stack || previewUrl) return;
-    el['img-a'].src = refUrlFor(stack) || current(stack).url;
+    if (!stack && !previewUrl) return;
+    el['img-a'].src = refUrlFor(stack) || resultUrl();
     syncComparer();
   }
 
@@ -924,26 +947,35 @@ export function mountStudio(panel, jobbar) {
     }
     const cur = current(s);
     if (s.idx === 0) splitOn = false;
+    // All layer setting lives in showResult: img-b = Result, img-a =
+    // reference, fit after load, comparer + pin buttons synced.
+    showResult();
+    updateSaveButtons();
+  }
+  // Put the current RESULT on the canvas: img-b (the top layer) gets
+  // the displayed render — the candidate preview when one is up, else
+  // the stack's viewed entry — and img-a gets the selected reference
+  // (mirroring the result when Result is selected or no reference is
+  // available). Bug fixes (2026-12-09, Alexander's live report): new
+  // renders land here instead of on img-a, so the ref buttons stay
+  // usable while a fresh result is displayed, and pinning no longer
+  // repaints the canvas.
+  function showResult() {
+    if (!previewUrl && !stack) return;
     el.frame.hidden = false;
     el.canvasarea.classList.add('has-image');
-    // Reference selector (2026-12-09): the before side is Input, Pinned,
-    // or (Result selected) a mirror of the current render.
-    el['img-a'].src = refUrlFor(s) || cur.url;
-    el['img-b'].src = cur.url;
-    // Fit after load: fitting synchronously here reads the previous
-    // image's dimensions (or nothing — the new image hasn't loaded),
-    // so a portrait→landscape switch kept the portrait-tall frame and
-    // img-a/img-b rendered the same image twice at idx 0. The once
-    // load listeners mirror the candidate-tap / run-completion pattern;
-    // both layers get one (each layer's load re-fits, so whichever
-    // loads last sizes both); the complete guard covers the same-URL
-    // re-select, whose dims are already correct. showCurrent always
-    // runs in stack mode (previewUrl is nulled above), so the primary
-    // here is img-b.
-    syncComparer(); updateSaveButtons(); syncPinBtn();
+    el['img-b'].src = resultUrl();
+    el['img-a'].src = refUrlFor(stack) || resultUrl();
+    // Fit after load: fitting synchronously reads the previous image's
+    // dimensions (the new image hasn't loaded), so a portrait→landscape
+    // switch kept the portrait-tall frame. The once load listeners
+    // mirror the old showCurrent pattern; both layers get one (each
+    // layer's load re-fits, so whichever loads last sizes both); the
+    // complete guard covers the same-URL re-select.
     el['img-a'].addEventListener('load', () => fitFrame(), { once: true });
     el['img-b'].addEventListener('load', () => fitFrame(), { once: true });
     if (el['img-b'].complete) fitFrame();
+    syncComparer(); syncPinBtn();
   }
   function syncComparer() {
     const s = stack;
@@ -954,15 +986,17 @@ export function mountStudio(panel, jobbar) {
     const compare = !!(splitOn && refMode !== 'result' && refUrlFor(s) && (previewUrl || s));
     el.frame.classList.toggle('comparing', compare);
     el.cmpdiv.style.left = cmpPct + '%';
-    // img-b paints over img-a: while a candidate preview is up, clip it
-    // away entirely so the preview is visible (§10 review 12:34)
-    el['wrap-b'].style.clipPath = compare ? `inset(0 ${100 - cmpPct}% 0 0)`
-      : (previewUrl ? 'inset(0 100% 0 0)' : 'inset(0 0 0 0)');
+    // img-b paints over img-a: the clip is purely the Split state now —
+    // the old preview clip-away branch is gone (img-b IS the preview
+    // under the selector contract; bug fix 2026-12-09).
+    el['wrap-b'].style.clipPath = compare ? `inset(0 ${100 - cmpPct}% 0 0)` : 'inset(0 0 0 0)';
     for (const b of el.cmpbar.querySelectorAll('[data-ref]')) {
       b.classList.toggle('on', b.dataset.ref === refMode);
-      // Ref buttons are off-limits during a candidate preview (img-a is
-      // the preview layer) and Input needs a working image (stack).
-      b.disabled = !!previewUrl || (b.dataset.ref === 'input' && !s);
+      // Ref buttons are usable whenever a Result is displayed (stack or
+      // candidate preview); only Input needs a working image (bug fix
+      // 2026-12-09: the blanket previewUrl disable locked Result/Input
+      // until Pin). Pinned's gating lives in syncPinBtn.
+      b.disabled = b.dataset.ref === 'input' && !s;
     }
     // Split is a separate toggle beside the selector; with Result
     // selected it has nothing to compare against — disabled with a hint
@@ -973,9 +1007,10 @@ export function mountStudio(panel, jobbar) {
       ? 'Select Input or Pinned first — Split compares the Result against the selected reference'
       : 'Split the view: Result vs the selected reference';
     splitBtn.classList.toggle('on', compare);
-    // The selector shows whenever a working image is loaded; without one
-    // there is nothing to view at all.
-    el.cmpbar.style.display = s ? 'flex' : 'none';
+    // The selector shows whenever a Result is displayed — a working
+    // image OR a fresh candidate preview (bug fix 2026-12-09: a first
+    // generation with no working image used to hide the whole bar).
+    el.cmpbar.style.display = (s || previewUrl) ? 'flex' : 'none';
   }
   el.cmpbar.addEventListener('click', e => {
     const r = e.target.closest('[data-ref]');
@@ -1699,22 +1734,12 @@ export function mountStudio(panel, jobbar) {
           // down-arrow beside the source slot.
           previewed = c;
           previewUrl = c.url;
-          // The preview always lands, comparer or not: compare yields so the
-          // canvas shows the selected candidate (same pattern as generate()'s
-          // completion, which resets splitOn on a new output). The .sel
-          // ring is re-applied by renderCandidates() from previewed.
-          splitOn = false; cmpPct = 100;
-          el['img-a'].src = previewUrl;
-          // Cleared canvas (2026-11-18): after ✕ the frame is hidden, so a
-          // tap would set the src but fitFrame would early-return — unhide
-          // here so the preview lands. Preview only: becoming the working
-          // image is still the explicit ⬇ beside the source slot.
-          if (el.frame.hidden) {
-            el.frame.hidden = false;
-            el.canvasarea.classList.add('has-image');
-          }
-          el['img-a'].addEventListener('load', () => fitFrame(), { once: true });
-          syncComparer();
+          // The preview always lands, comparer or not: a new Result resets
+          // the selector to Result (the thing being viewed) and clears the
+          // split. showResult lands it on img-b with the reference layer
+          // behind it; the ref buttons stay usable (bug fix 2026-12-09).
+          refMode = 'result'; splitOn = false; cmpPct = 100;
+          showResult();
           renderCandidates();
           say(`viewing ${c.path.split('/').pop()} — tap ⬇ beside the source to use it`);
         });
@@ -1960,17 +1985,12 @@ export function mountStudio(panel, jobbar) {
       if (collected.length) {
         previewed = collected[0];
         previewUrl = collected[0].url;
-        // The preview always lands, comparer or not (see the candidate tap):
-        // compare yields, and with no working image yet the frame is still
-        // hidden, so unhide it.
-        splitOn = false; cmpPct = 100;
-        if (!stack) {
-          el.frame.hidden = false;
-          el.canvasarea.classList.add('has-image');
-        }
-        el['img-a'].src = previewUrl;
-        el['img-a'].addEventListener('load', () => fitFrame(), { once: true });
-        syncComparer();
+        // A new Result resets the selector to Result and clears the
+        // split; showResult lands it on img-b and keeps the ref buttons
+        // usable with or without a working image (bug fix 2026-12-09:
+        // Result/Input used to stay locked until Pin).
+        refMode = 'result'; splitOn = false; cmpPct = 100;
+        showResult();
       }
       // No auto-promote (decision §7.2/§10): outputs become the working
       // image only on explicit candidate selection — otherwise edit chains
@@ -3012,11 +3032,10 @@ export function mountStudio(panel, jobbar) {
       renderCandidates();
       previewed = cand;
       previewUrl = cand.url;
-      // The preview always lands, comparer or not (see the candidate tap).
-      splitOn = false; cmpPct = 100;
-      el['img-a'].src = previewUrl;
-      el['img-a'].addEventListener('load', () => fitFrame(), { once: true });
-      syncComparer();
+      // The preview always lands (see the candidate tap): a new Result
+      // resets the selector and lands on img-b.
+      refMode = 'result'; splitOn = false; cmpPct = 100;
+      showResult();
       // render_path is null when the store failed: the candidate still
       // previews from its data URL, but ⬇ and saving stay unavailable —
       // say so plainly instead of pointing at a ⬇ that isn't there.
@@ -3051,11 +3070,11 @@ export function mountStudio(panel, jobbar) {
   }
 
   // Preview reset: clears a candidate preview off the canvas (openWorking
-  // calls it when the working image changes).
+  // calls it when the working image changes) and repaints the stack view.
   function clearPreview() {
     if (!previewUrl) return;
     previewUrl = null;
-    if (stack) { syncRefImage(); }
+    if (stack) showCurrent(); else syncComparer();
   }
 
   // ── provenance panel ──
