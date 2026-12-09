@@ -20,7 +20,7 @@ import { createCandidates, pathFromViewUrl } from './studio-candidates.js';
 import { captureLast, lastMaskNote, planReapply } from './studio-mask.js';
 import { askTag, loadTagMemory, recordTag } from '../components/tag-picker.js';
 import {
-  createStack, current, source, compareEntry, canRevert,
+  createStack, current, source, canRevert,
   pushRender, selectEntry, revert, revertToOriginal, setViewedAsBase, saveable,
   stepBack, ancestry, lineage,
 } from './update-stack.js';
@@ -81,6 +81,8 @@ function panelHTML() {
       gap: 0; background: rgba(15,15,26,.9); border: 1px solid #4a4a6c; border-radius: 8px; overflow: hidden; }
     .st-cmpbar button { border: 0; border-radius: 0; background: transparent; min-height: 44px; font-size: 12px; color: #8a8aaa; }
     .st-cmpbar button.on { background: #5b4a8a; color: #fff; }
+    .st-root .st-cmpbar button:disabled { opacity: .4; cursor: default; }
+    .st-root .st-cmpbar [data-split] { border-left: 1px solid #4a4a6c; }
     .st-frame.comparing .st-imgb { clip-path: inset(0 var(--cmp, 50%) 0 0); }
     .st-cmpdiv { position: absolute; top: 0; bottom: 64px; left: 50%; width: 28px; margin-left: -14px; z-index: 7; display: none; cursor: ew-resize; touch-action: none; }
     .st-frame.comparing .st-cmpdiv { display: block; }
@@ -377,10 +379,16 @@ function panelHTML() {
         <span><b data-id="chip-name">—</b><span class="st-provchain" data-id="chip-chain"></span></span>
       </span>
       <span class="spacer"></span>
+      <!-- Compare rework (2026-12-09): the bar is a reference SELECTOR
+           (Result | Input | Pinned) plus a separate Split toggle. The
+           selector chooses what the canvas shows as the reference view;
+           Split compares Result against it. No hidden bar, no
+           auto-compare: select + toggle are the whole state machine. -->
       <div class="st-cmpbar" data-id="cmpbar">
-        <button class="on" data-c="after">Result</button>
-        <button data-c="before">Before</button>
-        <button data-c="split">Split</button>
+        <button class="on" data-ref="result" title="Show the current render">Result</button>
+        <button data-ref="input" title="Show the working image (the pre-generation source)">Input</button>
+        <button data-ref="pinned" hidden title="Show the pinned baseline">Pinned</button>
+        <button data-split title="Split the view: Result vs the selected reference">⇔ Split</button>
       </div>
       <!-- Pin Current (2026-12-09, S6): pins the viewed render as the
            Before-side baseline. Persists per workflow family in
@@ -528,6 +536,7 @@ function panelHTML() {
             <div class="st-loraui" data-id="loraui"></div>
             <label style="margin-top:14px">Composition</label>
             <button data-id="reuse" style="width:100%" title="Apply the working image's generation settings to this form">↺ Load settings from working image</button>
+            <button data-id="restorepin" style="width:100%" title="Apply the pinned baseline image's generation settings to this form" hidden>Restore Settings from Pinned</button>
             <label style="margin-top:14px"><input type="checkbox" data-id="save-all" style="width:auto"> save all outputs to gallery</label>
             <span class="st-hintline">Default off. When on, finished outputs are copied into the gallery bank automatically (Gallery, not Library).</span>
           </div>
@@ -650,7 +659,7 @@ export function mountStudio(panel, jobbar) {
   const $ = id => panel.querySelector(`[data-id="${id}"]`);
   const el = Object.fromEntries(['chip', 'chip-name', 'chip-chain', 'clear', 'fit', 'imm',
     'history', 'paste', 'copy', 'historyoverlay', 'histbody', 'histback', 'histclose', 'historyline',
-    'pinbase',
+    'pinbase', 'restorepin',
     'canvasarea', 'frame', 'img-a', 'wrap-b', 'img-b', 'maskview', 'cmpbar', 'cmpdiv',
     'strip', 'cands', 'wf', 'segrow', 'seg-model', 'seg-model-lab', 'seg-edit', 'prompt', 'promptmode', 'prompt-wrap', 'motley-wrap',
     'motley-mode', 'motley-genre', 'motley-count', 'motley-seed', 'motley-reroll', 'motley-preview',
@@ -667,7 +676,11 @@ export function mountStudio(panel, jobbar) {
 
   let verb = 'generate';
   let stack = null;            // update-stack state: original = working image at load
-  let compareOn = false, cmpPct = 100;
+  // Compare rework (2026-12-09): the reference SELECTOR (Result | Input |
+  // Pinned) plus a Split toggle replace the old compare flag. refMode
+  // chooses the canvas's reference (before) side; splitOn engages the
+  // split clip.
+  let refMode = 'result', splitOn = false, cmpPct = 100;
   let zoomScale = 1, zoomTx = 0, zoomTy = 0;
   let batch = 1;
   let busy = false;
@@ -855,6 +868,20 @@ export function mountStudio(panel, jobbar) {
     el.pinbase.textContent = pin ? '📌 Unpin' : '📌 Pin';
     el.pinbase.title = pin ? `Unpin baseline (${pin.path.split('/').pop()})`
       : 'Pin the current image as the Before baseline for this workflow';
+    // Compare rework (2026-12-09): the Pinned select button exists only
+    // while a pin is stored for this family (disabled when the pin's
+    // composed workflow id differs from the current one), and the
+    // Restore Settings from Pinned button is visible only while a pin
+    // exists.
+    const pinBtn = el.cmpbar.querySelector('[data-ref="pinned"]');
+    if (pinBtn) {
+      pinBtn.hidden = !pin;
+      pinBtn.disabled = !pin || pin.key !== pinKey();
+      pinBtn.title = pin && pin.key !== pinKey()
+        ? `Baseline pinned for a different workflow configuration (${pin.key})`
+        : 'Show the pinned baseline';
+    }
+    if (el.restorepin) el.restorepin.hidden = !pin;
   }
   el.pinbase.addEventListener('click', () => {
     if (pin) { unpin(); return; }
@@ -864,6 +891,26 @@ export function mountStudio(panel, jobbar) {
     savePin(entry);
   });
   el.wf.addEventListener('change', loadPinForCurrentWf);
+
+  // Reference URL for the canvas's before side under the current
+  // selector choice. Input = the working image (the stack's source,
+  // entry 0 — no stack depth needed); Pinned = the pinned baseline,
+  // only when it belongs to this workflow configuration. null = Result
+  // selected or the reference is unavailable — img-a then mirrors the
+  // result and Split has nothing to split against.
+  function refUrlFor(s) {
+    if (!s) return null;
+    if (refMode === 'input') return source(s).url;
+    if (refMode === 'pinned' && pin && pin.key === pinKey()) return pin.url;
+    return null;
+  }
+  // Refresh only the reference layer — never while a candidate preview
+  // is up (the preview owns img-a; the ref buttons are disabled then).
+  function syncRefImage() {
+    if (!stack || previewUrl) return;
+    el['img-a'].src = refUrlFor(stack) || current(stack).url;
+    syncComparer();
+  }
 
   function showCurrent() {
     const s = stack;
@@ -875,13 +922,13 @@ export function mountStudio(panel, jobbar) {
       updateSaveButtons();
       return;
     }
-    const cur = current(s), prev = compareEntry(s);
-    if (s.idx === 0) compareOn = false;
+    const cur = current(s);
+    if (s.idx === 0) splitOn = false;
     el.frame.hidden = false;
     el.canvasarea.classList.add('has-image');
-    // Pinned baseline (S6): while active for this workflow, the Before
-    // side shows the pinned image, not the stack's previous entry.
-    el['img-a'].src = (pin && pin.key === pinKey() && s.idx > 0) ? pin.url : prev.url;
+    // Reference selector (2026-12-09): the before side is Input, Pinned,
+    // or (Result selected) a mirror of the current render.
+    el['img-a'].src = refUrlFor(s) || cur.url;
     el['img-b'].src = cur.url;
     // Fit after load: fitting synchronously here reads the previous
     // image's dimensions (or nothing — the new image hasn't loaded),
@@ -900,44 +947,54 @@ export function mountStudio(panel, jobbar) {
   }
   function syncComparer() {
     const s = stack;
-    // Compare engages in stack mode (viewing a render, idx > 0) or while
-    // a candidate preview is up. The bar was a dead end before: it was
-    // display: none unless .comparing was on, and .comparing needed
-    // compareOn, which only a click on the hidden bar could set.
-    const compare = !!(compareOn && (previewUrl || (s && s.idx > 0)));
+    // Split engages only when a real reference exists: Result selected
+    // has nothing to split against (the toggle is disabled then).
+    // Candidate preview keeps its own layering — img-a is the candidate
+    // under img-b, so Split there compares candidate vs current render.
+    const compare = !!(splitOn && refMode !== 'result' && refUrlFor(s) && (previewUrl || s));
     el.frame.classList.toggle('comparing', compare);
     el.cmpdiv.style.left = cmpPct + '%';
     // img-b paints over img-a: while a candidate preview is up, clip it
     // away entirely so the preview is visible (§10 review 12:34)
     el['wrap-b'].style.clipPath = compare ? `inset(0 ${100 - cmpPct}% 0 0)`
       : (previewUrl ? 'inset(0 100% 0 0)' : 'inset(0 0 0 0)');
-    for (const b of el.cmpbar.querySelectorAll('button')) {
-      const mode = b.dataset.c;
-      // Before shows the older image: in stack mode that's the previous
-      // entry (img-a, cmpPct 0 clips img-b away); in preview mode the
-      // layers are swapped — img-a is the candidate, img-b the source —
-      // so Before needs img-b fully visible (cmpPct 100).
-      const on = (mode === 'after' && !compare) || (mode === 'split' && compare && cmpPct < 100) || (mode === 'before' && compare && (previewUrl ? cmpPct >= 100 : cmpPct <= 0));
-      b.classList.toggle('on', on);
+    for (const b of el.cmpbar.querySelectorAll('[data-ref]')) {
+      b.classList.toggle('on', b.dataset.ref === refMode);
+      // Ref buttons are off-limits during a candidate preview (img-a is
+      // the preview layer) and Input needs a working image (stack).
+      b.disabled = !!previewUrl || (b.dataset.ref === 'input' && !s);
     }
-    // The bar is visible whenever there is something to compare — a
-    // render in the stack, or a candidate preview against the source.
-    // A preview with no working image has no source to compare against,
-    // so the preview term needs a stack too.
-    // Result stays active by default (compareOn false); .comparing still
-    // gates the divider and the clip.
-    el.cmpbar.style.display = ((s && s.idx > 0) || (previewUrl && s)) ? 'flex' : 'none';
+    // Split is a separate toggle beside the selector; with Result
+    // selected it has nothing to compare against — disabled with a hint
+    // (kinder than letting the user split an image against itself).
+    const splitBtn = el.cmpbar.querySelector('[data-split]');
+    splitBtn.disabled = refMode === 'result';
+    splitBtn.title = refMode === 'result'
+      ? 'Select Input or Pinned first — Split compares the Result against the selected reference'
+      : 'Split the view: Result vs the selected reference';
+    splitBtn.classList.toggle('on', compare);
+    // The selector shows whenever a working image is loaded; without one
+    // there is nothing to view at all.
+    el.cmpbar.style.display = s ? 'flex' : 'none';
   }
   el.cmpbar.addEventListener('click', e => {
-    const b = e.target.closest('[data-c]');
-    if (!b) return;
-    if (b.dataset.c === 'after') { compareOn = false; }
-    // Split opens at the middle — 100 left it indistinguishable from
-    // Result (studio wishlist §2). Before is preview-aware: in stack
-    // mode 0 clips img-b away (img-a is the older image); in preview
-    // mode img-a is the candidate, so 100 shows img-b, the source.
-    else { compareOn = true; cmpPct = b.dataset.c === 'before' ? (previewUrl ? 100 : 0) : 50; }
-    syncComparer();
+    const r = e.target.closest('[data-ref]');
+    if (r && !r.disabled) {
+      refMode = r.dataset.ref;
+      // Result selected while split was on: nothing to split against.
+      if (refMode === 'result') splitOn = false;
+      // A fresh split opens at the middle — 100 left it
+      // indistinguishable from Result (studio wishlist §2).
+      if (refMode !== 'result' && cmpPct >= 100) cmpPct = 50;
+      syncRefImage();
+      return;
+    }
+    const sp = e.target.closest('[data-split]');
+    if (sp && !sp.disabled) {
+      splitOn = !splitOn;
+      if (splitOn && cmpPct >= 100) cmpPct = 50;
+      syncComparer();
+    }
   });
 
   // Compare divider: drag it to move the split (studio wishlist §2).
@@ -947,7 +1004,7 @@ export function mountStudio(panel, jobbar) {
   el.cmpdiv.addEventListener('pointerdown', e => {
     // Preview mode compares the candidate against the source with no
     // stack entry to step back to, so the idx > 0 gate is waived there.
-    if (!compareOn || (!previewUrl && (!stack || stack.idx <= 0))) return;
+    if (!el.frame.classList.contains('comparing')) return;
     cmpDrag = e.pointerId;
     el.cmpdiv.setPointerCapture(e.pointerId);
     e.preventDefault();
@@ -1038,7 +1095,7 @@ export function mountStudio(panel, jobbar) {
       } catch { /* fall through to the single-entry stack */ }
       const prevStack = stack;
       stack = seeded || createStack(outEntry);
-      compareOn = false; cmpPct = 100;
+      splitOn = false; cmpPct = 100;
       zoomScale = 1; zoomTx = 0; zoomTy = 0;
       captureLastMask(); maskCanvas = null; maskPainted = false; maskUndoStack = [];
       clearPreview();
@@ -1593,7 +1650,7 @@ export function mountStudio(panel, jobbar) {
       stack = pushRender(stack, entry);
     }
     stack = setViewedAsBase(stack);
-    compareOn = false; cmpPct = 100;
+    splitOn = false; cmpPct = 100;
     showCurrent();
     // Ring cap (2026-11-27): pushRender trims the oldest renders past
     // 50 entries — revoke their blob URLs so they don't leak for the
@@ -1644,9 +1701,9 @@ export function mountStudio(panel, jobbar) {
           previewUrl = c.url;
           // The preview always lands, comparer or not: compare yields so the
           // canvas shows the selected candidate (same pattern as generate()'s
-          // completion, which resets compareOn on a new output). The .sel
+          // completion, which resets splitOn on a new output). The .sel
           // ring is re-applied by renderCandidates() from previewed.
-          compareOn = false; cmpPct = 100;
+          splitOn = false; cmpPct = 100;
           el['img-a'].src = previewUrl;
           // Cleared canvas (2026-11-18): after ✕ the frame is hidden, so a
           // tap would set the src but fitFrame would early-return — unhide
@@ -1906,7 +1963,7 @@ export function mountStudio(panel, jobbar) {
         // The preview always lands, comparer or not (see the candidate tap):
         // compare yields, and with no working image yet the frame is still
         // hidden, so unhide it.
-        compareOn = false; cmpPct = 100;
+        splitOn = false; cmpPct = 100;
         if (!stack) {
           el.frame.hidden = false;
           el.canvasarea.classList.add('has-image');
@@ -2837,6 +2894,23 @@ export function mountStudio(panel, jobbar) {
     say(`applied settings from ${st.name || st.path}`);
   });
 
+  // Restore Settings from Pinned (2026-12-09): the pinned baseline's own
+  // embedded recipe, loaded through the SAME provenance endpoint +
+  // recipeFromRecord normalizer as ReUse (applySettingsFromPath in
+  // studio-state.js). applyState carries the S5 rule: an ambiguous or
+  // unknown workflow id (klein's shared gen/edit graphs) leaves the
+  // current Generate/Edit mode untouched — never a guess.
+  el.restorepin.addEventListener('click', async () => {
+    if (!pin) return;
+    const recipe = await studioState().applySettingsFromPath(pin.path);
+    if (!recipe) {
+      say('pinned image has no usable provenance record', true);
+      return;
+    }
+    applyState(recipe);
+    say(`applied settings from pinned baseline ${pin.path.split('/').pop()}`);
+  });
+
   // ── mask: its own generation panel. The mask run is single-shot and
   // lands as a CANDIDATE — never auto-promoted; the user picks the masked
   // result over the source with ⬇. The painted mask stays across runs on
@@ -2939,7 +3013,7 @@ export function mountStudio(panel, jobbar) {
       previewed = cand;
       previewUrl = cand.url;
       // The preview always lands, comparer or not (see the candidate tap).
-      compareOn = false; cmpPct = 100;
+      splitOn = false; cmpPct = 100;
       el['img-a'].src = previewUrl;
       el['img-a'].addEventListener('load', () => fitFrame(), { once: true });
       syncComparer();
@@ -2981,7 +3055,7 @@ export function mountStudio(panel, jobbar) {
   function clearPreview() {
     if (!previewUrl) return;
     previewUrl = null;
-    if (stack) { const cur = current(stack); el['img-b'].src = cur.url; el['img-a'].src = compareEntry(stack).url; }
+    if (stack) { syncRefImage(); }
   }
 
   // ── provenance panel ──
