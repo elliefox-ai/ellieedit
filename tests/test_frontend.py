@@ -2332,7 +2332,10 @@ def test_gallery_dirs_first_structure_placeholders():
     assert "if (anchor) this.el.grid.insertBefore(cell, anchor);" in gal
     assert "if (item.width && item.height) cell.style.aspectRatio = `${item.width} / ${item.height}`;" in gal
     # folder cards are idempotent across the two fetches
-    assert "if ([...this.el.grid.children].some(c => c.dataset.folder === name)) return;" in gal
+    # 2026-12-08b: the idempotence check covers both hosts (grid + mobile
+    # folder strip), so a re-render cannot duplicate a folder card.
+    assert "const hosts = [this.el.grid, this.el.folders];" in gal
+    assert "hosts.some(h => Array.from(h.children).some(c => c.dataset.folder === name))" in gal
 
 
 def test_gallery_folder_bookmarks_last_folder():
@@ -2671,7 +2674,8 @@ def test_provenance_viewer_and_search_pins():
     # 4 — Search/browse UI mounted in both panels, opening a result in
     # the owning viewer (library results open in a new tab from Gallery)
     assert 'data-id="prov-search"' in gallery
-    assert "renderProvenanceSearch(this.el.provSearch" in gallery
+    # G10 (2026-12-09): the search mounts inside the default-closed drawer
+    assert "renderProvenanceSearch(this.el.provDrawer.querySelector('[data-id=\"prov-search\"]')" in gallery
     assert "async openProvenanceResult(r) {" in gallery
     assert 'id="lib-provsearch"' in library
     assert "renderProvenanceSearch(this.el.provSearch" in library

@@ -983,7 +983,11 @@ export class Gallery {
   // is defensive: feature-detect the export and catch the dynamic-import
   // failure, so this branch still loads and degrades to a toast if it
   // lands before the Studio branch does.
-  async launchStudioTwo() {
+    // G11 reconciliation (2026-12-09): the landed Studio-side bridge is
+    // sendPairToStudio(path1, path2) / sendImageToStudio(path) — feature-
+    // detected, with the originally agreed acceptStudioTwoImage name kept
+    // as a fallback so either landing order works.
+    async launchStudioTwo() {
     const items = [...this.selected.values()];
     if (items.length !== 2) return;
     const [a, b] = items;
@@ -994,12 +998,14 @@ export class Gallery {
       this.toast(`Studio bridge unavailable: ${err.message}`, true);
       return;
     }
-    if (typeof mod.acceptStudioTwoImage !== 'function') {
+    const bridge = typeof mod.sendPairToStudio === 'function' ? 'sendPairToStudio'
+      : typeof mod.acceptStudioTwoImage === 'function' ? 'acceptStudioTwoImage' : null;
+    if (!bridge) {
       this.toast('Studio does not accept two images yet — update the Studio branch', true);
       return;
     }
     try {
-      await mod.acceptStudioTwoImage(relOf(a), relOf(b));
+      await mod[bridge](relOf(a), relOf(b));
     } catch (err) {
       this.toast(`Studio handoff failed: ${err.message}`, true);
       return;
