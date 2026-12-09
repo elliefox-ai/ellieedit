@@ -306,6 +306,7 @@ function panelHTML() {
     <span class="msg" data-id="sel-msg"></span>
     <button class="ee-btn" data-act="clear-sel">Clear</button>
     <button class="ee-btn" data-act="blend-pair" style="display:none">Blend pair</button>
+    <button class="ee-btn" data-act="to-studio-two" style="display:none" title="Send both selected images to Studio as a two-image job — first clicked lands in slot 1">🎨 Send 2 to Studio</button>
     <button class="ee-btn" data-act="to-facecycle-multi" style="display:none">→ FaceCycle</button>
     <button class="ee-btn" data-act="to-puppet-multi" style="display:none">→ Puppet layers</button>
     <button class="ee-btn" data-act="move-multi" style="display:none" title="Move the selected images into another folder of the same bank">📁 Move to folder…</button>
@@ -379,6 +380,7 @@ export class Gallery {
       selMsg: panel.querySelector('[data-id="sel-msg"]'),
       selCount: panel.querySelector('[data-id="sel-count"]'),
       blendPairBtn: panel.querySelector('[data-act="blend-pair"]'),
+      studioTwoBtn: panel.querySelector('[data-act="to-studio-two"]'),
       fcBtn: panel.querySelector('[data-act="to-facecycle-multi"]'),
       markingBar: panel.querySelector('[data-id="marking-bar"]'),
       markMsg: panel.querySelector('[data-id="mark-msg"]'),
@@ -517,6 +519,7 @@ export class Gallery {
     act('clear-sel').addEventListener('click', () => this.clearSelection());
     act('ladder').addEventListener('click', () => this.launchLadder());
     this.el.blendPairBtn.addEventListener('click', () => this.launchBlendPair());
+    this.el.studioTwoBtn.addEventListener('click', () => this.launchStudioTwo());
     this.el.fcBtn.addEventListener('click', () => this.launchFaceCycle());
     act('done-marking').addEventListener('click', () => this.setDeleteMode(false));
     act('exit-marking').addEventListener('click', () => this.setDeleteMode(false));
@@ -933,6 +936,8 @@ export class Gallery {
     this.el.selCount.textContent = n;
     this.el.selMsg.textContent = n ? `${n} selected` : 'Tap images to select';
     this.el.blendPairBtn.style.display = n === 2 ? '' : 'none';
+    // G11: exactly two selected → the two-image Studio handoff appears.
+    this.el.studioTwoBtn.style.display = n === 2 ? '' : 'none';
     this.el.fcBtn.style.display = n >= 1 ? '' : 'none';
     this.panel.querySelector('[data-act="to-puppet-multi"]').style.display = n >= 1 ? '' : 'none';
     const pm = this.panel.querySelector('[data-act="promote-multi"]');
@@ -965,6 +970,41 @@ export class Gallery {
     window.dispatchEvent(new CustomEvent('ellieedit:activate', { detail: { name: 'ladder' } }));
     this.setSelectMode(false);
     this.clearSelection();
+  }
+
+  // G11 (2026-12-09): send exactly two selected images to Studio as its
+  // two references. Selection ORDER is the click order — this.selected is
+  // an insertion-ordered Map, so first clicked = slot 1, second = slot 2
+  // (shift-range clicks land in list order, which is still "the order the
+  // user selected them").
+  //
+  // The bridge lives Studio-side (acceptStudioTwoImage(path1, path2),
+  // exported from studio.js; a parallel branch owns that file). The import
+  // is defensive: feature-detect the export and catch the dynamic-import
+  // failure, so this branch still loads and degrades to a toast if it
+  // lands before the Studio branch does.
+  async launchStudioTwo() {
+    const items = [...this.selected.values()];
+    if (items.length !== 2) return;
+    const [a, b] = items;
+    let mod;
+    try {
+      mod = await import('./studio.js');
+    } catch (err) {
+      this.toast(`Studio bridge unavailable: ${err.message}`, true);
+      return;
+    }
+    if (typeof mod.acceptStudioTwoImage !== 'function') {
+      this.toast('Studio does not accept two images yet — update the Studio branch', true);
+      return;
+    }
+    try {
+      await mod.acceptStudioTwoImage(relOf(a), relOf(b));
+    } catch (err) {
+      this.toast(`Studio handoff failed: ${err.message}`, true);
+      return;
+    }
+    window.dispatchEvent(new CustomEvent('ellieedit:activate', { detail: { name: 'studio' } }));
   }
 
   launchBlendPair() {
