@@ -84,6 +84,13 @@ function panelHTML() {
       box-shadow: 0 0 8px rgba(90,90,255,0.5); }
     .gal-btn.danger { border-color: #7a3a3a; color: #e87a7a; }
     .gal-btn.danger.toggled { background: #6a2020; color: #ffd0d0; box-shadow: 0 0 8px rgba(220,60,60,0.6); }
+    /* G10 provenance drawer (2026-12-09): default closed everywhere.
+       Scoped single-class selectors (no bare-element rules) — the
+       (0,2,1) specificity lesson for anything near the search input. */
+    .gal-btn .prov-badge { background: #5b4a8a; color: #fff; font-size: 10px;
+      padding: 1px 6px; border-radius: 8px; font-weight: 700; margin-left: 4px; }
+    .gal-provdrawer { border-top: 1px solid #2a2a44; background: #12121f; }
+    .gal-provdrawer[hidden] { display: none; }
     #tabbar .tab .marking-badge {
       background: #a02020; color: #fff; font-size: 9px; padding: 1px 6px;
       border-radius: 8px; font-weight: 700; letter-spacing: 0.5px;
@@ -232,8 +239,6 @@ function panelHTML() {
       .gal-folders .gal-cell.folder { flex-direction: row; min-width: 110px; height: 44px;
         padding: 0 12px; gap: 8px; }
       .gal-folders .gal-cell.folder .ficon { font-size: 18px; }
-      /* Provenance panel inside the drawer: full-width row. */
-      .gal-ctl > [data-id="prov-search"] { width: 100%; }
       .gal-header h1 { font-size: 15px; }
       .gal-header h1 .subtitle { display: none; }
       [data-act="toggle-controls"] { display: inline-block; }
@@ -282,6 +287,7 @@ function panelHTML() {
       <button class="ee-btn gal-btn" data-act="view-pending">🗑 Deletion (<span data-id="pending-count">0</span>)</button>
     </div>
     <button class="ee-btn gal-btn" data-act="refresh" title="Check the current folder for new/removed files — cheap: does nothing when nothing changed, in-place update otherwise">⟳ Refresh</button>
+    <button class="ee-btn gal-btn" data-act="toggle-provsearch" title="Open or close the provenance search panel">🔎 Provenance search <span class="prov-badge" data-id="prov-count" hidden></span></button>
     <button class="ee-btn gal-btn" data-act="dupe-review" title="Queue an incremental duplicate review of this folder — new files are checked against the existing dupe families, never a cold re-scan">🔍 Dupe review</button>
     <button class="ee-btn gal-btn" data-act="select-mode">☰ Select</button>
     <button class="ee-btn gal-btn danger" data-act="delete-mode" title="Mark images for pending delete" aria-label="Mark for deletion">🚨</button>
@@ -289,9 +295,13 @@ function panelHTML() {
   </div>
   <div class="gal-folders" data-id="folders"></div>
   <div class="gal-grid" data-id="grid"></div>
-  <!-- Issue #14 A2: provenance search/browse sits under the grid so the
-       header row stays put; it searches gallery banks + the library. -->
-  <div data-id="prov-search"></div>
+  <!-- Issue #14 A2 / G10 (2026-12-09): provenance search lives in a
+       drawer, default CLOSED on mobile AND desktop — the grid gets its
+       space back until the operator asks for it. The in-drawer mobile
+       results toggle (restoggle) still works where it serves. -->
+  <div class="gal-provdrawer" data-id="prov-drawer" hidden>
+    <div data-id="prov-search"></div>
+  </div>
   <div class="gal-bar" data-id="action-bar">
     <span class="msg" data-id="sel-msg"></span>
     <button class="ee-btn" data-act="clear-sel">Clear</button>
@@ -355,6 +365,8 @@ export class Gallery {
       crumbs: panel.querySelector('[data-id="crumbs"]'),
       bookmarks: panel.querySelector('[data-id="bookmarks"]'),
       status: panel.querySelector('[data-id="status"]'),
+      provDrawer: panel.querySelector('[data-id="prov-drawer"]'),
+      provCount: panel.querySelector('[data-id="prov-count"]'),
       selectBtn: panel.querySelector('[data-act="select-mode"]'),
       deleteBtn: panel.querySelector('[data-act="delete-mode"]'),
       viewBtns: {
@@ -376,7 +388,6 @@ export class Gallery {
       viewerDetails: panel.querySelector('[data-id="viewer-details"]'),
       viewerPrompt: panel.querySelector('[data-id="viewer-prompt"]'),
       viewerProv: panel.querySelector('[data-id="viewer-prov"]'),
-      provSearch: panel.querySelector('[data-id="prov-search"]'),
       viewerImg: panel.querySelector('[data-id="viewer-img"]'),
       viewerNote: panel.querySelector('[data-id="viewer-note"]'),
       pendingBar: panel.querySelector('[data-id="pending-bar"]'),
@@ -388,20 +399,24 @@ export class Gallery {
       moveDirs: panel.querySelector('[data-id="move-dirs"]'),
       moveTitle: panel.querySelector('.gal-movesheet-title'),
     };
-    // Issue #14 A2: provenance search/browse under the grid — global
-    // across gallery banks + the library; opening a result navigates
-    // this viewer to the file (or a new tab for library results).
-    if (this.el.provSearch) {
-      renderProvenanceSearch(this.el.provSearch, {
+    // Issue #14 A2 / G10 (2026-12-09): provenance search in a drawer,
+    // default CLOSED on every breakpoint. Opening is explicit (the
+    // 🔎 control); a MutationObserver on the search status line feeds
+    // the cheap count badge on the control. This supersedes the
+    // mobile-only controls-drawer placement (2026-12-08b).
+    if (this.el.provDrawer) {
+      renderProvenanceSearch(this.el.provDrawer.querySelector('[data-id="prov-search"]'), {
         onOpen: (r) => this.openProvenanceResult(r),
       });
-      // Mobile drawer reorg (2026-12-08b): under 900px the provenance
-      // panel moves into the controls drawer (it's a tool, not a footer);
-      // desktop keeps it under the grid. Remember the home slot so the
-      // breakpoint flip can restore the exact position.
-      this._provHome = this.el.provSearch.parentNode;
-      this._provAnchor = this.el.provSearch.nextSibling;
-      this.syncProvHost();
+      const statusEl = this.el.provDrawer.querySelector('.ee-provsearch .status');
+      if (statusEl) {
+        this._provObs = new MutationObserver(() => {
+          const m = statusEl.textContent.match(/^(\d+) result/);
+          if (m) { this.el.provCount.textContent = m[1]; this.el.provCount.hidden = false; }
+        });
+        this._provObs.observe(statusEl, { childList: true, characterData: true, subtree: true });
+      }
+      this.bindProvToggle();
     }
     this.items = [];
     this.cursor = null;
@@ -470,6 +485,21 @@ export class Gallery {
     const bank = item.bank;
     return `/api/gallery/thumb?path=${encodeURIComponent(path)}` +
       (bank && bank !== 'primary' ? `&bank=${encodeURIComponent(bank)}` : '');
+  }
+
+  // G10 drawer toggle (2026-12-09): the labeled control opens/closes the
+  // provenance search drawer on BOTH mobile and desktop; the grid keeps
+  // its space whenever it is closed. The drawer body lazily starts the
+  // search only when first opened (renderProvenanceSearch runs one browse
+  // query on mount — deferring mount to first open keeps the default
+  // closed state truly zero-cost).
+  bindProvToggle() {
+    const btn = this.panel.querySelector('[data-act="toggle-provsearch"]');
+    btn.addEventListener('click', () => {
+      const open = this.el.provDrawer.hidden;
+      this.el.provDrawer.hidden = !open;
+      btn.classList.toggle('toggled', open);
+    });
   }
 
   // ---- toolbar / sticky bars --------------------------------------------
@@ -1521,7 +1551,6 @@ export class Gallery {
   // breakpoint flips so a rotated/resized window stays consistent.
   syncFolderStrip() {
     if (!this.el.folders) return;
-    this.syncProvHost();
     const mobile = window.matchMedia('(max-width: 900px)').matches;
     if (mobile) {
       for (const c of Array.from(this.el.grid.children))
@@ -1531,19 +1560,6 @@ export class Gallery {
       for (const c of Array.from(this.el.folders.children))
         this.el.grid.insertBefore(c, this.el.grid.firstChild);
       this.el.folders.style.display = 'none';
-    }
-  }
-
-  // Provenance panel host (2026-12-08b): mobile lives in the controls
-  // drawer; desktop returns to its home slot under the grid.
-  syncProvHost() {
-    if (!this.el.provSearch || !this._provHome) return;
-    const ctl = this.panel && this.panel.querySelector('.gal-ctl');
-    if (!ctl) return;
-    if (window.matchMedia('(max-width: 900px)').matches) {
-      if (this.el.provSearch.parentNode !== ctl) ctl.appendChild(this.el.provSearch);
-    } else if (this.el.provSearch.parentNode !== this._provHome) {
-      this._provHome.insertBefore(this.el.provSearch, this._provAnchor);
     }
   }
 
