@@ -962,7 +962,7 @@ def generate(body: GenerateBody):
         raise HTTPException(400, "at most 8 LoRAs")
     avail = set(scan_loras())
     for lo in body.loras:
-        if not -4.0 <= lo.strength_model <= 4.0:
+        if not -5.0 <= lo.strength_model <= 5.0:
             raise HTTPException(400, f"strength out of range: {lo.name}")
         if avail and lo.name not in avail:     # only enforceable if dir readable
             raise HTTPException(400, f"unknown LoRA: {lo.name}")

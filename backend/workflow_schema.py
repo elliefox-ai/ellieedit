@@ -53,7 +53,7 @@ COMMON_INPUTS = [
     {"name": "parent_image", "type": "string", "required": False,
      "note": "optional provenance link (gallery/library path)"},
     {"name": "loras", "type": "array[{name,strength_model}]", "required": False,
-     "note": "max 8; strength_model -4.0..4.0"},
+     "note": "max 8; strength_model -5.0..5.0"},
     {"name": "suspended_loras", "type": "array[{name,strength_model}]",
      "required": False,
      "note": "never reach the graph; recorded for ReUse only"},

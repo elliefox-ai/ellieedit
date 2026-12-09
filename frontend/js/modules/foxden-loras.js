@@ -7,7 +7,7 @@
 export function createPins() {
   const active = new Map();      // name -> strength (submitted)
   const suspended = new Map();   // name -> strength (parked)
-  const clamp = v => Math.min(2, Math.max(-1, Number.isFinite(v) ? v : 1));
+  const clamp = v => Math.min(5, Math.max(-5, Number.isFinite(v) ? v : 1));
   return {
     active, suspended,
     pin(name, strength = 1) {
