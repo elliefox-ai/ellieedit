@@ -256,20 +256,9 @@ function panelHTML() {
     .st-genfab .inner { position: relative; width: 62px; height: 62px; border-radius: 50%; background: #5b4a8a;
       display: grid; place-items: center; font-size: 11.5px; line-height: 1.2; text-align: center; }
     .st-genfab.running .inner { background: #3a2a5a; }
-    .st-bottomhandle { position: fixed; left: 50%; bottom: env(safe-area-inset-bottom, 0px); transform: translateX(-50%); z-index: 96; display: none;
-      background: rgba(22,22,40,.9); border: 1px solid #4a4a6c; border-bottom: 0; border-radius: 12px 12px 0 0;
-      color: #8a8aaa; font-size: 11px; padding: 6px 26px 8px; min-height: 44px; letter-spacing: .08em;
-      transition: bottom .25s ease; }
-    /* Candidates tab follows the drawer (2026-11-29): when the drawer is
-       open the tab rides 8px above its top edge instead of sitting
-       fixed at the bottom on top of the drawer's .ov-actions buttons.
-       The lift is applied by syncBottomHandle() in JS (see below) from
-       the drawer's actual rendered height — never a fixed 45vh, since a
-       short drawer (few candidates) is much shorter than its max-height.
-       The bottom transition matches the drawer's .25s slide so the tab
-       travels with it; translateX(-50%) centering is untouched. */
-    .st-root.st-immersive .st-bottomhandle { display: block; }
-    .st-bottomhandle .grip { display: block; width: 44px; height: 4px; border-radius: 2px; background: #4a4a6c; margin: 0 auto 5px; }
+    .st-bottomhandle { display: none; }
+    /* The candidates tab lives in the drawer header (S1, 2026-12-09) —
+       the old fixed floating tab and its JS-follow behavior are gone. */
     /* Immersive prompt drawer (2026-11-18): the rail — and its prompt
        fields — is hidden in fullscreen, so the prompt lives in a
        bottom-left pop-out. Toggle and drawer exist only in immersive. */
@@ -284,10 +273,21 @@ function panelHTML() {
     .st-promptdrawer textarea { width: 100%; box-sizing: border-box; min-height: 90px; resize: vertical; }
     .st-promptdrawer .st-pd-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: #8a8aaa; }
     .st-promptdrawer .st-pd-head button { min-height: 44px; min-width: 44px; }
+    /* Candidates drawer (2026-12-09, S1 rework): the CANDIDATES button IS
+       the drawer's header — it sits at the top of the drawer, in flow,
+       and moves with it; it never floats over the candidate strip or the
+       save actions. The body (candidates + save bar) expands below the
+       header only while .open is set; closed, just the header shows. */
     .st-candoverlay { position: fixed; left: 0; right: 0; bottom: 0; z-index: 95; background: rgba(18,18,31,.97);
-      border-top: 1px solid #4a4a6c; padding: 14px 20px 18px; transform: translateY(105%); transition: transform .25s ease;
-      max-height: 45vh; overflow-y: auto; }
-    .st-candoverlay.open { transform: translateY(0); }
+      border-top: 1px solid #4a4a6c; padding: 0 20px; display: none; }
+    .st-root.st-immersive .st-candoverlay { display: block; }
+    .st-candoverlay .ov-head { display: flex; align-items: center; gap: 12px; padding: 10px 0; }
+    .st-candoverlay .ov-head .st-bottomhandle { position: static; transform: none; min-height: 44px;
+      font-size: 11px; letter-spacing: .08em; padding: 6px 18px; background: #161628;
+      border: 1px solid #4a4a6c; border-radius: 10px; color: #8a8aaa; flex: 0 0 auto; }
+    .st-candoverlay .ov-head .note { font-size: 11px; color: #6c6c8e; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .st-candoverlay .ov-body { display: none; max-height: 45vh; overflow-y: auto; padding-bottom: 18px; }
+    .st-candoverlay.open .ov-body { display: block; }
     .st-candoverlay .ov-actions { display: flex; gap: 8px; margin-top: 12px; }
     .st-candoverlay .ov-actions button { flex: 1; font-size: 12.5px; min-height: 44px; min-width: 0; }
     /* LoRA inspector overlay (2026-11-16): the same bottom-sheet pattern
@@ -593,17 +593,18 @@ function panelHTML() {
       <div class="st-pd-head"><span>Prompt</span><button data-id="promptdrawer-close" title="Close prompt drawer">✕</button></div>
       <textarea data-id="promptdrawer-text" rows="4" placeholder="describe the image…"></textarea>
     </div>
-    <button class="st-bottomhandle" data-id="bottomhandle"><span class="grip"></span>CANDIDATES ▴</button>
     <div class="st-candoverlay" data-id="candoverlay">
-      <div class="st-striphead">
-        <h2>Candidates</h2>
+      <div class="ov-head">
+        <button class="st-bottomhandle" data-id="bottomhandle">CANDIDATES ▴</button>
         <span class="note">nothing auto-saves — <em>next run overwrites unretrieved candidates</em></span>
       </div>
-      <div class="st-cands" data-id="ovcands"></div>
-      <div class="ov-actions st-savebar">
-        <button data-save="over" title="Save over the original file">Save over</button>
-        <button data-save="new" title="Save as a new file">Save new</button>
-        <button data-save="library" title="Save to Library">📚 Library</button>
+      <div class="ov-body">
+        <div class="st-cands" data-id="ovcands"></div>
+        <div class="ov-actions st-savebar">
+          <button data-save="over" title="Save over the original file">Save over</button>
+          <button data-save="new" title="Save as a new file">Save new</button>
+          <button data-save="library" title="Save to Library">📚 Library</button>
+        </div>
       </div>
     </div>
     <div class="st-loraoverlay" data-id="loraoverlay">
@@ -1725,9 +1726,6 @@ export function mountStudio(panel, jobbar) {
     el.strip.classList.toggle('st-running', busy);
     // Save-all button: disabled while no candidate has a server path.
     el.saveall.disabled = !list.some(c => c.path);
-    // Rebuilding the strip can change the drawer height while it is open
-    // (candidates added/removed) — re-derive the tab position from it.
-    syncBottomHandle();
   }
 
   // ── generate: batch N = N sequential runs, one candidate set ──
@@ -3090,42 +3088,29 @@ export function mountStudio(panel, jobbar) {
   }
 
   // ── fullscreen (immersive) mode ──
-  // Candidates tab follows the drawer (2026-11-29): when the drawer is
-  // open the tab rides 8px above the drawer's top edge, so it never
-  // overlaps drawer content (notably the .ov-actions buttons) and never
-  // touches the drawer's border. The lift is derived from the drawer's
-  // actual rendered height (offsetHeight — content height capped at the
-  // 45vh max-height, so a short drawer lifts the tab only a short way),
-  // never a fixed value. Closed, the inline bottom is cleared and the
-  // CSS default (env(safe-area-inset-bottom)) applies again. The .25s
-  // bottom transition on .st-bottomhandle matches the drawer's slide, so
-  // the tab travels with it instead of jumping.
-  const TAB_DRAWER_GAP = 8;   // px between the open tab and the drawer top
-  function syncBottomHandle() {
-    if (el.candoverlay.classList.contains('open')) {
-      el.bottomhandle.style.bottom = `${el.candoverlay.offsetHeight + TAB_DRAWER_GAP}px`;
-    } else {
-      el.bottomhandle.style.bottom = '';
-    }
+  // Candidates drawer (S1, 2026-12-09): the CANDIDATES button is the
+  // drawer's in-flow header (see .st-candoverlay .ov-head) — it always
+  // sits at the top of the drawer and moves with it, so it can never
+  // cover the candidates or the save actions. Toggling just expands /
+  // collapses the drawer BODY below the header; the label arrow tracks
+  // the state. The old fixed floating tab + JS height-following
+  // (syncBottomHandle) are gone entirely.
+  function syncCandHead() {
+    el.bottomhandle.textContent = el.candoverlay.classList.contains('open')
+      ? 'CANDIDATES ▾' : 'CANDIDATES ▴';
   }
   function setImmersive(on) {
     root.classList.toggle('st-immersive', on);
     el.imm.textContent = on ? '⧉ Expanded' : '⛶ Fullscreen';
-    if (!on) { el.candoverlay.classList.remove('open'); el.loraoverlay.classList.remove('open'); el.historyoverlay.classList.remove('open'); el.promptdrawer.classList.remove('open'); syncBottomHandle(); }
+    if (!on) { el.candoverlay.classList.remove('open'); el.loraoverlay.classList.remove('open'); el.historyoverlay.classList.remove('open'); el.promptdrawer.classList.remove('open'); syncCandHead(); }
     else fitFrame();
   }
   el.imm.addEventListener('click', () => setImmersive(!root.classList.contains('st-immersive')));
   el.edgetab.addEventListener('click', () => setImmersive(false));   // the ONLY way back — always visible
-  el.bottomhandle.addEventListener('click', () => { el.candoverlay.classList.toggle('open'); syncBottomHandle(); });
+  el.bottomhandle.addEventListener('click', () => { el.candoverlay.classList.toggle('open'); syncCandHead(); });
   el.candoverlay.addEventListener('click', e => {
-    if (e.target === el.candoverlay) { el.candoverlay.classList.remove('open'); syncBottomHandle(); }
+    if (e.target === el.candoverlay) { el.candoverlay.classList.remove('open'); syncCandHead(); }
   });
-  // The drawer's height changes without a toggle — viewport resize, and
-  // renderCandidates() rebuilding the strip while it is open — so re-derive
-  // the tab position then too. A ResizeObserver on the drawer covers the
-  // remaining cases (candidate images loading in, content reflowing).
-  window.addEventListener('resize', syncBottomHandle);
-  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(syncBottomHandle).observe(el.candoverlay);
   // LoRA inspector overlay: same bottom-sheet open/close as the
   // candidates overlay (button, ✕, backdrop tap).
   el.lorapop.addEventListener('click', () => { renderLoraOverlay(); el.loraoverlay.classList.add('open'); });
@@ -3264,7 +3249,7 @@ export function mountStudio(panel, jobbar) {
   function openOverlayInImmersive() {
     if (!root.classList.contains('st-immersive')) return;
     el.candoverlay.classList.add('open');
-    syncBottomHandle();
+    syncCandHead();
   }
   function setFabProgress(frac, label) {
     el.fabring.style.setProperty('--p', frac > 0 ? `${Math.round(frac * 100)}%` : '0%');
