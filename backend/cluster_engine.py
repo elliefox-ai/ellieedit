@@ -956,17 +956,62 @@ def scan_incremental(roots: list[dict], dupe_root: Path, dupe_data: Path,
 def apply_decisions(dupe_root: Path, dupe_data: Path, decisions: dict[str, str]) -> dict:
     """Materialise ruled proposals. decisions: {proposal_family_id: action}
     supplied by the caller from the ledger (this module never reads it).
-    Only action "merge" does work: a NEW family = the target family's members
-    (verbatim, same order so its positional edges stay valid) + the proposal's
-    members, under its content-derived id. The old target family file and id
-    are untouched (its resolved ledger entry stays); the merged id is
-    unresolved, i.e. membership change = re-review (accepted cost, §3b).
-    Idempotent: an existing merged id is left alone."""
+    Only action "merge" materialises the merged family (see above).
+    Action "separate" (2026-12-09) materialises the SEPARATE outcome: the
+    proposal's own members become a single-member (or few-member) family of
+    their own — source cluster-engine-v2, NO proposed_merge field — so the
+    next scan/clustering pass treats it as a real, established family.
+    Idempotent: an existing id is left alone.
+
+    Returns, additively: ``merged_map`` {proposal_id: merged_family_id} and
+    ``separated_map`` {proposal_id: new_family_id} so callers can report
+    exactly what a specific ruling produced.
+    """
     families_dir = dupe_data / "families"
     done, skipped = [], []
+    merged_map: dict[str, str] = {}
+    separated_map: dict[str, str] = {}
     dead_dropped = 0
     idx = None
     for pid, action in decisions.items():
+        if action == "separate":
+            try:
+                prop = json.loads((families_dir / f"{pid}.json").read_text())
+                pmem = prop["members"]
+                if not pmem:
+                    raise KeyError("members")
+            except (OSError, json.JSONDecodeError, KeyError):
+                skipped.append(pid)
+                continue
+            members = [dict(m) for m in pmem]
+            members, _e, n_dead = _drop_dead_members(members, [], dupe_root)
+            dead_dropped += n_dead
+            if not members:
+                skipped.append(pid)
+                continue
+            abs_paths = [_abs_of(m, dupe_root) for m in members]
+            fid = _family_id(abs_paths)
+            path = families_dir / f"{fid}.json"
+            if path.exists() or fid == pid:
+                skipped.append(pid)
+                continue
+            tiers = [TIER_REGIONAL]        # single-member families have no stored edges
+            fam = {"format": "dupe-analyzer.family", "version": 1, "id": fid,
+                   "created": _now(), "root": str(dupe_root), "authored": False,
+                   "source": SOURCE_V2, "engine_schema": SCHEMA_VERSION,
+                   "library_matches": sum(1 for m in members if m.get("library_match")),
+                   "tiers": tiers, "members": members, "edges": [],
+                   "separated_from": pid}
+            path.write_text(json.dumps(fam, indent=1))
+            if idx is None:
+                idx = _read_index(dupe_data)
+            idx["families"].append({
+                "id": fid, "size": len(members), "tiers": tiers,
+                "first_member": members[0].get("path", ""), "authored": False,
+                "source": SOURCE_V2, "library_matches": fam["library_matches"]})
+            done.append(fid)
+            separated_map[pid] = fid
+            continue
         if action != "merge":
             continue
         try:
@@ -1013,6 +1058,7 @@ def apply_decisions(dupe_root: Path, dupe_data: Path, decisions: dict[str, str])
                "tiers": tiers, "members": merged, "edges": edges,
                "merged_from": {"proposal": pid, "family": pm["family_id"]}}
         path.write_text(json.dumps(fam, indent=1))
+        merged_map[pid] = fid
         if idx is None:
             idx = _read_index(dupe_data)
         idx["families"].append({
@@ -1022,4 +1068,6 @@ def apply_decisions(dupe_root: Path, dupe_data: Path, decisions: dict[str, str])
         done.append(fid)
     if idx is not None:
         _write_index(dupe_data, idx)
-    return {"merged": done, "skipped": skipped, "dead_dropped": dead_dropped}
+    return {"merged": done, "skipped": skipped, "dead_dropped": dead_dropped,
+            "merged_map": merged_map, "separated_map": separated_map,
+            "separated": list(separated_map.values())}
