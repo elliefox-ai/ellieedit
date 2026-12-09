@@ -375,6 +375,10 @@ function panelHTML() {
         <button data-c="before">Before</button>
         <button data-c="split">Split</button>
       </div>
+      <!-- Pin Current (2026-12-09, S6): pins the viewed render as the
+           Before-side baseline. Persists per workflow family in
+           localStorage; the button toggles to Unpin. -->
+      <button data-id="pinbase" title="Pin the current image as the Before baseline for this workflow" hidden>📌 Pin</button>
       <button data-id="history" title="Generation history — view, re-base, or step back through the stack">🕘 History</button>
       <button data-id="paste" title="Paste an image from the clipboard as the working image">📋 Paste</button>
       <button data-id="copy" title="Copy the working image to the clipboard (downloads if clipboard is unavailable)">⧉ Copy</button>
@@ -630,6 +634,7 @@ export function mountStudio(panel, jobbar) {
   const $ = id => panel.querySelector(`[data-id="${id}"]`);
   const el = Object.fromEntries(['chip', 'chip-name', 'chip-chain', 'clear', 'fit', 'imm',
     'history', 'paste', 'copy', 'historyoverlay', 'histbody', 'histback', 'histclose', 'historyline',
+    'pinbase',
     'canvasarea', 'frame', 'img-a', 'wrap-b', 'img-b', 'maskview', 'cmpbar', 'cmpdiv',
     'strip', 'cands', 'wf', 'segrow', 'seg-model', 'seg-model-lab', 'seg-edit', 'prompt', 'promptmode', 'prompt-wrap', 'motley-wrap',
     'motley-mode', 'motley-genre', 'motley-count', 'motley-seed', 'motley-reroll', 'motley-preview',
@@ -783,12 +788,61 @@ export function mountStudio(panel, jobbar) {
     applyZoom();
   }
 
+  // ── Pin Current baseline (2026-12-09, S6) ──
+  // One pinned baseline for the Before side, keyed to the current workflow
+  // family+composed id and persisted in localStorage (survives reload;
+  // the URL is rebuilt from the stored server path on demand). Pinned
+  // baseline survives new renders; Before/Split compare against it instead
+  // of the stack's previous entry while it is active for this workflow.
+  const PIN_KEY_PREFIX = 'ellieedit.studio.baseline.';
+  let pin = null;              // { key, path, url } | null
+  const pinKey = () => `${el.wf.value}/${composeWorkflow()}`;
+  function loadPinForCurrentWf() {
+    try {
+      const raw = localStorage.getItem(PIN_KEY_PREFIX + el.wf.value);
+      if (!raw) { if (pin) { pin = null; syncPinBtn(); } return; }
+      const saved = JSON.parse(raw);
+      if (!saved || typeof saved.path !== 'string' || !saved.path) return;
+      if (pin && pin.path === saved.path && pin.key === saved.key) { syncPinBtn(); return; }
+      pin = { key: saved.key, path: saved.path, url: galleryFileUrl(saved.path) };
+    } catch { /* corrupt slot ignored */ }
+    syncPinBtn();
+  }
+  function savePin(entry) {
+    pin = { key: pinKey(), path: entry.path, url: entry.url };
+    try { localStorage.setItem(PIN_KEY_PREFIX + el.wf.value,
+      JSON.stringify({ key: pin.key, path: pin.path })); } catch { /* session-only then */ }
+    syncPinBtn(); showCurrent();
+    say(`pinned baseline: ${entry.name || entry.path}`);
+  }
+  function unpin() {
+    pin = null;
+    try { localStorage.removeItem(PIN_KEY_PREFIX + el.wf.value); } catch { /* ignore */ }
+    syncPinBtn(); showCurrent();
+    say('baseline unpinned');
+  }
+  function syncPinBtn() {
+    el.pinbase.hidden = !stack;
+    el.pinbase.textContent = pin ? '📌 Unpin' : '📌 Pin';
+    el.pinbase.title = pin ? `Unpin baseline (${pin.path.split('/').pop()})`
+      : 'Pin the current image as the Before baseline for this workflow';
+  }
+  el.pinbase.addEventListener('click', () => {
+    if (pin) { unpin(); return; }
+    const entry = (previewed && previewed.path) ? previewed
+      : (stack && current(stack) && current(stack).path) ? current(stack) : null;
+    if (!entry || !entry.path) { say('nothing pinnable — view a render with a server path first', true); return; }
+    savePin(entry);
+  });
+  el.wf.addEventListener('change', loadPinForCurrentWf);
+
   function showCurrent() {
     const s = stack;
     previewUrl = null;
     if (!s) {
       el.frame.hidden = true;
       el.canvasarea.classList.remove('has-image');
+      syncPinBtn();
       updateSaveButtons();
       return;
     }
@@ -796,7 +850,9 @@ export function mountStudio(panel, jobbar) {
     if (s.idx === 0) compareOn = false;
     el.frame.hidden = false;
     el.canvasarea.classList.add('has-image');
-    el['img-a'].src = prev.url;
+    // Pinned baseline (S6): while active for this workflow, the Before
+    // side shows the pinned image, not the stack's previous entry.
+    el['img-a'].src = (pin && pin.key === pinKey() && s.idx > 0) ? pin.url : prev.url;
     el['img-b'].src = cur.url;
     // Fit after load: fitting synchronously here reads the previous
     // image's dimensions (or nothing — the new image hasn't loaded),
@@ -3245,6 +3301,7 @@ export function mountStudio(panel, jobbar) {
   // tab switches (chunk-A structural fix). ──
   (async () => {
     await loadConfig();
+    loadPinForCurrentWf();   // after config: the pin is keyed to the family
     loadMaskModels();   // after loadConfig: the /config families map is its fallback
     const last = await loadPresets();
     if (last) applyState(last);
