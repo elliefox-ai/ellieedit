@@ -27,6 +27,7 @@ import {
 import { importImageAsWorking, copyImageToClipboard } from './image-clipboard.js';
 import { normalizeState, presetState, debounce, cleanName, nextSeed, sizeFor, rebuildSelectPreserving } from './foxden-state.js';
 import { createPins } from './foxden-loras.js';
+import { sliderPosToValue, valueToSliderPos } from './lora-slider-map.js';
 import { dist, pinchScale, clampPan, wheelScale } from './zoom-viewer.js';
 import { clampBatch, batchFromRockerDrag, BATCH_MAX } from './studio-pips.js';
 import { rollMotleyCast, clampCastSize, MOTLEY_GENRES } from './motley-random.js';
@@ -327,6 +328,10 @@ function panelHTML() {
     .st-lovrow .fp { font-size: 11px; color: #6c6c8e; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
     .st-lovrow .ctl { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
     .st-lovslider { flex: 1; min-width: 0; }
+    .st-lovnum { width: 64px; background: #161628; border: 1px solid #4a4a6c; color: #d8d8ee;
+      border-radius: 4px; padding: 3px 5px; font-size: 12px; }
+    .st-lovticks { position: relative; height: 14px; margin-top: 2px; flex: 1; min-width: 0; }
+    .st-lovticks span { position: absolute; transform: translateX(-50%); font-size: 10px; color: #6c6c8e; }
     .st-lovrow .str { font-size: 12px; color: #b39ae0; background: #161628; border-radius: 4px; padding: 2px 8px; min-width: 52px; text-align: center; }
     .st-lovrow button { background: none; border: 1px solid #4a4a6c; color: #8a8aaa; border-radius: 6px;
       font-size: 12px; min-width: 38px; min-height: 34px; cursor: pointer; }
@@ -2068,12 +2073,13 @@ export function mountStudio(panel, jobbar) {
 
   // LoRA row weight by hold-and-drag (2026-11-16, replaces the
   // click-to-expand slider): press-and-hold ~300ms arms the row, then
-  // drag left/right to tune strength (120px = 1.0, range -1..2, step
-  // 0.05). A quick tap does nothing; a scroll starts moving before the
+  // drag left/right to tune strength (inner travel 120px per 1.0 up to ±2,
+  // then 2→5 compresses into the remaining travel via lora-slider-map.js;
+  // full travel ±5, step 0.05). A quick tap does nothing; a scroll starts moving before the
   // hold completes, so it never arms — same hold-to-arm guard as the
   // batch rocker. Works on active AND paused rows (suspended pins keep
   // their strength); unpinned rows have nothing to tune.
-  const LORA_DRAG_PX_PER_UNIT = 120, LORA_HOLD_MS = 300, LORA_DRAG_CANCEL_PX = 8;
+  const LORA_DRAG_PX_PER_UNIT = 120, LORA_DRAG_PX_PER_POS = 300, LORA_HOLD_MS = 300, LORA_DRAG_CANCEL_PX = 8;
   function wireLoraRowDrag(row, name) {
     let armTimer = null, armed = false, startX = 0, startY = 0, startVal = 0;
     const cur = () => pins.active.has(name) ? pins.active.get(name)
@@ -2102,8 +2108,8 @@ export function mountStudio(panel, jobbar) {
         clearTimeout(armTimer); armTimer = null;
       }
       if (!armed) return;
-      const v = Math.min(2, Math.max(-1,
-        Math.round((startVal + (e.clientX - startX) / LORA_DRAG_PX_PER_UNIT) / 0.05) * 0.05));
+      const v = Math.round(sliderPosToValue(
+        valueToSliderPos(startVal) + (e.clientX - startX) / LORA_DRAG_PX_PER_POS) * 20) / 20;
       pins.setStrength(name, v);
       const tag = row.querySelector('.str');
       if (tag) tag.textContent = '×' + v.toFixed(2);
@@ -2393,19 +2399,44 @@ export function mountStudio(panel, jobbar) {
       rc.className = 'ctl';
       if (val !== null) {
         const sl = document.createElement('input');
-        sl.type = 'range'; sl.className = 'st-lovslider'; sl.min = -1; sl.max = 2; sl.step = 0.05;
-        sl.value = val;
+        sl.type = 'range'; sl.className = 'st-lovslider'; sl.min = -1; sl.max = 1; sl.step = 0.001;
+        sl.value = valueToSliderPos(val);
         sl.setAttribute('aria-label', `strength for ${baseName(n)}`);
         const tag = document.createElement('span');
         tag.className = 'str'; tag.textContent = '×' + val.toFixed(2);
+        // Exact numeric entry (escape hatch for the compressed 2..5 region);
+        // clamps to ±5 and moves the thumb to the mapped position.
+        const num = document.createElement('input');
+        num.type = 'number'; num.className = 'st-lovnum'; num.min = -5; num.max = 5; num.step = 0.01;
+        num.value = val; num.setAttribute('aria-label', `exact strength for ${baseName(n)}`);
         // Live-update the value in place while dragging; re-render
         // once on release so the drag isn't destroyed mid-gesture.
         sl.addEventListener('input', () => {
-          pins.setStrength(n, +sl.value);
-          tag.textContent = '×' + (+sl.value).toFixed(2);
+          const v = sliderPosToValue(+sl.value);
+          pins.setStrength(n, v);
+          tag.textContent = '×' + v.toFixed(2);
+          num.value = v.toFixed(2);
         });
+        num.addEventListener('input', () => {
+          const raw = parseFloat(num.value);
+          if (!Number.isFinite(raw)) return;
+          const v = Math.min(5, Math.max(-5, raw));
+          pins.setStrength(n, v);
+          sl.value = valueToSliderPos(v);
+          tag.textContent = '×' + v.toFixed(2);
+        });
+        const ticks = document.createElement('div');
+        ticks.className = 'st-lovticks';
+        for (const tv of [-5, -2, -1, 0, 1, 2, 5]) {
+          const t = document.createElement('span');
+          t.textContent = tv; t.style.left = ((valueToSliderPos(tv) + 1) / 2 * 100) + '%';
+          ticks.appendChild(t);
+        }
+        const col = document.createElement('div');
+        col.style.cssText = 'display:flex;flex-direction:column;flex:1;min-width:0;';
+        col.append(sl, ticks);
         sl.addEventListener('change', () => { renderLoras(); renderLoraOverlay(); });
-        rc.append(sl, tag);
+        rc.append(col, tag, num);
       }
       const btn = document.createElement('button');
       btn.textContent = pinnedA ? '⏸' : pinnedS ? '▶' : '＋';

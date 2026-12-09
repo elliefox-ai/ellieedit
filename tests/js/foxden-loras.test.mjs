@@ -35,9 +35,9 @@ assert.equal(p.suspended.size, 0); assert.equal(p.active.get('b.safetensors'), 0
 p.suspend('b.safetensors'); p.remove('b.safetensors'); p.remove('a.safetensors');
 assert.equal(p.count(), 0); assert.equal(p.suspended.size, 0);
 
-// strengths clamp to the slider range
-p.pin('a.safetensors', 9); assert.equal(p.active.get('a.safetensors'), 2);
-p.pin('a.safetensors', -9); assert.equal(p.active.get('a.safetensors'), -1);
+// strengths clamp to the slider range (±5 since the nonlinear slider, 2026-12-09)
+p.pin('a.safetensors', 9); assert.equal(p.active.get('a.safetensors'), 5);
+p.pin('a.safetensors', -9); assert.equal(p.active.get('a.safetensors'), -5);
 
 // Reuse settings: faithful restore of pins + suspended; old entries have no tray
 const q = createPins();

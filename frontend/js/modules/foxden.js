@@ -7,6 +7,7 @@ import { createSendMenu } from '../components/send-menu.js';
 import { nameFromUrl, receiptText } from '../send-to.js';
 import { readCollapsed, writeCollapsed, recentLabel, flattenRecent, cycleIndex } from './foxden-recent.js';
 import { createPins } from './foxden-loras.js';
+import { sliderPosToValue, valueToSliderPos } from './lora-slider-map.js';
 import { normalizeState, presetState, debounce, cleanName, nextSeed, sizeFor, rebuildSelectPreserving } from './foxden-state.js';
 import { orderInputs, pageInputs, INPUTS_PAGE } from './foxden-inputs.js';
 import { recipeSettings, recipeLines, copyText } from './foxden-recipe.js';
@@ -161,9 +162,21 @@ export function mountFoxden(panel, jobbar) {
       const val = document.createElement('span');
       val.className = 'fx-status val'; val.textContent = Number(strength).toFixed(2);
       const rg = document.createElement('input');
-      rg.type = 'range'; rg.min = '-1'; rg.max = '2'; rg.step = '0.05'; rg.value = strength;
+      rg.type = 'range'; rg.min = '-1'; rg.max = '1'; rg.step = '0.001'; rg.value = valueToSliderPos(strength);
+      // Exact numeric entry (escape hatch for the compressed 2..5 region);
+      // clamps to ±5 and moves the thumb to the mapped position.
+      const nu = document.createElement('input');
+      nu.type = 'number'; nu.min = '-5'; nu.max = '5'; nu.step = '0.01'; nu.value = strength;
+      nu.style.cssText = 'width:64px;background:#161628;border:1px solid #4a4a6c;color:#d8d8ee;border-radius:4px;padding:3px 5px;font-size:12px;';
       rg.addEventListener('input', () => {
-        const v = parseFloat(rg.value); pins.setStrength(n, v); val.textContent = v.toFixed(2);
+        const v = sliderPosToValue(parseFloat(rg.value)); pins.setStrength(n, v);
+        val.textContent = v.toFixed(2); nu.value = v.toFixed(2);
+      });
+      nu.addEventListener('input', () => {
+        const raw = parseFloat(nu.value);
+        if (!Number.isFinite(raw)) return;
+        const v = Math.min(5, Math.max(-5, raw));
+        pins.setStrength(n, v); rg.value = valueToSliderPos(v); val.textContent = v.toFixed(2);
       });
       const mk = (txt, title, fn) => {
         const b = document.createElement('button');
@@ -176,7 +189,7 @@ export function mountFoxden(panel, jobbar) {
                : mk('⏸', 'suspend (keeps strength)', () => { pins.suspend(n); renderLoras(); }),
         mk('✕', 'remove', () => { pins.remove(n); renderLoras(); }));
       c.appendChild(top);
-      if (!parked) c.appendChild(rg);
+      if (!parked) { const r = document.createElement('div'); r.style.cssText = 'display:flex;align-items:center;gap:8px;margin-top:4px;'; r.append(rg, nu); c.appendChild(r); }
       return c;
     }
 

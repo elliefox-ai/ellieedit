@@ -1948,7 +1948,8 @@ def test_stage4_lora_row_drag_and_inspector_pins():
     assert "className = 'chev'" not in studio
     assert "pin ＋ to tune strength" not in studio
     # Hold-and-drag: ~300ms hold arms the row (rocker-style .armed),
-    # then left/right drag tunes strength, 120px per 1.0, -1..2.
+    # then left/right drag tunes strength — 120px per 1.0 up to ±2, then
+    # compressed to ±5 via the piecewise mapping.
     assert "function wireLoraRowDrag" in studio
     assert "LORA_HOLD_MS = 300" in studio
     assert "LORA_DRAG_PX_PER_UNIT = 120" in studio
@@ -1973,6 +1974,45 @@ def test_stage4_lora_row_drag_and_inspector_pins():
     assert ".st-loraoverlay.open" in studio
     assert "el.loraoverlay.classList.add('open')" in studio
     assert "renderLoras(); renderLoraOverlay();" in studio
+
+
+def test_js_lora_slider_map():
+    """Studio LoRA slider nonlinear mapping (2026-12-09): piecewise-linear
+    position↔value, ±5 range, breakpoint exactness, round-trip inverses."""
+    r = subprocess.run(
+        ["node", str(HERE / "js" / "lora-slider-map.test.mjs")],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert r.returncode == 0, f"node test failed:\n{r.stdout}\n{r.stderr}"
+    assert "PASS" in r.stdout
+
+
+def test_stage4_studio_lora_slider_nonlinear():
+    """Studio LoRA strength slider maps ±5 with the nonlinear piecewise
+    mapping; the inspector row has an exact numeric entry and tick labels
+    at −5, −2, −1, 0, 1, 2, 5. Stored values stay plain numbers."""
+    studio = (Path(__file__).parent.parent / "frontend" / "js" / "modules" / "studio.js").read_text()
+    foxden = (Path(__file__).parent.parent / "frontend" / "js" / "modules" / "foxden.js").read_text()
+    pins_state = (Path(__file__).parent.parent / "frontend" / "js" / "modules" / "foxden-loras.js").read_text()
+    backend = (Path(__file__).parent.parent / "backend" / "routers" / "foxden.py").read_text()
+    for src in (studio, foxden):
+        assert "from './lora-slider-map.js'" in src
+        assert "sliderPosToValue" in src and "valueToSliderPos" in src
+        assert "Math.min(2, Math.max(-1" not in src   # old slider range gone
+    # Inspector row: mapped thumb position + exact numeric entry + ticks
+    assert "sl.min = -1; sl.max = 1; sl.step = 0.001;" in studio
+    assert "sl.value = valueToSliderPos(val);" in studio
+    assert "num.type = 'number'; num.className = 'st-lovnum'; num.min = -5; num.max = 5;" in studio
+    assert "for (const tv of [-5, -2, -1, 0, 1, 2, 5])" in studio
+    assert ".st-lovticks" in studio and ".st-lovnum" in studio
+    # Hold-and-drag goes through the same mapping (inner travel 120px per 1.0)
+    assert "LORA_DRAG_PX_PER_POS = 300" in studio
+    assert "valueToSliderPos(startVal) + (e.clientX - startX) / LORA_DRAG_PX_PER_POS" in studio
+    # Pin state clamps to the new range; stored format unchanged (plain number)
+    assert "Math.min(5, Math.max(-5," in pins_state
+    assert "strength_model" in pins_state
+    # Backend accepts the full slider range
+    assert "-5.0 <= lo.strength_model <= 5.0" in backend
 
 
 def test_stage4_studio_activation_never_reloads_config():
