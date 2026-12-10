@@ -733,7 +733,7 @@ registerModule({
       // Family-level auto-commit REVERTED (2026-12-10, Alexander): a mark
       // completing the family must NOT commit it — Enter/C (commit-and-
       // advance) stays the deliberate gate so there's a moment to correct
-      // anything before finalizing. maybeAutoAdvance is retired.
+      // anything before finalizing. The retired auto-commit is gone.
     }
     let surveyFocus = 0;       // keyboard-highlighted cell index in survey grid
     // signal-conflict surfacing (2026-10-08d)
