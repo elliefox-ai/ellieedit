@@ -29,9 +29,15 @@ import { zoomMembers, orderBySimilarity, twinInfo, nextUnhandled,
          proposalChip, proposalPanelHtml, groupByDate,
          stragglerProgressText, proposalResultText, PROPOSAL_MOVE_LABEL,
          REVIEW_KEYMAP, REVIEW_HINT_TEXT, reviewAction, reviewStep,
-         nextReviewFocus, reviewProgressText } from './dupe-view.js';
+         nextReviewFocus, reviewProgressText,
+         FACECYCLE_TAG, acceptedMemberPaths, facecycleButtonState } from './dupe-view.js';
 
 const api = (p, opts) => fetch(`/api/dupe${p}`, opts).then(r => {
+  if (!r.ok) return r.json().then(e => Promise.reject(new Error(e.detail || r.status)));
+  return r.json();
+});
+
+const tagsApi = (p, opts) => fetch(`/api/worktags${p}`, opts).then(r => {
   if (!r.ok) return r.json().then(e => Promise.reject(new Error(e.detail || r.status)));
   return r.json();
 });
@@ -386,6 +392,7 @@ registerModule({
       <div class="dupe-bottom" id="dupe-bottom" style="display:none">
         <button class="ee-btn back" id="dupe-back">← Return to families</button>
         <input class="dupe-note" id="dupe-note" placeholder="note (optional)">
+        <button class="ee-btn" id="dupe-facecycle" title="send the ACCEPTED members to FaceCycle">→ FaceCycle</button>
         <button class="ee-btn primary" id="dupe-commit">Commit &amp; next family ›</button>
       </div>
     </div>`;
@@ -403,6 +410,7 @@ registerModule({
       back: panel.querySelector('#dupe-back'),
       note: panel.querySelector('#dupe-note'),
       commit: panel.querySelector('#dupe-commit'),
+      facecycle: panel.querySelector('#dupe-facecycle'),
       seg: [...panel.querySelectorAll('#dupe-viewseg .seg-btn')],
     };
     let viewMode = 'families';   // 'families' | 'dates' (inc.3: pure regrouping)
@@ -547,6 +555,59 @@ registerModule({
       if (document.hidden) flushSaves(false);
     });
     window.addEventListener('beforeunload', () => flushSaves(true));
+    // ── FACECYCLE SEND (2026-12-09 stopgap ahead of step 3) ── per-family
+    // button in the bottom bar: tags the ACCEPTED members (kept/melded
+    // draft verdicts) with the FaceCycle work tag through the batch
+    // work-tags endpoint, so the family stays together when FaceCycle
+    // handles it later. Unruled members are left behind. Clicking an
+    // applied button removes the tag from the accepted members (toggle).
+    // Tag state is cached per family id and re-derived on every spread
+    // render — no fetch per mark.
+    let fcTags = new Map();   // path -> tagged(bool), members of current family
+    let fcFamily = null;      // family id the cache belongs to
+    function updateFacecycleBtn() {
+      if (!el.facecycle) return;
+      if (!current || committed) { el.facecycle.style.display = 'none'; return; }
+      el.facecycle.style.display = '';
+      const st = facecycleButtonState(current.members, draft ? draft.verdicts : {}, [...fcTags.keys()].filter(p => fcTags.get(p)));
+      el.facecycle.textContent = st.label;
+      el.facecycle.disabled = st.disabled;
+      el.facecycle.title = st.applied
+        ? 'accepted members carry the FaceCycle tag — click to remove it from them'
+        : (st.disabled ? 'no accepted members — pick (A) or meld members first'
+                       : 'tag the ACCEPTED members for FaceCycle (rejected/unruled members stay untagged)');
+    }
+    function refreshFacecycle() {
+      if (!current || committed) return;
+      const fid = current.id;
+      const paths = current.members.map(m => m.path);
+      fcFamily = fid;
+      tagsApi('/batch', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths }),
+      }).then(d => {
+        if (!current || current.id !== fid) return;
+        fcTags = new Map(d.results.map(r => [r.path, r.tags.includes(FACECYCLE_TAG)]));
+        updateFacecycleBtn();
+      }).catch(() => {});   // tags are advisory chrome — never block the review
+    }
+    el.facecycle.addEventListener('click', () => {
+      if (!current || committed) return;
+      const acc = acceptedMemberPaths(current.members, draft.verdicts);
+      if (!acc.length) { job('no accepted members — pick or meld first', 'err'); return; }
+      const on = !facecycleButtonState(current.members, draft.verdicts, [...fcTags.keys()].filter(p => fcTags.get(p))).applied;
+      tagsApi('/batch-tag', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths: acc, tag: FACECYCLE_TAG, on }),
+      }).then(d => {
+        d.results.forEach(r => fcTags.set(r.path, r.tags.includes(FACECYCLE_TAG)));
+        updateFacecycleBtn();
+        job(on ? `${acc.length} accepted files → FaceCycle`
+               : `${acc.length} accepted files — FaceCycle tag removed`, 'ok');
+        if (d.failed && d.failed.length)
+          job(`could not tag: ${d.failed.join(', ')}`, 'err');
+      }).catch(e => job(`facecycle send failed: ${e.message}`, 'err'));
+    });
     // Single choke point for draft verdict mutations: mutate the draft
     // (optimistic UI) and persist the cumulative map immediately.
     // verdict null = un-mark. Keeps draft.picks in sync for kept marks.
@@ -2264,6 +2325,7 @@ registerModule({
     function renderSpread() {
       if (!current || committed) return;
       closeMenu();
+      if (fcFamily !== current.id) refreshFacecycle(); else updateFacecycleBtn();
       const champ = championMember();
       if (!champ) return;
       el.detail.innerHTML = '';
@@ -2684,6 +2746,7 @@ registerModule({
           window.dispatchEvent(new CustomEvent('ellieedit:pending-changed'));
         }
         committed = true;
+        updateFacecycleBtn();   // sent-to-FaceCycle chrome hides on commit
         listDirty = true;   // listing state changed — next render refetches
         sessionResolved++;  // review-mode session counter (any commit path)
         commitSummary = `${pendingNote} · ${keeps} picked · ${melds} melded · ${rejects} rejected`;
