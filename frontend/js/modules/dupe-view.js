@@ -168,6 +168,26 @@ export function listQuery(filter) {
   return { state: filter, source: "" };
 }
 
+// Honest pill badges (2026-12-10): every count comes from the filter whose
+// payload is loaded. data.counts narrows with the source filter (straggler
+// / folder scans); data.total narrows with source or proposals. A pill
+// outside the loaded scope renders its bare label — a number borrowed from
+// another filter's data is a lie.
+export function pillLabels(filter, data) {
+  const q = listQuery(filter);
+  const counts = (data && data.counts) || {};
+  const total = data && data.total;
+  const sourceScoped = !!q.source;
+  const globalTotal = !sourceScoped && filter !== "proposals";
+  return {
+    unresolved: sourceScoped ? "Unresolved" : `Unresolved (${counts.unresolved})`,
+    committed: sourceScoped ? "Committed" : `Committed (${counts.resolved})`,
+    all: globalTotal ? `All (${total})` : "All",
+    straggler: filter === "straggler" ? `Stragglers (${total})` : "Stragglers",
+    proposals: filter === "proposals" ? `Proposals (${total})` : "Proposals",
+  };
+}
+
 // Family row -> extra chip HTML for import-batch provenance. Reference
 // only: a library counterpart is never a member and gets no thumb.
 export function stragglerChips(f) {
@@ -208,6 +228,13 @@ export function proposalChip(f) {
 // rejected = the new file is a discard (no merge).
 export const PROPOSAL_HINT =
   'Meld = merge into the family · Keep = stays separate · Reject = discard the new file';
+
+// Click-label vocabulary (2026-12-10): one set of words for the verdict
+// buttons across spread/zoom/sift/review. Label-only — the stored verdict
+// keys and API payloads stay kept/rejected/melded/deferred.
+export const VERDICT_CLICK_LABELS = {
+  keep: 'Keep', reject: 'Reject', unkeep: 'Un-keep', unreject: 'Un-reject',
+};
 
 // Move option label for the accept flow (2026-12-09): checkbox on the
 // proposal panel; when checked the verdict POST carries move_into_family
@@ -292,6 +319,28 @@ export function facecycleButtonState(members, verdicts, taggedPaths, selection) 
     return { label: '✓ Sent to FaceCycle', applied: true, disabled: false, accepted: acc.length };
   return { label: `→ FaceCycle (${n}/${acc.length})`, applied: false, disabled: false,
            accepted: acc.length, tagged: n };
+}
+
+// Committed-view tag summary (2026-12-10): the send button hides on
+// commit — the committed screen still reports FaceCycle tag state as
+// read-only chrome. Accepted (kept/melded) members are the primary set;
+// with no accepted verdicts, tagged selections still count (the meld
+// multi-select was a valid send source).
+export function facecycleTagSummary(members, verdicts, taggedPaths) {
+  const tagged = new Set(taggedPaths || []);
+  const acc = acceptedMemberPaths(members, verdicts);
+  const n = acc.filter(p => tagged.has(p)).length;
+  if (!acc.length) {
+    const nAll = (members || []).filter(m => m && tagged.has(m.path)).length;
+    return { accepted: 0, tagged: nAll, allTagged: false,
+             label: nAll ? `${nAll} tagged` : "untagged" };
+  }
+  return {
+    accepted: acc.length,
+    tagged: n,
+    allTagged: n === acc.length,
+    label: n ? `${n}/${acc.length} tagged` : "untagged",
+  };
 }
 
 // Dates view: representative time of a family = MEDIAN member mtime (epoch
