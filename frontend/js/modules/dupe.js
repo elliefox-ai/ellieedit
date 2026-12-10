@@ -2907,22 +2907,16 @@ registerModule({
     // reads as not-committed. No next family → back to the browser grid.
     // Used by BOTH the bottom-right button (#dupe-commit) and the zoom C
     // shortcut / #ss-zoom-commit — same action in every state.
-    async function commitAndNext() {
-      const fid = current && current.id;
-      if (!fid || committed) {
-        // Reports over silence (2026-12-10): every guard says why it bailed.
-        if (!fid) job('nothing to commit — no family open', 'err');
-        else job('family already committed — open the next one', 'err');
-        return;
-      }
-      const ok = await commitFamily();
-      if (!ok) return;
+    // Advance-to-next helper (2026-12-10): shared by Commit & next and the
+    // meld-saved fully-resolved path. Behavior identical to the original
+    // commitAndNext loop: skip the just-committed family and any families
+    // deferred this session; no next family → back to the browser grid.
+    // Staleness guard: if the user navigated away while a commit/flash was
+    // in flight (current null or a different family), no-op — never yank
+    // the UI to a family they didn't ask for.
+    async function advanceToNextFamily(fid) {
+      if (!current || current.id !== fid) return;
       deferredFamilies.add(fid);
-      // COMMIT-ADVANCE FLASH: ~800ms visible confirmation before advancing.
-      el.commit.textContent = '✓ committed — family cleared';
-      el.commit.style.background = '#2e7d46';
-      el.commit.style.borderColor = '#2e7d46';
-      await new Promise(r => setTimeout(r, 800));
       job('loading next family…');
       try {
         let cursor = '';
@@ -2940,6 +2934,24 @@ registerModule({
         job(`next family failed: ${e.message}`, 'err');
         renderList();
       }
+    }
+
+    async function commitAndNext() {
+      const fid = current && current.id;
+      if (!fid || committed) {
+        // Reports over silence (2026-12-10): every guard says why it bailed.
+        if (!fid) job('nothing to commit — no family open', 'err');
+        else job('family already committed — open the next one', 'err');
+        return;
+      }
+      const ok = await commitFamily();
+      if (!ok) return;
+      // COMMIT-ADVANCE FLASH: ~800ms visible confirmation before advancing.
+      el.commit.textContent = '✓ committed — family cleared';
+      el.commit.style.background = '#2e7d46';
+      el.commit.style.borderColor = '#2e7d46';
+      await new Promise(r => setTimeout(r, 800));
+      await advanceToNextFamily(fid);
     }
 
 
@@ -2975,7 +2987,7 @@ registerModule({
       // is final ONLY when it fully resolved the family (send-and-go:
       // meld context is a FaceCycle work session — outstanding rejects
       // still need Commit & next to reach Pending, 2026-12-10).
-      renderDetail(fid).then(() => {
+      renderDetail(fid).then(async () => {
         if (!meldSaveCommitOwed(current)) {
           committed = true;
           // Clarity (2026-12-10): say WHY it's committed and WHEN — the
@@ -2983,6 +2995,16 @@ registerModule({
           commitSummary = 'FaceCycle meld saved — family fully resolved, nothing left to commit';
           job('✓ family resolved by the FaceCycle meld — no commit needed', 'ok');
           renderCommitted(commitSummary);
+          // Auto-advance (2026-12-10): the meld-save IS the commit — same
+          // flash and next-family advance as Commit & next. Staying on a
+          // fully-resolved family's committed view is a dead end. The
+          // helper's staleness guard no-ops if the user navigated away.
+          const sfid = current && current.id;
+          el.commit.textContent = '✓ committed — family cleared';
+          el.commit.style.background = '#2e7d46';
+          el.commit.style.borderColor = '#2e7d46';
+          await new Promise(r => setTimeout(r, 800));
+          await advanceToNextFamily(sfid);
         } else {
           job('meld saved — rejects still need Commit & next', 'ok');
         }
