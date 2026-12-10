@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import heapdebug as heapdebug_router
 from .heapdebug import maybe_start
-from .routers import dupe, facecycle, filters, foxden, gallery, library, pending, provenance, puppet, review, update
+from .routers import dupe, facecycle, filters, foxden, gallery, library, pending, provenance, puppet, review, update, worktags
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(name)s %(levelname)s %(message)s")
 
@@ -35,6 +35,7 @@ app.include_router(provenance.router)
 app.include_router(puppet.router)
 app.include_router(review.router)
 app.include_router(update.router)
+app.include_router(worktags.router)
 
 
 @app.on_event("startup")

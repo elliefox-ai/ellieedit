@@ -25,6 +25,7 @@ import { copyImageToClipboard } from './image-clipboard.js';
 import { openReplaceSheet, refreshReplacedImage, isReplaceSheetOpen } from './image-replace.js';
 import { loadImageMetadata, renderPromptSection } from './image-metadata.js';
 import { loadProvenance, renderProvenanceSearch, renderProvenanceSection } from './provenance.js';
+import { fetchNames, fetchTagsBatch, filterKeys, createTagFilterRow, openTagPicker } from './work-tags.js';
 
 function panelHTML() {
   return `
@@ -298,6 +299,7 @@ function panelHTML() {
     </div>
   </div>
   <div class="gal-folders" data-id="folders"></div>
+  <div data-id="worktag-bar"></div>
   <div class="gal-grid" data-id="grid"></div>
   <!-- Issue #14 A2 / G10 (2026-12-09): provenance search lives in a
        drawer, default CLOSED on mobile AND desktop — the grid gets its
@@ -338,6 +340,7 @@ function panelHTML() {
     <div class="bar">
       <span class="fname" data-id="viewer-name"></span>
       <button class="ee-btn primary" data-act="viewer-promote" title="Promote to Library (P)">⬆ Promote</button>
+      <button class="ee-btn" data-act="viewer-worktag" title="Work tags — add or remove (FaceCycle, Needs Cleanup, Needs Regen, Fix Hands)">🏷 Tag…</button>
       <button class="ee-btn" data-act="viewer-copy" title="Copy this image to the clipboard (downloads if clipboard is unavailable)">⧉ Copy</button>
       <button class="ee-btn" data-act="set-working" title="Set as the Studio working image — stays loaded across tabs and reloads">📌 Working</button>
       <button class="ee-btn" data-act="to-update" title="Set as the Studio working image and open Studio (Refine view)">🎨 Studio</button>
@@ -376,6 +379,7 @@ export class Gallery {
     this.panel = panel;
     this.el = {
       folders: panel.querySelector('[data-id="folders"]'),
+      worktagBar: panel.querySelector('[data-id="worktag-bar"]'),
       grid: panel.querySelector('[data-id="grid"]'),
       crumbs: panel.querySelector('[data-id="crumbs"]'),
       bookmarks: panel.querySelector('[data-id="bookmarks"]'),
@@ -465,6 +469,11 @@ export class Gallery {
     this.championPending = false; // flash/scroll to the champion once per Ladder round
     this.selectMode = false;
     this.deleteMode = false;
+    // Work tags (step 2 MVP): filter state + per-path tag cache for the
+    // chip row; the picker lives in the viewer bar.
+    this.wtActive = new Set();
+    this.wtByPath = new Map();
+    this.wtNames = [];
     this.selected = new Map();  // path -> item (ladder/blend selection)
     this.pdBytes = 0;
     this.markTouched = new Map(); // path -> desired on-state; committed on exit
@@ -486,6 +495,7 @@ export class Gallery {
     this.bindCrossModule();
     this.renderCrumbs();
     this.renderBookmarks();
+    this.renderWorkTagBar();
     this.syncManifest();
     this.reload();  // initial listing — never rely on syncManifest's changed-path
   }
@@ -788,6 +798,41 @@ export class Gallery {
       `${this.items.length} images${this.cursor ? ' +' : ''}` +
       (this.viewFilter === 'all' && this.pendingSet.size
         ? ` · ${this.pendingSet.size} pending` : '');
+    if (this.wtActive.size) this.applyWorkTagFilter();
+  }
+
+  // ---- work tags (step 2 MVP) -------------------------------------------
+  // Filter chip row above the grid; chips narrow the loaded listing to
+  // images carrying EVERY active tag. Tags are fetched in one batch; only
+  // keys with a resolved answer are ever hidden (an unfetched key stays
+  // visible until the next pass — never a blank grid from a stale cache).
+  async renderWorkTagBar() {
+    this.wtNames = await fetchNames();
+    const row = createTagFilterRow({
+      names: this.wtNames, active: this.wtActive,
+      onToggle: () => this.applyWorkTagFilter(),
+    });
+    this.el.worktagBar.replaceChildren(row);
+  }
+
+  async applyWorkTagFilter() {
+    if (!this.wtActive.size) {
+      for (const c of this.el.grid.children) c.style.display = '';
+      return;
+    }
+    const missing = [...new Set(this.items.map(i => keyOf(i)))].filter(k => !this.wtByPath.has(k));
+    if (missing.length) {
+      const got = await fetchTagsBatch(missing);
+      for (const [k, tags] of got) this.wtByPath.set(k, tags);
+    }
+    const keys = filterKeys(this.items.map(i => keyOf(i)), this.wtActive, this.wtByPath);
+    const keep = new Set(keys);
+    for (const c of this.el.grid.children) {
+      if (c.classList.contains('folder')) continue;
+      const k = c.dataset.path;
+      const known = this.wtByPath.has(k);
+      c.style.display = (!known || keep.has(k)) ? '' : 'none';
+    }
   }
 
   applyBadges() {
@@ -2019,6 +2064,16 @@ export class Gallery {
     act('prev').addEventListener('click', () => this.nav(-1));
     act('next').addEventListener('click', () => this.nav(1));
     act('viewer-promote').addEventListener('click', () => this.promoteFromViewer());
+    act('viewer-worktag').addEventListener('click', () => {
+      const item = this.items[this.viewIdx];
+      if (!item) return;
+      const key = keyOf(item);
+      openTagPicker({
+        path: key, bank: item.bank && item.bank !== 'primary' ? item.bank : null,
+        names: this.wtNames, current: this.wtByPath.get(key) || [],
+        onChanged: tags => { this.wtByPath.set(key, tags); this.applyWorkTagFilter(); },
+      });
+    });
     // Copy the lightboxed image (2026-11-27): clipboard when available,
     // download when not — the toast says which path was taken.
     act('viewer-copy').addEventListener('click', async () => {

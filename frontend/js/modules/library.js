@@ -11,6 +11,7 @@
 // P-promote here — library items are already promoted.
 import { registerModule } from '../shell.js';
 import { createSendMenu } from '../components/send-menu.js';
+import { fetchNames, fetchTagsBatch, filterKeys, createTagFilterRow, openTagPicker } from './work-tags.js';
 import { askTag, recordTags } from '../components/tag-picker.js';
 import { buildListParams, countLine, sortParam } from './library-core.js';
 import { libraryDetails } from './viewer-details.js';
@@ -266,6 +267,7 @@ function panelHTML() {
         </div>
       </div>
     </div>
+    <div id="lib-worktag-bar"></div>
     <div class="lib-grid" id="lib-grid"></div>
     <div class="lib-foot"><button class="ee-btn" id="lib-more">Load more</button></div>
     </div>
@@ -274,6 +276,7 @@ function panelHTML() {
       <div class="bar">
         <span class="fname" id="libv-name"></span>
         <button class="ee-btn" id="libv-retag" title="Retag">🏷 Retag</button>
+        <button class="ee-btn" id="libv-worktag" title="Work tags — add or remove (FaceCycle, Needs Cleanup, Needs Regen, Fix Hands)">🏷 Tag…</button>
         <button class="ee-btn" id="libv-meta" title="Subject / shot metadata">🎬 Meta</button>
         <button class="ee-btn" id="libv-family" style="display:none" title="Show this final's original (Update version family)">⧉ Original</button>
         <span id="libv-sendwrap"></span>
@@ -304,6 +307,7 @@ class LibraryView {
       status: panel.querySelector('#lib-status'),
       tags: panel.querySelector('#lib-tags'),
       grid: panel.querySelector('#lib-grid'),
+      worktagBar: panel.querySelector('#lib-worktag-bar'),
       more: panel.querySelector('#lib-more'),
       viewer: panel.querySelector('#lib-viewer'),
       vName: panel.querySelector('#libv-name'),
@@ -314,6 +318,7 @@ class LibraryView {
       vImg: panel.querySelector('#libv-img'),
       vNote: panel.querySelector('#libv-note'),
       vRetag: panel.querySelector('#libv-retag'),
+      vWorktag: panel.querySelector('#libv-worktag'),
       vMeta: panel.querySelector('#libv-meta'),
       vFamily: panel.querySelector('#libv-family'),
       vReplace: panel.querySelector('#libv-replace'),
@@ -361,6 +366,10 @@ class LibraryView {
     this.shot = '';
     this.q = '';
     this.sort = 'new';   // Chunk D: server-side sort, see lib-sort select
+    // Work tags (step 2 MVP): chip-row filter state + per-path tag cache.
+    this.wtActive = new Set();
+    this.wtByPath = new Map();
+    this.wtNames = [];
     this.cursor = 0;
     this.total = 0;
     this.shown = 0;
@@ -393,6 +402,16 @@ class LibraryView {
       if (g.scrollTop + g.clientHeight >= g.scrollHeight - 1500) this.load();
     });
     this.el.more.addEventListener('click', () => this.load());
+    this.renderWorkTagBar();
+    this.el.vWorktag.addEventListener('click', () => {
+      const item = this.items[this.viewIdx];
+      if (!item) return;
+      openTagPicker({
+        path: item.path, bank: null, names: this.wtNames,
+        current: this.wtByPath.get(item.path) || [],
+        onChanged: tags => { this.wtByPath.set(item.path, tags); this.applyWorkTagFilter(); },
+      });
+    });
     this.el.clearFilters.addEventListener('click', () => {
       this.subject = ''; this.shot = ''; this.tag = '';
       this.renderFilterChips();
@@ -617,6 +636,7 @@ class LibraryView {
       // the button stays in the DOM as a fallback but is not shown.
       this.el.more.style.display = 'none';
       this.el.status.textContent = countLine(this.shown, d.total, this.tag);
+      if (this.wtActive.size) this.applyWorkTagFilter();
     } catch (err) {
       if (gen !== this.gen) { this.loading = false; return; }
       this.el.status.textContent = 'Library load failed: ' + err.message;
@@ -677,6 +697,37 @@ class LibraryView {
         });
         host.appendChild(b);
       }
+    }
+  }
+
+  // ---- work tags (step 2 MVP) -----------------------------------------
+  // Same pattern as Gallery: chip row narrows the loaded listing to images
+  // carrying EVERY active tag; unfetched keys stay visible until resolved.
+  async renderWorkTagBar() {
+    this.wtNames = await fetchNames();
+    const row = createTagFilterRow({
+      names: this.wtNames, active: this.wtActive,
+      onToggle: () => this.applyWorkTagFilter(),
+    });
+    this.el.worktagBar.replaceChildren(row);
+  }
+
+  async applyWorkTagFilter() {
+    if (!this.wtActive.size) {
+      for (const c of this.el.grid.children) c.style.display = '';
+      return;
+    }
+    const missing = [...new Set(this.items.map(i => i.path))].filter(k => !this.wtByPath.has(k));
+    if (missing.length) {
+      const got = await fetchTagsBatch(missing);
+      for (const [k, tags] of got) this.wtByPath.set(k, tags);
+    }
+    const keep = new Set(filterKeys(this.items.map(i => i.path), this.wtActive, this.wtByPath));
+    for (const c of this.el.grid.children) {
+      const k = c.dataset.path;
+      if (!k) continue;
+      const known = this.wtByPath.has(k);
+      c.style.display = (!known || keep.has(k)) ? '' : 'none';
     }
   }
 
