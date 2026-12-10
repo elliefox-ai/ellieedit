@@ -730,10 +730,10 @@ registerModule({
       // flip the accepted-set — the send button must re-evaluate with it,
       // not only on family entry.
       updateFacecycleBtn();
-      // Full-resolution auto-advance (2026-12-10): a mark that completes
-      // the family commits + advances via commitAndNext (unmarks never
-      // trigger — verdict null returns above).
-      if (verdict) maybeAutoAdvance();
+      // Family-level auto-commit REVERTED (2026-12-10, Alexander): a mark
+      // completing the family must NOT commit it — Enter/C (commit-and-
+      // advance) stays the deliberate gate so there's a moment to correct
+      // anything before finalizing. maybeAutoAdvance is retired.
     }
     let surveyFocus = 0;       // keyboard-highlighted cell index in survey grid
     // signal-conflict surfacing (2026-10-08d)

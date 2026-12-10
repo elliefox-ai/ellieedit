@@ -11,27 +11,21 @@ const pin = (needle, label) => {
   test(label, () => assert.ok(dupe.includes(needle), `missing in dupe.js: ${needle}`));
 };
 
-// ── auto-advance on full resolution ──
-pin('function familyFullyHandled()', 'fully-handled predicate exists');
-pin('current.members.every(m => draft.verdicts[m.path])',
-  'ALL members must have a verdict (incl. odds) — partial never advances');
-pin('function maybeAutoAdvance()', 'auto-advance helper exists');
-pin('if (committed || !familyFullyHandled()) return;',
-  'already-committed and partial families never advance');
-pin('commitAndNext();', 'reuses commitAndNext (commitFamily + flash + advance)');
-
-// setVerdict choke point: mark (not unmark) triggers the check.
-const sv = dupe.match(/function setVerdict\(path, verdict\) \{([\s\S]*?)\n    \}/);
-assert.ok(sv, 'setVerdict body found');
-test('setVerdict fires maybeAutoAdvance only on a truthy mark', () => {
-  assert.match(sv[1], /if \(verdict\) maybeAutoAdvance\(\);/,
-    'unmarks (verdict null) never trigger');
+// ── family-level auto-commit REVERTED (2026-12-10, Alexander) ──
+// A mark completing the family must NOT commit it — Enter/C (commit-and-
+// advance) stays the deliberate gate so there's a moment to correct
+// anything before finalizing. Pins below keep the revert honest.
+test('setVerdict never triggers a family-level commit', () => {
+  const sv = dupe.match(/function setVerdict\(path, verdict\) \{([\s\S]*?)\n    \}/);
+  assert.ok(sv, 'setVerdict body found');
+  assert.doesNotMatch(sv[1], /maybeAutoAdvance|commitAndNext/,
+    'no commit/advance from the verdict choke point');
 });
+pin('function commitAndNext(', 'commit-and-advance helper exists (the only family gate)');
+pin("if (k === 'c' || k === 'C' || k === 'Enter')", 'Enter/C is the commit-and-advance key');
 
-// Same commit path as Commit & next: commitFamily inside commitAndNext,
-// so odds exclusions + send-pending for rejects fire naturally.
-pin('const ok = await commitFamily();', 'commitAndNext goes through commitFamily');
-pin("'✓ committed — family cleared'", 'same commit-advance flash');
+// Member-level zoom auto-advance survives the revert (A/F/Q step within zoom).
+pin('if (fresh && autoAdvanceOn()) advance();', 'zoom member auto-advance intact');
 
 // ── case-insensitive verdict keys ──
 test('reviewAction: a/d/q/f verdict keys case coverage', () => {
