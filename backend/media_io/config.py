@@ -17,6 +17,26 @@ def trash_root() -> Path:
 
 
 def work_tags_ledger() -> Path:
-    """Append-only JSONL ledger backing media_io.tags (stub seam)."""
+    """Append-only JSONL ledger backing media_io.tags."""
     return Path(os.environ.get(
         "ELLIEEDIT_WORK_TAGS", str(_REPO / "data" / "work-tags.jsonl")))
+
+
+DEFAULT_WORK_TAG_NAMES = ["FaceCycle", "Needs Cleanup", "Needs Regen", "Fix Hands"]
+
+
+def work_tag_names() -> list[str]:
+    """Named workflow tags (config-level extensible, never freeform user
+    input). Override the set with ELLIEEDIT_WORK_TAG_NAMES as a JSON list."""
+    raw = (os.environ.get("ELLIEEDIT_WORK_TAG_NAMES") or "").strip()
+    if not raw:
+        return list(DEFAULT_WORK_TAG_NAMES)
+    try:
+        import json
+        names = json.loads(raw)
+        if isinstance(names, list) and names and all(
+                isinstance(n, str) and n.strip() for n in names):
+            return sorted({n.strip() for n in names})
+    except (json.JSONDecodeError, TypeError, ValueError):
+        pass
+    return list(DEFAULT_WORK_TAG_NAMES)

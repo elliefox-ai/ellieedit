@@ -19,6 +19,7 @@ import { studioState, galleryFileUrl, restoreReport } from './studio-state.js';
 import { createCandidates, pathFromViewUrl } from './studio-candidates.js';
 import { captureLast, lastMaskNote, planReapply } from './studio-mask.js';
 import { askTag, loadTagMemory, recordTag } from '../components/tag-picker.js';
+import { fetchTagsBatch, collectLineageTags, setTags, removeTag } from './work-tags.js';
 import {
   createStack, current, source, canRevert,
   pushRender, selectEntry, revert, revertToOriginal, setViewedAsBase, saveable,
@@ -1506,6 +1507,78 @@ export function mountStudio(panel, jobbar) {
       });
     }
   }
+  // Work-tag save-time carry (step 2 MVP). resolveWorkTagCarry returns:
+  //   null                 — operator cancelled the prompt (save aborts)
+  //   {found, kept}        — found = tags in the lineage; kept = subset to
+  //                          carry (default ALL). Empty lineage never shows
+  //                          UI (non-intrusion rule). The prompt mirrors the
+  //                          design note: "This image carries: X, Y. Remove
+  //                          any?" — checkboxes default ON, one Confirm click.
+  async function resolveWorkTagCarry(...paths) {
+    const byPath = await fetchTagsBatch(paths);
+    const found = collectLineageTags(byPath);
+    if (!found.length) return { found: [], kept: [] };   // zero new UI
+    const kept = new Set(found);
+    const msg = `This image carries: ${found.join(', ')}.
+Uncheck any that are addressed; the save keeps the rest.`;
+    const body = document.createElement('div');
+    body.style.cssText = 'display:flex;flex-direction:column;gap:8px;font-size:13px;color:#e8e8f4;';
+    const note = document.createElement('div');
+    note.textContent = msg;
+    body.appendChild(note);
+    for (const t of found) {
+      const lab = document.createElement('label');
+      lab.style.cssText = 'display:flex;align-items:center;gap:8px;min-height:44px;cursor:pointer;';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox'; cb.checked = true;
+      cb.addEventListener('change', () => {
+        if (cb.checked) kept.add(t); else kept.delete(t);
+      });
+      lab.append(cb, document.createTextNode(t));
+      body.appendChild(lab);
+    }
+    // No native multi-choice: build a small modal sheet (click-only).
+    const result = await new Promise(resolve => {
+      const overlay = document.createElement('div');
+      overlay.style.cssText = 'position:fixed;inset:0;z-index:400;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;';
+      const sheet = document.createElement('div');
+      sheet.style.cssText = 'background:#2d2d44;border:1px solid #5a5a7a;border-radius:12px;padding:16px;max-width:380px;width:min(92vw,380px);';
+      sheet.appendChild(body);
+      const bar = document.createElement('div');
+      bar.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;margin-top:12px;';
+      const cancel = document.createElement('button');
+      cancel.type = 'button'; cancel.textContent = 'Cancel save';
+      cancel.className = 'ee-btn';
+      cancel.style.cssText = 'min-height:44px;min-width:44px;';
+      const done = document.createElement('button');
+      done.type = 'button'; done.textContent = 'Save'; done.className = 'ee-btn primary';
+      done.style.cssText = 'min-height:44px;min-width:88px;';
+      cancel.addEventListener('click', () => { overlay.remove(); resolve(null); });
+      done.addEventListener('click', () => { overlay.remove(); resolve({ found, kept: [...kept] }); });
+      bar.append(cancel, done);
+      sheet.appendChild(bar);
+      overlay.appendChild(sheet);
+      document.body.appendChild(overlay);
+    });
+    return result;
+  }
+
+  // Apply the carry decision to the destination: set kept tags; for
+  // save-over (destPath === a lineage path that carried tags) drop the
+  // unchecked ones. Never touches FaceCycle here — that clear belongs to
+  // FaceCycle processing (step 4 hook lives in the FaceCycle save path).
+  async function applyWorkTagCarry(destPath, carry) {
+    if (!carry || !carry.found.length) return;   // no tags anywhere: nothing happens
+    const kept = carry.kept || [];
+    for (const t of carry.found) {
+      if (kept.includes(t)) continue;
+      try { await removeTag(destPath, t); } catch { /* report-only */ }
+    }
+    if (kept.length) {
+      try { await setTags(destPath, kept); } catch { /* report-only */ }
+    }
+  }
+
   function updateSaveButtons() {
     const ok = !!(stack && saveable(stack) && stack.entries[0].path);
     for (const bar of panel.querySelectorAll('.st-savebar')) {
@@ -1521,6 +1594,15 @@ export function mountStudio(panel, jobbar) {
     const entry = (previewed && previewed.path) ? { path: previewed.path, name: previewed.path.split('/').pop() } : current(s);
     const orig = s.entries[0];
     if (!orig.path) { say('original source has no server path', true); return; }
+    // Work-tag lineage check (step 2 MVP): non-intrusion rule — this is a
+    // silent fetch unless tags exist somewhere in the lineage; only then
+    // does the save-time prompt appear. Default keeps ALL tags; the saved
+    // file inherits the kept ones (design note Lifecycle). FaceCycle is
+    // never touched here — its auto-clear belongs to FaceCycle processing
+    // itself (step 4 hook: after a face-cycle save, removeTag(FaceCycle)).
+    const wtCarry = await resolveWorkTagCarry(orig.path, entry.path,
+      ancestry(s, s.idx).map(e2 => e2.path).filter(Boolean));
+    if (wtCarry === null) return;   // operator cancelled the tag prompt
     try {
       if (kind === 'over') {
         // Two-named confirm (2026-11-27): the old text named only the
@@ -1538,6 +1620,7 @@ export function mountStudio(panel, jobbar) {
         if (d.overwritten === inputParent) { inputName = null; inputParent = null; inputDims = null; inputTs = null; }
         showToast(`Saved over ${d.overwritten}`);
         say(`saved over ${d.overwritten} (${d.bytes} bytes)`);
+        await applyWorkTagCarry(d.overwritten, wtCarry);   // path unchanged — removals only
         // Targeted refresh (2026-11-27): the bytes changed — make the
         // browser cache and the stack entry show them. Failures only
         // report; the save stands.
@@ -1550,6 +1633,7 @@ export function mountStudio(panel, jobbar) {
         const d = await r.json();
         showToast('Saved as new file');
         say(`saved as new file — ${d.new_path}`);
+        await applyWorkTagCarry(d.new_path, wtCarry);   // lineage carry onto the new file
       } else {
         const picked = await askTag({ title: 'Save to Library — tag/project:',
           def: loadTagMemory().recent[0] || 'zengosoft', okLabel: 'Save' });
@@ -1570,6 +1654,8 @@ export function mountStudio(panel, jobbar) {
         const d = await r.json();
         recordTag(tag);
         showToast('Saved to Library');
+        say(`saved — final ${d.final} · original ${d.original} (family ${d.family_id})`);
+        await applyWorkTagCarry(d.final, wtCarry);   // lineage carry onto the family final
         say(`saved — final ${d.final} · original ${d.original} (family ${d.family_id})`);
       }
     } catch (err) {
