@@ -2872,3 +2872,72 @@ def test_studio_motley_random_proof_pins():
     assert "motleyOn ? (motleyRoll ? motleyRoll.text : '') : el.prompt.value.trim()" in studio
     assert "motley-random" not in (mods / "studio-state.js").read_text()
     assert "tag-picker" in studio  # pre-existing import, unchanged by this work
+
+
+# ── Restore resolution + restore report (2026-12-09) ──
+# Root cause fix: recipeFromRecord captures width/height but applyState only
+# restored aspect+size_idx — a render made at raised/custom resolution came
+# back at default size. Plus the promised restore report: one line stating
+# what restored and what couldn't, instead of silently partial settings.
+
+
+def test_restore_resolution_js_suite():
+    """node suite: matchSize preset mapping, nearestAspect, normalizeState
+    width/height pass-through, restoreReport builder (all failure modes +
+    success lines). Exit-code gated."""
+    r = subprocess.run(
+        ["node", str(HERE / "js" / "studio-restore.test.mjs")],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert r.returncode == 0, f"node test failed:\n{r.stdout}\n{r.stderr}"
+    assert "ALL PASS" in r.stdout
+
+
+def test_restore_resolution_wiring_pins():
+    """studio.js consumes recorded dims: preset match -> aspect+sizeIdx,
+    non-preset -> customDims override that generation sends verbatim;
+    controls clear it; collectState records it only while active."""
+    studio = (HERE.parent / "frontend" / "js" / "modules" / "studio.js").read_text()
+    foxden = (HERE.parent / "frontend" / "js" / "modules" / "foxden-state.js").read_text()
+
+    # normalizeState passes recorded dims through (old states keep old shape)
+    assert "out.width = Math.trunc(num(r.width))" in foxden
+    assert "export function matchSize" in foxden
+    assert "export function nearestAspect" in foxden
+
+    # applyState maps recorded dims, not just aspect+size_idx
+    assert "applyRecordedSize(st)" in studio
+    assert "const m = matchSize(st.width, st.height)" in studio
+    assert "customDims = [st.width, st.height]" in studio
+    # no recorded dims -> exactly the old behavior, incl. aspect restore
+    assert "aspect = st.aspect;" in studio
+    assert "sizeIdx = st.size_idx ?? 1;" in studio
+
+    # generation consumes the custom override; preset touch clears it
+    assert "customDims || sizeFor(aspect, sizeIdx)" in studio
+    assert "customDims = null;" in studio
+    assert "(custom)" in studio  # sizeval shows the override distinctly
+
+    # collectState records dims only while custom is active
+    assert "...(customDims ? { width: customDims[0], height: customDims[1] } : {})," in studio
+
+
+def test_restore_report_pins():
+    """Both restore paths report one line via restoreReport; the only
+    fetch-checked failure is input_image (HEAD gallery-file, same pattern
+    as the working store's validity check)."""
+    studio = (HERE.parent / "frontend" / "js" / "modules" / "studio.js").read_text()
+    state = (HERE.parent / "frontend" / "js" / "modules" / "studio-state.js").read_text()
+
+    # report builder is pure and lives beside the store
+    assert "export function restoreReport" in state
+    assert "seed: random (not recorded)" in state
+
+    # both restore paths (working-image + pinned) go through the report
+    assert studio.count("say(await restoreReportLine(recipe))") == 2
+    assert "restoreReportLine(recipe.input_image" not in studio
+    assert "method: 'HEAD'" in studio
+    assert "galleryFileUrl(recipe.input_image)" in studio
+    assert "'input image (file missing)'" in studio
+    # non-intrusive: one line through the existing hintline, no modal
+    assert "import { studioState, galleryFileUrl, restoreReport }" in studio

@@ -15,7 +15,7 @@
 // helpers unrouted; shell.js reverting to the Stage 3 studio (git) restores
 // the previous layout for one release.
 import { registerModule, registerReceiver, toast } from '../shell.js';
-import { studioState, galleryFileUrl } from './studio-state.js';
+import { studioState, galleryFileUrl, restoreReport } from './studio-state.js';
 import { createCandidates, pathFromViewUrl } from './studio-candidates.js';
 import { captureLast, lastMaskNote, planReapply } from './studio-mask.js';
 import { askTag, loadTagMemory, recordTag } from '../components/tag-picker.js';
@@ -25,7 +25,7 @@ import {
   stepBack, ancestry, lineage,
 } from './update-stack.js';
 import { importImageAsWorking, copyImageToClipboard } from './image-clipboard.js';
-import { normalizeState, presetState, debounce, cleanName, nextSeed, sizeFor, rebuildSelectPreserving } from './foxden-state.js';
+import { normalizeState, presetState, debounce, cleanName, nextSeed, sizeFor, rebuildSelectPreserving, matchSize, nearestAspect } from './foxden-state.js';
 import { createPins } from './foxden-loras.js';
 import { sliderPosToValue, valueToSliderPos } from './lora-slider-map.js';
 import { dist, pinchScale, clampPan, wheelScale } from './zoom-viewer.js';
@@ -685,6 +685,11 @@ export function mountStudio(panel, jobbar) {
   let batch = 1;
   let busy = false;
   let aspect = 'landscape', sizeIdx = 1;
+  // Custom resolution (2026-12-09 restore-resolution): set only by restore
+  // when a record's dims match no preset — the size range can't express
+  // them. Generation consumes customDims directly; touching the aspect
+  // buttons or the size range returns to preset space (clears this).
+  let customDims = null;
   // Reference 2 + Scale toggle (2026-12-03): only workflows whose /config
   // caps ask for them show the controls (see capsOf/curCaps next to
   // composeWorkflow). The working image is reference 1; ref2 is the second
@@ -1956,7 +1961,7 @@ export function mountStudio(panel, jobbar) {
       for (let i = 0; i < batch; i++) {
         if (i > 0 && !el.lock.checked) seed = String(Math.floor(Math.random() * 2 ** 31));
         el.seed.value = seed;
-        let [width, height] = sizeFor(aspect, sizeIdx);
+        let [width, height] = customDims || sizeFor(aspect, sizeIdx);
         // i2i sizing (2026-11-21): the SIZE PICKER wins — its long side
         // bounds the render and the input image contributes only its
         // aspect (backend snaps the long side into the workflow's size
@@ -2718,16 +2723,18 @@ export function mountStudio(panel, jobbar) {
     const b = e.target.closest('[data-a]');
     if (!b) return;
     aspect = b.dataset.a;
+    customDims = null;
     el.aspects.querySelectorAll('[data-a]').forEach(x => x.classList.toggle('on', x === b));
     paintSize();
   });
   function paintSize() {
-    const [w, h] = sizeFor(aspect, sizeIdx);
+    const [w, h] = customDims || sizeFor(aspect, sizeIdx);
     el.size.value = String(sizeIdx);
-    el.sizeval.textContent = `${w}×${h}`;
+    el.sizeval.textContent = customDims ? `${w}×${h} (custom)` : `${w}×${h}`;
   }
   el.size.addEventListener('input', () => {
     sizeIdx = Math.min(3, Math.max(0, parseInt(el.size.value, 10) || 0));
+    customDims = null;
     paintSize();
   });
   el.dice.addEventListener('click', () => { el.seed.value = Math.floor(Math.random() * 2 ** 31); });
@@ -2789,6 +2796,9 @@ export function mountStudio(panel, jobbar) {
   function collectState() {
     return normalizeState({
       workflow: el.wf.value, prompt: el.prompt.value, aspect, size_idx: sizeIdx,
+      // Custom resolution: recorded only while active (preset space keeps
+      // the old shape — every pre-custom state round-trips unchanged).
+      ...(customDims ? { width: customDims[0], height: customDims[1] } : {}),
       seed: el.seed.value === '' ? null : parseInt(el.seed.value),
       loras: pins.payload(), suspended_loras: pins.suspendedPayload(),
       denoise: parseFloat(el.denoise.value),
@@ -2817,6 +2827,26 @@ export function mountStudio(panel, jobbar) {
       }
     }
     return null;
+  }
+  // Restore-resolution (2026-12-09): recorded width×height drive the size
+  // control, not just aspect+sizeIdx. Exact preset match -> that (aspect,
+  // idx); non-preset dims -> customDims override (generation sends them
+  // verbatim; the control shows "W×H (custom)"). No recorded dims -> the
+  // old behavior (aspect + size_idx ?? 1), untouched for old states.
+  function applyRecordedSize(st) {
+    if (st.width != null && st.height != null) {
+      const m = matchSize(st.width, st.height);
+      if (m) {
+        aspect = m.aspect; sizeIdx = m.idx; customDims = null;
+      } else {
+        customDims = [st.width, st.height];
+        aspect = nearestAspect(st.width, st.height);
+      }
+    } else {
+      customDims = null;
+      aspect = st.aspect;
+      sizeIdx = st.size_idx ?? 1;
+    }
   }
   function applyState(raw) {
     const st = normalizeState(raw);
@@ -2852,9 +2882,8 @@ export function mountStudio(panel, jobbar) {
       }
     }
     el.prompt.value = st.prompt;
-    aspect = st.aspect;
+    applyRecordedSize(st);
     el.aspects.querySelectorAll('[data-a]').forEach(x => x.classList.toggle('on', x.dataset.a === aspect));
-    sizeIdx = st.size_idx ?? 1;
     paintSize();
     el.seed.value = st.seed === null ? '' : st.seed;
     pins.restoreFrom(st.loras, st.suspended_loras);
@@ -2926,7 +2955,7 @@ export function mountStudio(panel, jobbar) {
       return;
     }
     applyState(recipe);
-    say(`applied settings from ${st.name || st.path}`);
+    say(await restoreReportLine(recipe));
   });
 
   // Restore Settings from Pinned (2026-12-09): the pinned baseline's own
@@ -2943,8 +2972,23 @@ export function mountStudio(panel, jobbar) {
       return;
     }
     applyState(recipe);
-    say(`applied settings from pinned baseline ${pin.path.split('/').pop()}`);
+    say(await restoreReportLine(recipe));
   });
+
+  // Restore report (2026-12-09): one-line "what restored / what couldn't"
+  // instead of silently applying partial settings. The only fetch-checked
+  // field is input_image — same HEAD gallery-file check the working store
+  // uses for validity (restoreReport in studio-state.js builds the line).
+  async function restoreReportLine(recipe) {
+    const missing = [];
+    if (recipe.input_image) {
+      try {
+        const r = await fetch(galleryFileUrl(recipe.input_image), { method: 'HEAD' });
+        if (!r.ok) missing.push('input image (file missing)');
+      } catch { missing.push('input image (file missing)'); }
+    }
+    return restoreReport(recipe, missing);
+  }
 
   // ── mask: its own generation panel. The mask run is single-shot and
   // lands as a CANDIDATE — never auto-promoted; the user picks the masked
