@@ -2978,7 +2978,10 @@ registerModule({
       renderDetail(fid).then(() => {
         if (!meldSaveCommitOwed(current)) {
           committed = true;
-          commitSummary = commitSummary || 'meld saved — components queued for deletion';
+          // Clarity (2026-12-10): say WHY it's committed and WHEN — the
+          // resolution happened at meld-save time, not at the click.
+          commitSummary = 'FaceCycle meld saved — family fully resolved, nothing left to commit';
+          job('✓ family resolved by the FaceCycle meld — no commit needed', 'ok');
           renderCommitted(commitSummary);
         } else {
           job('meld saved — rejects still need Commit & next', 'ok');
