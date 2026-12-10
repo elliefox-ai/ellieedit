@@ -30,7 +30,8 @@ import { zoomMembers, orderBySimilarity, twinInfo, nextUnhandled,
          stragglerProgressText, proposalResultText, PROPOSAL_MOVE_LABEL,
          REVIEW_KEYMAP, REVIEW_HINT_TEXT, reviewAction, reviewStep,
          nextReviewFocus, reviewProgressText,
-         FACECYCLE_TAG, acceptedMemberPaths, facecycleButtonState } from './dupe-view.js';
+         FACECYCLE_TAG, acceptedMemberPaths, facecycleButtonState,
+         pillLabels, facecycleTagSummary, VERDICT_CLICK_LABELS } from './dupe-view.js';
 
 const api = (p, opts) => fetch(`/api/dupe${p}`, opts).then(r => {
   if (!r.ok) return r.json().then(e => Promise.reject(new Error(e.detail || r.status)));
@@ -565,26 +566,63 @@ registerModule({
     // render — no fetch per mark.
     let fcTags = new Map();   // path -> tagged(bool), members of current family
     let fcFamily = null;      // family id the cache belongs to
-    function updateFacecycleBtn() {
-      if (!el.facecycle) return;
-      if (!current || committed) { el.facecycle.style.display = 'none'; return; }
-      el.facecycle.style.display = '';
+    function facecycleState() {
       // accepted verdicts take priority; the meld multi-select is the
       // fallback source (2026-12-09) so a selection alone enables the send.
-      const st = facecycleButtonState(current.members, draft ? draft.verdicts : {},
-        [...fcTags.keys()].filter(p => fcTags.get(p)), [...meldSel]);
-      el.facecycle.textContent = st.label;
-      el.facecycle.disabled = st.disabled;
-      el.facecycle.title = st.applied
+      // A tag cache from another family proves nothing — treated as untagged
+      // until refreshFacecycle lands (2026-12-10 stale-guard).
+      const tagged = (fcFamily === (current && current.id))
+        ? [...fcTags.keys()].filter(p => fcTags.get(p)) : [];
+      return facecycleButtonState(current.members, draft ? draft.verdicts : {},
+        tagged, [...meldSel]);
+    }
+    function facecycleTitle(st) {
+      return st.applied
         ? (st.selected ? `the ${st.selected} selected images carry the FaceCycle tag — click to remove it`
                        : 'accepted members carry the FaceCycle tag — click to remove it from them')
-        : (st.disabled ? 'no accepted members — pick (A) or meld members first'
+        : (st.disabled ? 'no accepted members — keep (A) or meld members first'
                        : (st.selected
                           ? `tag the ${st.selected} SELECTED images for FaceCycle`
                           : 'tag the ACCEPTED members for FaceCycle (rejected/unruled members stay untagged)'));
     }
+    function paintZoomFacecycle(st) {
+      // zoom mirror (2026-12-10): the zoom countLine carries its own copy
+      // of the send button; both paint from the same facecycleState().
+      const zb = el.detail && el.detail.querySelector('#ss-zoom-facecycle');
+      if (!zb) return;
+      if (!current || committed) { zb.style.display = 'none'; return; }
+      zb.style.display = '';
+      zb.textContent = st.label;
+      zb.disabled = st.disabled;
+      zb.title = facecycleTitle(st);
+    }
+    function updateFacecycleBtn() {
+      if (!el.facecycle) return;
+      if (!current || committed) { el.facecycle.style.display = 'none'; return; }
+      el.facecycle.style.display = '';
+      const st = facecycleState();
+      el.facecycle.textContent = st.label;
+      el.facecycle.disabled = st.disabled;
+      el.facecycle.title = facecycleTitle(st);
+      paintZoomFacecycle(st);
+    }
+    // Committed-view indicator (2026-12-10): the send button hides on
+    // commit — the committed screen still says whether the members carry
+    // the FaceCycle tag (read-only; untagged renders visually distinct).
+    function paintCommittedFacecycle() {
+      const n = el.detail && el.detail.querySelector('#ss-committed-fc');
+      if (!n || !current || !draft) return;
+      const tagged = (fcFamily === current.id)
+        ? [...fcTags.keys()].filter(p => fcTags.get(p)) : [];
+      const s = facecycleTagSummary(current.members, draft.verdicts, tagged);
+      n.textContent = `→ FaceCycle: ${s.label}`;
+      n.classList.toggle('untagged', !s.tagged);
+      n.classList.toggle('tagged', !!s.tagged);
+    }
     function refreshFacecycle() {
-      if (!current || committed) return;
+      // committed allowed (2026-12-10): the tag fetch is read-only and the
+      // committed view reports tag state from it.
+      if (!current) return;
       const fid = current.id;
       const paths = current.members.map(m => m.path);
       fcFamily = fid;
@@ -595,25 +633,30 @@ registerModule({
         if (!current || current.id !== fid) return;
         fcTags = new Map(d.results.map(r => [r.path, r.tags.includes(FACECYCLE_TAG)]));
         updateFacecycleBtn();
+        paintCommittedFacecycle();
       }).catch(() => {});   // tags are advisory chrome — never block the review
     }
-    el.facecycle.addEventListener('click', () => {
+    function sendFacecycle() {
       if (!current || committed) return;
       // selection is the fallback source (2026-12-09): accepted verdicts
       // win when present; otherwise the current multi-select gets sent.
       const acc = acceptedMemberPaths(current.members, draft.verdicts);
       const fromSel = !acc.length;
       const paths = fromSel ? [...meldSel] : acc;
-      if (!paths.length) { job('no accepted members — pick or meld first', 'err'); return; }
+      if (!paths.length) { job('no accepted members — keep or meld first', 'err'); return; }
+      const cachedTags = (fcFamily === current.id)
+        ? [...fcTags.keys()].filter(p => fcTags.get(p)) : [];
       const on = !(fromSel
-        ? facecycleButtonState(current.members, draft.verdicts, [...fcTags.keys()].filter(p => fcTags.get(p)), paths).applied
-        : facecycleButtonState(current.members, draft.verdicts, [...fcTags.keys()].filter(p => fcTags.get(p))).applied);
+        ? facecycleButtonState(current.members, draft.verdicts, cachedTags, paths).applied
+        : facecycleButtonState(current.members, draft.verdicts, cachedTags).applied);
       tagsApi('/batch-tag', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ paths, tag: FACECYCLE_TAG, on }),
       }).then(d => {
         d.results.forEach(r => fcTags.set(r.path, r.tags.includes(FACECYCLE_TAG)));
+        fcFamily = current.id;
         updateFacecycleBtn();
+        paintCommittedFacecycle();
         job(on ? (fromSel ? `${paths.length} selected files → FaceCycle`
                           : `${paths.length} accepted files → FaceCycle`)
                : (fromSel ? `${paths.length} selected files — FaceCycle tag removed`
@@ -621,7 +664,8 @@ registerModule({
         if (d.failed && d.failed.length)
           job(`could not tag: ${d.failed.join(', ')}`, 'err');
       }).catch(e => job(`facecycle send failed: ${e.message}`, 'err'));
-    });
+    }
+    el.facecycle.addEventListener('click', () => sendFacecycle());
     // Single choke point for draft verdict mutations: mutate the draft
     // (optimistic UI) and persist the cumulative map immediately.
     // verdict null = un-mark. Keeps draft.picks in sync for kept marks.
@@ -963,10 +1007,15 @@ registerModule({
         }
         for (const f of items) safeCard(f, grid);
       }
-      el.pills[0].textContent = `Unresolved (${data.counts.unresolved})`;
-      el.pills[1].textContent = `Committed (${data.counts.resolved})`;
-      el.pills[2].textContent = `All (${data.total})`;
-      if (el.pills[3]) el.pills[3].textContent = `Stragglers (${data.total})`;
+      // Honest pill badges (2026-12-10): counts come from the loaded
+      // filter's own payload scope only (dupe-view pillLabels).
+      const pills = pillLabels(filter, data);
+      el.pills[0].textContent = pills.unresolved;
+      el.pills[1].textContent = pills.committed;
+      el.pills[2].textContent = pills.all;
+      if (el.pills[3]) el.pills[3].textContent = pills.straggler;
+      const pPill = el.pills.find(p => p.dataset.f === 'proposals');
+      if (pPill) pPill.textContent = pills.proposals;
       renderCountLine(shownItems.length, data);
     }
 
@@ -1040,9 +1089,6 @@ registerModule({
         const q = listQuery(filter);
         const data = await api(`/families?state=${q.state}&source=${q.source}&proposals=${q.proposals || 0}&cursor=${encodeURIComponent(nextCursor)}`);
         if (seq !== viewSeq) { trace(`renderList(${seq}) stale — a newer render won`); return; }
-        // Proposals queue count (2026-12-09): pill reads 'Proposals (N)'.
-        const pPill = el.pills.find(p => p.dataset.f === 'proposals');
-        if (pPill) pPill.textContent = `Proposals (${data.total ?? 0})`;
         if (data.key) listKey = data.key;
         if (firstPage) listDirty = false;
         const cached = listCache.get(filter) ||
@@ -1692,7 +1738,7 @@ registerModule({
                                : 'all handled';
         count.style.color = un ? '#8a8aaa' : '#7de08a';        const v = verdictOf(m);
         pickBtn.textContent = v === 'kept' ? `Un-pick ✓ (#${draft.picks.indexOf(m.path) + 1})`
-                            : v ? `verdict: ${v}` : '✓ Pick';
+                            : v ? `verdict: ${v}` : '✓ Keep';
         pickBtn.disabled = !!v && v !== 'kept';
         rejBtn.textContent = v === 'rejected' ? 'Un-reject' : '✕ Reject';
         rejBtn.disabled = !!v && v !== 'rejected';
@@ -1887,7 +1933,14 @@ registerModule({
         ]));
       const countLine = document.createElement('div');
       countLine.style.cssText = 'display:flex;gap:10px;align-items:center;justify-content:center;flex-shrink:0;';
-      countLine.append(commitNext, count);
+      // zoom mirror (2026-12-10): FaceCycle send lives beside commit — no
+      // dismiss-overlay round trip per family.
+      const zoomFc = document.createElement('button');
+      zoomFc.id = 'ss-zoom-facecycle';
+      zoomFc.className = 'ee-btn';
+      zoomFc.style.minHeight = '44px';
+      zoomFc.disabled = true;
+      countLine.append(zoomFc, commitNext, count);
       const pStrip = proposalStrip();
       ov.append(top, ...(pStrip ? [pStrip] : []), stage, countLine);
       el.detail.appendChild(ov);
@@ -2713,7 +2766,17 @@ registerModule({
       }
     }
 
-    el.back.addEventListener('click', () => { reviewMode = false; familyDrafts.delete(current?.id); renderList(); });
+    el.back.addEventListener('click', () => {
+      reviewMode = false;
+      // Draft-loss report (2026-12-10): marks are ledgered per-mark, so the
+      // in-session cache is safe to drop — but say so instead of looking
+      // destructive.
+      const d = current && familyDrafts.get(current.id);
+      const nv = d && d.verdicts ? Object.keys(d.verdicts).length : 0;
+      if (nv) job(`draft saved per-mark (${nv} marked) — resumable via re-open`, 'ok');
+      familyDrafts.delete(current?.id);
+      renderList();
+    });
 
     // ── COMMIT (shared path, 2026-10-08m step 4) ── toCommitPayload()
     // builds the verdict POST body from the draft; commitFamily() sends it
