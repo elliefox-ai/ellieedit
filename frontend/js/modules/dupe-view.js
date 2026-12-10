@@ -255,6 +255,34 @@ export function proposalPanelHtml(pm, members) {
     `${esc(PROPOSAL_MOVE_LABEL)}</label>`;
 }
 
+// ── FACECYCLE SEND (2026-12-09 stopgap ahead of step 3) ── pure state
+// derivation for the per-family "→ FaceCycle" button. Accepted members
+// (kept + melded draft verdicts) get the FaceCycle work tag so the family
+// stays together when FaceCycle handles it later; unruled/rejected members
+// are left behind.
+export const FACECYCLE_TAG = 'FaceCycle';
+
+export function acceptedMemberPaths(members, verdicts) {
+  return (members || [])
+    .filter(m => verdicts[m?.path] === 'kept' || verdicts[m?.path] === 'melded')
+    .map(m => m.path);
+}
+
+// Button state from the current accepted set + a Set/array of already-
+// tagged member paths. All accepted tagged → applied (toggle removes);
+// none/no accepted → ready (or disabled when nothing is accepted).
+export function facecycleButtonState(members, verdicts, taggedPaths) {
+  const tagged = new Set(taggedPaths || []);
+  const acc = acceptedMemberPaths(members, verdicts);
+  if (!acc.length)
+    return { label: '→ FaceCycle', applied: false, disabled: true, accepted: 0 };
+  const n = acc.filter(p => tagged.has(p)).length;
+  if (n === acc.length)
+    return { label: '✓ Sent to FaceCycle', applied: true, disabled: false, accepted: acc.length };
+  return { label: `→ FaceCycle (${n}/${acc.length})`, applied: false, disabled: false,
+           accepted: acc.length, tagged: n };
+}
+
 // Dates view: representative time of a family = MEDIAN member mtime (epoch
 // seconds) over the members the listing carries; null when none has one.
 export function familyMtime(f) {

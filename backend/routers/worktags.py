@@ -74,6 +74,12 @@ class BatchBody(BaseModel):
     paths: list[str]
 
 
+class BatchTagBody(BaseModel):
+    paths: list[str]
+    tag: str
+    on: bool = True
+
+
 @router.get("/names")
 def tag_names():
     """The configured named tag set (drives picker + filter chips)."""
@@ -100,6 +106,30 @@ def get_tags_batch(body: BatchBody):
         except HTTPException:
             out.append({"path": p, "tags": []})
     return {"results": out}
+
+
+@router.post("/batch-tag")
+def batch_tag(body: BatchTagBody):
+    """One round trip for a per-family action: add or remove ONE named tag
+    on many paths at once (dupe → FaceCycle send, 2026-12-09 — accepted
+    family members get the tag so the family stays together for FaceCycle).
+    media_io.tags.set REPLACES the whole set, so each path carries its
+    current tags +/− the one tag. Unresolvable paths are reported in
+    `failed`, not fatal — one stray row never blanks the whole action."""
+    _validate_names([body.tag])
+    results, failed = [], []
+    for p in body.paths:
+        try:
+            abs_path = str(_resolve_anywhere(p, None))
+            if body.on:
+                cur = _tags.get(abs_path)["tags"]
+                tags = _tags.set(abs_path, cur + [body.tag])["tags"]
+            else:
+                tags = _tags.remove(abs_path, body.tag)["tags"]
+            results.append({"path": p, "tags": tags})
+        except HTTPException:
+            failed.append(p)
+    return {"results": results, "failed": failed}
 
 
 @router.post("")
