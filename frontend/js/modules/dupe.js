@@ -169,6 +169,9 @@ registerModule({
       .ss-side .ee-btn { min-height:44px; min-width:44px; }
       .ss-reject { background:#3a1d1d; border-color:#6a2f2f; color:#e87a7a; font-size:15px; }
       .ss-reject:hover:not(:disabled) { background:#5a2a2a; }
+      .ss-defer { background:#332c1a; border-color:#4a4a6c; color:#d4d4e0; font-size:15px; }
+      .ss-defer:hover:not(:disabled) { background:#4a4230; }
+      .ss-defer:disabled { opacity:.45; }
       .ss-gesture-hint { font-size:10px; color:#5a5a7a; text-align:center; max-width:150px; }
       .ss-discard { flex:0 0 78px; display:flex; gap:6px; padding:6px 12px;
                     overflow-x:auto; align-items:center; flex-shrink:0;
@@ -1695,6 +1698,15 @@ registerModule({
       rejBtn.style.minHeight = '44px';
       rejBtn.id = 'ss-zoom-reject';
       rejBtn.dataset.kbd = 'F';
+      // Visible Defer (2026-12-10): member menus/keys were unreachable on
+      // tablet (long-press = Safari context menu; review keys need a
+      // keyboard) — deferred is an existing verdict, this is only its
+      // click affordance. Same toggle semantics as Keep/Reject.
+      const deferBtn = document.createElement('button');
+      deferBtn.className = 'ee-btn ss-defer';
+      deferBtn.style.minHeight = '44px';
+      deferBtn.id = 'ss-zoom-defer';
+      deferBtn.title = 'defer this member — tap again to un-defer';
       const paint = (prefetch = true) => {
         if (!list.length) {
           // Empty state: plain inline hint in the stage, never a blank frame.
@@ -1711,7 +1723,7 @@ registerModule({
               ? 'No rejected members in this family yet.'
               : 'No members in this family.';
           if (!hint.isConnected) stage.insertBefore(hint, prev);
-          pickBtn.disabled = rejBtn.disabled = true;
+          pickBtn.disabled = rejBtn.disabled = deferBtn.disabled = true;
           dots.innerHTML = '';
           autoBtn.textContent = `Auto-advance: ${autoAdvanceOn() ? 'On' : 'Off'}`;
           count.textContent = '0 / 0 marked';
@@ -1726,7 +1738,7 @@ registerModule({
           return;
         }
         stage.querySelector('.zoom-empty-hint')?.remove();
-        pickBtn.disabled = rejBtn.disabled = false;
+        pickBtn.disabled = rejBtn.disabled = deferBtn.disabled = false;
         const m = list[idx];
         // stacked flip: both <img> keep their src; only visibility changes
         if (pinned) pinImg.src = fileUrl(pinned.path);
@@ -1782,6 +1794,10 @@ registerModule({
         pickBtn.disabled = !!v && v !== 'kept';
         rejBtn.textContent = v === 'rejected' ? 'Un-reject' : '✕ Reject';
         rejBtn.disabled = !!v && v !== 'rejected';
+        deferBtn.textContent = v === 'deferred' ? '… Un-defer' : '⏸ Defer';
+        deferBtn.disabled = !!v && v !== 'deferred';
+        deferBtn.style.borderColor = v === 'deferred' ? '#bfa84f' : '';
+        deferBtn.style.color = v === 'deferred' ? '#e8c37a' : '';
         pickBtn.onclick = () => {
           const fresh = !v;
           if (v === 'kept') { unPickNoRender(m); } else if (!v) { setVerdict(m.path, 'kept'); }
@@ -1796,6 +1812,12 @@ registerModule({
           trace(`zoom reject idx=${idx + 1} verdict=${verdictOf(m)}`);
           if (fresh && autoAdvanceOn()) advance();
           else paint();
+        };
+        deferBtn.onclick = () => {
+          if (v === 'deferred') { setVerdict(m.path, null); }   // un-defer
+          else if (!v) { setVerdict(m.path, 'deferred'); }      // defer
+          trace(`zoom defer idx=${idx + 1} verdict=${verdictOf(m)}`);
+          paint();   // deferral is not a resolution — never auto-advance
         };
         dots.innerHTML = '';
         list.forEach((mm, i) => {
@@ -1956,7 +1978,7 @@ registerModule({
       stage.addEventListener('pointercancel', endPointer);
       stage.append(img, pinImg, curBadge, pinBadge, prev, next, dots, tools,
         flipBtn);
-      tools.append(pinBtn, pickBtn, rejBtn);
+      tools.append(pinBtn, pickBtn, rejBtn, deferBtn);
       top.append(back, ...modeBtns, info, twinChip, pinInfo, autoBtn, resetBtn,
         surveyBtn,
         kbdLegendBtn([
