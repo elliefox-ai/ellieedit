@@ -270,12 +270,23 @@ export function acceptedMemberPaths(members, verdicts) {
 
 // Button state from the current accepted set + a Set/array of already-
 // tagged member paths. All accepted tagged → applied (toggle removes);
-// none/no accepted → ready (or disabled when nothing is accepted).
-export function facecycleButtonState(members, verdicts, taggedPaths) {
+// none/no accepted → selection fallback (or disabled when neither exists).
+export function facecycleButtonState(members, verdicts, taggedPaths, selection) {
   const tagged = new Set(taggedPaths || []);
   const acc = acceptedMemberPaths(members, verdicts);
-  if (!acc.length)
-    return { label: '→ FaceCycle', applied: false, disabled: true, accepted: 0 };
+  if (!acc.length) {
+    // selection fallback (2026-12-09): no accepted verdicts — the current
+    // multi-select becomes a valid send source instead of a dead button.
+    const sel = (selection || []).filter(p => typeof p === 'string' && p);
+    if (!sel.length)
+      return { label: '→ FaceCycle', applied: false, disabled: true, accepted: 0 };
+    const sn = sel.filter(p => tagged.has(p)).length;
+    if (sn === sel.length)
+      return { label: `✓ Sent to FaceCycle (sel:${sel.length})`, applied: true,
+               disabled: false, accepted: 0, selected: sel.length };
+    return { label: `→ FaceCycle (sel:${sel.length})`, applied: false, disabled: false,
+             accepted: 0, selected: sel.length, tagged: sn };
+  }
   const n = acc.filter(p => tagged.has(p)).length;
   if (n === acc.length)
     return { label: '✓ Sent to FaceCycle', applied: true, disabled: false, accepted: acc.length };

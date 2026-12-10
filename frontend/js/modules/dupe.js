@@ -569,13 +569,19 @@ registerModule({
       if (!el.facecycle) return;
       if (!current || committed) { el.facecycle.style.display = 'none'; return; }
       el.facecycle.style.display = '';
-      const st = facecycleButtonState(current.members, draft ? draft.verdicts : {}, [...fcTags.keys()].filter(p => fcTags.get(p)));
+      // accepted verdicts take priority; the meld multi-select is the
+      // fallback source (2026-12-09) so a selection alone enables the send.
+      const st = facecycleButtonState(current.members, draft ? draft.verdicts : {},
+        [...fcTags.keys()].filter(p => fcTags.get(p)), [...meldSel]);
       el.facecycle.textContent = st.label;
       el.facecycle.disabled = st.disabled;
       el.facecycle.title = st.applied
-        ? 'accepted members carry the FaceCycle tag — click to remove it from them'
+        ? (st.selected ? `the ${st.selected} selected images carry the FaceCycle tag — click to remove it`
+                       : 'accepted members carry the FaceCycle tag — click to remove it from them')
         : (st.disabled ? 'no accepted members — pick (A) or meld members first'
-                       : 'tag the ACCEPTED members for FaceCycle (rejected/unruled members stay untagged)');
+                       : (st.selected
+                          ? `tag the ${st.selected} SELECTED images for FaceCycle`
+                          : 'tag the ACCEPTED members for FaceCycle (rejected/unruled members stay untagged)'));
     }
     function refreshFacecycle() {
       if (!current || committed) return;
@@ -593,17 +599,25 @@ registerModule({
     }
     el.facecycle.addEventListener('click', () => {
       if (!current || committed) return;
+      // selection is the fallback source (2026-12-09): accepted verdicts
+      // win when present; otherwise the current multi-select gets sent.
       const acc = acceptedMemberPaths(current.members, draft.verdicts);
-      if (!acc.length) { job('no accepted members — pick or meld first', 'err'); return; }
-      const on = !facecycleButtonState(current.members, draft.verdicts, [...fcTags.keys()].filter(p => fcTags.get(p))).applied;
+      const fromSel = !acc.length;
+      const paths = fromSel ? [...meldSel] : acc;
+      if (!paths.length) { job('no accepted members — pick or meld first', 'err'); return; }
+      const on = !(fromSel
+        ? facecycleButtonState(current.members, draft.verdicts, [...fcTags.keys()].filter(p => fcTags.get(p)), paths).applied
+        : facecycleButtonState(current.members, draft.verdicts, [...fcTags.keys()].filter(p => fcTags.get(p))).applied);
       tagsApi('/batch-tag', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paths: acc, tag: FACECYCLE_TAG, on }),
+        body: JSON.stringify({ paths, tag: FACECYCLE_TAG, on }),
       }).then(d => {
         d.results.forEach(r => fcTags.set(r.path, r.tags.includes(FACECYCLE_TAG)));
         updateFacecycleBtn();
-        job(on ? `${acc.length} accepted files → FaceCycle`
-               : `${acc.length} accepted files — FaceCycle tag removed`, 'ok');
+        job(on ? (fromSel ? `${paths.length} selected files → FaceCycle`
+                          : `${paths.length} accepted files → FaceCycle`)
+               : (fromSel ? `${paths.length} selected files — FaceCycle tag removed`
+                          : `${paths.length} accepted files — FaceCycle tag removed`), 'ok');
         if (d.failed && d.failed.length)
           job(`could not tag: ${d.failed.join(', ')}`, 'err');
       }).catch(e => job(`facecycle send failed: ${e.message}`, 'err'));
