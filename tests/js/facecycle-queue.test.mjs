@@ -2,7 +2,7 @@
 // Run: node tests/js/facecycle-queue.test.mjs  (exit code gates in pytest)
 import assert from 'node:assert';
 import {
-  FACECYCLE_TAG, thumbUrl, fileUrl, groupModel, handoffDetail,
+  FACECYCLE_TAG, thumbUrl, fileUrl, groupModel, handoffDetail, groupHandoffDetail,
   badgeText, EMPTY_TEXT, clearedMessage,
 } from '../../frontend/js/modules/facecycle-queue.js';
 
@@ -57,6 +57,44 @@ assert.equal(g.provenance.family, null);
 assert.equal(handoffDetail(null), null);
 assert.equal(handoffDetail({}), null);
 ok('handoffDetail builds existing-path payload');
+
+// groupHandoffDetail (2026-12-10 send-and-go): WHOLE-group activation —
+// the multi-image payload the survey-meld handoff produces, one event.
+const famGroup = { family: 'fam-aaaaaaaaaaaa', items: [
+  { root: 'dupe', path: 'x.png', name: 'x.png' },
+  { root: 'dupe', path: 'sub/y.png', name: 'y.png' } ] };
+const gd = groupHandoffDetail(famGroup);
+assert.deepEqual(gd.urls, ['/api/dupe/file?path=x.png', '/api/dupe/file?path=sub%2Fy.png']);
+assert.deepEqual(gd.names, ['x.png', 'y.png']);
+assert.deepEqual(gd.meld, { family: 'fam-aaaaaaaaaaaa', members: ['x.png', 'sub/y.png'] });
+assert.equal(gd.provenance.kind, 'dupe');
+assert.equal(gd.provenance.family, 'fam-aaaaaaaaaaaa');
+assert.deepEqual(gd.provenance.paths, ['x.png', 'sub/y.png']);
+ok('family group -> multi-image handoff with meld context (default diff bar)');
+
+// Lone (family-less) group: same multi-image path, meld = null — so the
+// receiver sets NO meldCtx (no Save back / Cancel bar), like a single send.
+const lone = groupHandoffDetail({ family: null, items: [
+  { root: 'gallery', path: 'solo.png', name: 'solo.png' } ] });
+assert.deepEqual(lone.urls, ['/api/gallery/file?path=solo.png']);
+assert.equal(lone.meld, null);
+assert.equal(lone.provenance.kind, 'gallery');
+assert.equal(lone.provenance.family, null);
+assert.deepEqual(lone.provenance.paths, ['solo.png']);
+ok('lone item -> handoff without meld context');
+
+// Mixed roots are not a dupe family — gallery kind for Replace sources.
+const mixed = groupHandoffDetail({ family: null, items: [
+  { root: 'gallery', path: 'a.png' }, { root: 'dupe', path: 'b.png' } ] });
+assert.equal(mixed.provenance.kind, 'gallery');
+ok('mixed roots -> gallery provenance kind');
+
+// Refusals: empty/invalid groups never produce a payload.
+assert.equal(groupHandoffDetail(null), null);
+assert.equal(groupHandoffDetail({}), null);
+assert.equal(groupHandoffDetail({ family: 'f', items: [] }), null);
+assert.equal(groupHandoffDetail({ family: 'f', items: [null, {}] }), null);
+ok('groupHandoffDetail refusals');
 
 // badge: honest count, bare label when empty.
 assert.equal(badgeText(data), '📥 Queue (3)');

@@ -88,3 +88,32 @@ test('facecycleButtonState: neither accepted nor selection → disabled as befor
   const st2 = facecycleButtonState(members, { 'c.png': 'rejected' }, [], undefined);
   assert.equal(st2.disabled, true);
 });
+
+// ── Send-and-go (2026-12-10): two dupe-view buttons share one state ──
+// Source-level pins (the buttons live inside the dupe module closure; the
+// state derivation above is the shared state, these pin the wiring).
+
+import { readFileSync } from 'node:fs';
+
+test('send-and-go: both buttons exist in the dupe bottom bar, labeled (no tooltip-only)', () => {
+  const src = readFileSync(new URL('../../frontend/js/modules/dupe.js', import.meta.url), 'utf8');
+  assert.match(src, /id="dupe-facecycle"/);
+  assert.match(src, /id="dupe-facecycle-go"/);
+  assert.match(src, /Send-and-go/);            // visible label, tablet-safe
+});
+
+test('send-and-go: go button paints from the SAME facecycleState and mirrors disabled', () => {
+  const src = readFileSync(new URL('../../frontend/js/modules/dupe.js', import.meta.url), 'utf8');
+  assert.match(src, /paintGoFacecycle\(st\)/);
+  assert.match(src, /facecycleGo\.disabled = st\.disabled/);
+});
+
+test('send-and-go: go click uses the SAME send path, navigate only on fresh tag', () => {
+  const src = readFileSync(new URL('../../frontend/js/modules/dupe.js', import.meta.url), 'utf8');
+  assert.match(src, /facecycleGo\.addEventListener\('click', \(\) => sendFacecycle\(true\)\)/);
+  assert.match(src, /if \(go && on\)/);        // untag toggle never navigates
+  // survey-meld handoff shape: activate tab first, then the same event
+  assert.match(src, /detail: \{ name: 'facecycle' \}/);
+  assert.match(src, /meld: \{ family: familyId, members: paths \}/);
+  assert.match(src, /'ellieedit:facecycle-handoff'/);
+});

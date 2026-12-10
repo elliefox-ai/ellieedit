@@ -59,6 +59,32 @@ export function handoffDetail(item) {
   };
 }
 
+// Group activation (2026-12-10 send-and-go): a WHOLE queue group enters
+// FaceCycle together through the same handoff event the single item uses —
+// the multi-image payload the gallery planner and the dupe meld handoff
+// (dupe.js doMeldHandoff) already produce. Family groups carry
+// meld = { family, members } so FaceCycle sets meldCtx (the default diff
+// affordances: meld bar with Save back/Cancel + Pre-seed Δ divergence
+// mask) exactly like the old survey-meld handoff. Lone items pass
+// meld = null — today's single-item activation, unchanged.
+export function groupHandoffDetail(group) {
+  const items = (group && Array.isArray(group.items) ? group.items : [])
+    .filter(it => it && typeof it.path === 'string' && it.path);
+  if (!items.length) return null;
+  const allDupe = items.every(it => it.root === 'dupe');
+  const paths = items.map(it => it.path);
+  return {
+    urls: items.map(fileUrl),
+    names: items.map(it => it.name || it.path.split('/').pop()),
+    meld: group.family ? { family: group.family, members: paths } : null,
+    provenance: {
+      kind: allDupe ? 'dupe' : 'gallery',
+      family: group.family || null,
+      paths,
+    },
+  };
+}
+
 // Header badge text: bare label when empty (never a lying 0 pill).
 export function badgeText(data) {
   const m = groupModel(data);
