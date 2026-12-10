@@ -408,6 +408,7 @@ export const REVIEW_KEYMAP = [
   ['k/↑', 'previous member'],
   ['Enter/c', 'commit & next family'],
   ['d', 'defer the rest, commit, skip'],
+  ['D', 'defer this member'],
   ['Esc', 'exit review mode'],
 ];
 
@@ -425,7 +426,8 @@ export function reviewAction(key) {
     case 'j': case 'J': case 'ArrowDown': return 'next';
     case 'k': case 'K': case 'ArrowUp': return 'prev';
     case 'Enter': case 'c': case 'C': return 'commit';
-    case 'd': case 'D': return 'defer-skip';
+    case 'd': return 'defer-skip';
+    case 'D': return 'defer-member';
     default: return null;
   }
 }
