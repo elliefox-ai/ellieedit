@@ -34,10 +34,11 @@ test('reviewAction: j/k and arrows step, Enter and c commit, d defers', () => {
   assert.equal(reviewAction('d'), 'defer-skip');
 });
 
-test('reviewAction: unbound keys return null', () => {
-  for (const k of ['x', 'q', 'Escape', 'Shift', ' ', '1']) {
+test('reviewAction: unbound keys return null (q now odds, 2026-12-10)', () => {
+  for (const k of ['x', 'Escape', 'Shift', ' ', '1']) {
     assert.equal(reviewAction(k), null, k);
   }
+  assert.equal(reviewAction('q'), 'odds-member');   // case-insensitive q
 });
 
 test('reviewStep clamps at both ends, never wraps', () => {
@@ -95,8 +96,8 @@ pin("act === 'defer-member') reviewMark('defer');",
     'handleReviewKey routes defer-member through reviewMark');
 pin("setVerdict(m.path, 'deferred');\n          reviewFocus = nextReviewFocus",
     'review defer sets deferred and advances like unmark');
-pin("else if (k === 'D') zoom.querySelector('#ss-zoom-defer')?.click();",
-    'zoom D clicks the existing defer button (same path as tap)');
+pin("k === 'd') zoom.querySelector('#ss-zoom-defer')?.click();",
+    'zoom defer clicks the existing defer button (case-insensitive d, 2026-12-10)');
 pin("if (v === 'deferred') setVerdict(ch.path, null);",
     'spread D toggles the champion defer off');
 pin("else if (!v) setVerdict(ch.path, 'deferred');",
