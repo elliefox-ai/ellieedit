@@ -68,14 +68,51 @@ test('reviewProgressText shape: "12/57 resolved this session"', () => {
   assert.equal(reviewProgressText(0, 1), '0/1 resolved this session');
 });
 
+test('reviewAction: d is defer-skip, uppercase D defers the current member', () => {
+  assert.equal(reviewAction('d'), 'defer-skip');
+  assert.equal(reviewAction('D'), 'defer-member');
+  assert.equal(reviewAction('x'), null);
+});
+
 test('keymap covers exactly the deliverable bindings', () => {
   const keys = REVIEW_KEYMAP.map(([k]) => k);
-  for (const k of ['g', 'b', 'u', 'j/↓', 'k/↑', 'Enter/c', 'd', 'Esc']) {
+  for (const k of ['g', 'b', 'u', 'j/↓', 'k/↑', 'Enter/c', 'd', 'D', 'Esc']) {
     assert.ok(keys.includes(k), k);
   }
   assert.match(REVIEW_HINT_TEXT, /g keep/);
   assert.match(REVIEW_HINT_TEXT, /b reject/);
   assert.match(REVIEW_HINT_TEXT, /u unmark/);
+  assert.match(REVIEW_HINT_TEXT, /D defer this member/);
+});
+
+// ── D-key defer additions (2026-12-10) — wiring pins in dupe.js ──────
+
+test('reviewAction maps uppercase D to defer-member (lowercase d untouched)', () => {
+  assert.ok(view.includes("case 'D': return 'defer-member';"), 'switch in dupe-view.js');
+  assert.ok(!dupe.match(/case 'D': return 'defer-skip'/), 'old D→defer-skip removed');
+});
+pin("act === 'defer-member') reviewMark('defer');",
+    'handleReviewKey routes defer-member through reviewMark');
+pin("setVerdict(m.path, 'deferred');\n          reviewFocus = nextReviewFocus",
+    'review defer sets deferred and advances like unmark');
+pin("else if (k === 'D') zoom.querySelector('#ss-zoom-defer')?.click();",
+    'zoom D clicks the existing defer button (same path as tap)');
+pin("if (v === 'deferred') setVerdict(ch.path, null);",
+    'spread D toggles the champion defer off');
+pin("else if (!v) setVerdict(ch.path, 'deferred');",
+    'spread D defers only an unhandled champion');
+pin("['D', 'defer this member'],", 'zoom legend lists D');
+pin("['D', 'defer the champion'],", 'spread legend lists D');
+pin("deferBtn.dataset.kbd = 'D';", 'zoom defer button carries data-kbd=D');
+
+test('existing bindings untouched: review d/u semantics and zoom letter keys', () => {
+  assert.match(dupe, /k === 'c' \|\| k === 'C' \|\| k === 'Enter'/, 'zoom commit');
+  assert.ok(dupe.includes("k === 'a' || k === 'A'"), 'zoom pick');
+  assert.ok(dupe.includes("k === 'f' || k === 'F'"), 'zoom reject');
+  assert.ok(dupe.includes("k === 'p' || k === 'P'"), 'zoom pin');
+  assert.ok(dupe.includes("k === 'r' || k === 'R'"), 'zoom reset / review toggle');
+  assert.ok(dupe.includes("if (isTypingTarget(e)) return"), 'typing guard intact');
+  assert.equal(reviewAction('u'), 'unmark', 'u stays unmark-or-defer');
 });
 
 // ── string pins on dupe.js wiring ──

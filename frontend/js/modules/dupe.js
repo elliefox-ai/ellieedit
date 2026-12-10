@@ -742,7 +742,8 @@ registerModule({
 
     // ── REVIEW MODE (keyboard-first batch review, 2026-12-09) ──────────
     // r toggles; g/b/u mark the focused member, j/k/arrows move focus,
-    // Enter/c commit-and-advance, d defer-rest-and-skip, Esc exits.
+    // Enter/c commit-and-advance, d defer-rest-and-skip, D defer the
+    // focused member, Esc exits.
     // Desktop-keyboard-only: all handling is keydown; the hint bar and
     // the Review button render only on fine-pointer devices (touch keeps
     // the existing tap/swipe flow untouched). Session counters live in
@@ -778,6 +779,11 @@ registerModule({
       } else if (action === 'unmark') {
         setVerdict(m.path, 'deferred');
         reviewFocus = nextReviewFocus(current.members, draft.verdicts, reviewFocus);
+      } else if (action === 'defer') {
+        if (!verdictOf(m)) {
+          setVerdict(m.path, 'deferred');
+          reviewFocus = nextReviewFocus(current.members, draft.verdicts, reviewFocus);
+        }
       } else if (!verdictOf(m)) {
         sigLogOverride(m.path, action === 'keep' ? 'kept' : 'rejected');
         setVerdict(m.path, action === 'keep' ? 'kept' : 'rejected');
@@ -853,6 +859,7 @@ registerModule({
       if (!act) return;
       e.preventDefault();
       if (act === 'keep' || act === 'reject' || act === 'unmark') reviewMark(act);
+      else if (act === 'defer-member') reviewMark('defer');
       else if (act === 'next') { reviewFocus = reviewStep(current.members, reviewFocus, 1); renderReviewMode(); }
       else if (act === 'prev') { reviewFocus = reviewStep(current.members, reviewFocus, -1); renderReviewMode(); }
       else if (act === 'commit') commitAndNext();
@@ -1265,6 +1272,7 @@ registerModule({
           else if (k === 'ArrowRight') zoom.querySelector('.ss-nav.next').click();
           else if (k === 'a' || k === 'A') zoom.querySelector('#ss-zoom-pick')?.click();
           else if (k === 'f' || k === 'F') zoom.querySelector('#ss-zoom-reject')?.click();
+          else if (k === 'D') zoom.querySelector('#ss-zoom-defer')?.click();   // shift only: d is unbound here
           else if (k === 't' || k === 'T') zoom.querySelector('#ss-zoom-twin')?.click();
           else if (k === 's' || k === 'S') zoom.querySelector('#ss-zoom-survey')?.click();
           else if (k === 'p' || k === 'P') zoom.querySelector('#ss-zoom-pin')?.click();
@@ -1290,6 +1298,12 @@ registerModule({
         else if (k === 'ArrowRight') kbCycle(1);
         else if (k === 'a' || k === 'A') { const ch = championMember(); if (!verdictOf(ch)) doPick(ch); }
         else if (k === 'f' || k === 'F') { const ch = championMember(); if (!verdictOf(ch)) doReject(ch); }
+        else if (k === 'D') {                       // defer the champion (toggle, like the zoom button)
+          const ch = championMember();
+          const v = verdictOf(ch);
+          if (v === 'deferred') setVerdict(ch.path, null);   // un-defer
+          else if (!v) setVerdict(ch.path, 'deferred');      // defer
+        }
         else if (k === 'c' || k === 'C' || k === 'Enter') { commitAndNext(); }  // Enter: same path/guards as C
         else return;
         e.preventDefault();
@@ -1706,6 +1720,7 @@ registerModule({
       const deferBtn = document.createElement('button');
       deferBtn.className = 'ee-btn ss-defer';
       deferBtn.style.minHeight = '44px';
+      deferBtn.dataset.kbd = 'D';   // spread/zoom/review keyboard defer
       deferBtn.id = 'ss-zoom-defer';
       deferBtn.title = 'defer this member — tap again to un-defer';
       const paint = (prefetch = true) => {
@@ -1986,6 +2001,7 @@ registerModule({
           ['←/→', 'cycle members'],
           ['A', 'pick this member'],
           ['F', 'reject this member'],
+          ['D', 'defer this member'],
           ['P', 'pin / unpin'],
           ['Space', 'flip pinned ↔ current'],
           ['T', 'jump to the twin'],
@@ -2483,6 +2499,7 @@ registerModule({
         ['←/→', 'cycle champion through challengers'],
         ['A', 'pick the champion'],
         ['F', 'reject the champion'],
+        ['D', 'defer the champion'],
         ['R', 'keyboard review mode — g/b/u per member'],
         ['Esc', 'back to families'],
       ]));
