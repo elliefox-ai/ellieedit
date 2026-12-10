@@ -112,7 +112,7 @@ test('finding 10 (2026-12-08b): bookmarks live in the controls drawer; desktop k
 
 test('finding 11 (2026-12-08b): folder strip under 900px; cells move out of the grid', () => {
   // Strip host exists before the grid, hidden by default (desktop never shows it).
-  assert.match(gallery, /<div class="gal-folders" data-id="folders"><\/div>\s*\n\s*<div class="gal-grid" data-id="grid"><\/div>/);
+  assert.match(gallery, /<div class="gal-folders" data-id="folders"><\/div>\s*\n\s*(?:<div data-id="worktag-bar"><\/div>\s*\n\s*)?<div class="gal-grid" data-id="grid"><\/div>/);
   assert.match(gallery, /\.gal-folders \{ display: none;/);
   const m = mobile('js/modules/gallery.js');
   assert.match(m, /\.gal-folders \{ display: none; gap: 8px; overflow-x: auto;/);
