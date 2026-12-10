@@ -2,7 +2,7 @@
 // Run: node --test tests/js/dupe-facecycle.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FACECYCLE_TAG, acceptedMemberPaths, facecycleButtonState }
+import { FACECYCLE_TAG, acceptedMemberPaths, facecycleButtonState, meldSaveCommitOwed }
   from '../../frontend/js/modules/dupe-view.js';
 
 const members = [{ path: 'a.png' }, { path: 'b.png' }, { path: 'c.png' }, { path: 'd.png' }];
@@ -116,4 +116,52 @@ test('send-and-go: go click uses the SAME send path, navigate only on fresh tag'
   assert.match(src, /detail: \{ name: 'facecycle' \}/);
   assert.match(src, /meld: \{ family: familyId, members: paths \}/);
   assert.match(src, /'ellieedit:facecycle-handoff'/);
+});
+
+// ── meld-save commit detection (2026-12-10) ──────────────────────────
+// Send-and-go → FaceCycle → meld-save must NOT force the committed view
+// when the family still carries rejects/unhandled members — Commit & next
+// has to stay live so rejects reach Pending. Only a fully-resolved family
+// (state === 'resolved') lands committed.
+test('meldSaveCommitOwed: unresolved family with outstanding rejects → commit owed', () => {
+  const f = {
+    state: 'unresolved',
+    members: members.map(p => ({ path: p })),
+    verdicts: { 'a.png': 'kept', 'b.png': 'melded', 'c.png': 'rejected' },
+  };
+  assert.equal(meldSaveCommitOwed(f), true);
+});
+
+test('meldSaveCommitOwed: unhandled members also owe a commit', () => {
+  const f = {
+    state: 'unresolved',
+    members: members.map(p => ({ path: p })),
+    verdicts: { 'a.png': 'kept', 'b.png': 'melded' },   // d unruled
+  };
+  assert.equal(meldSaveCommitOwed(f), true);
+});
+
+test('meldSaveCommitOwed: resolved family → no commit owed (committed view)', () => {
+  const f = {
+    state: 'resolved',
+    members: members.map(p => ({ path: p })),
+    verdicts: { 'a.png': 'kept', 'b.png': 'melded', 'c.png': 'rejected' },
+  };
+  assert.equal(meldSaveCommitOwed(f), false);
+});
+
+test('meldSaveCommitOwed: null family → defensive false', () => {
+  assert.equal(meldSaveCommitOwed(null), false);
+});
+
+test('dupe.js meld-saved handler: forces committed only when fully resolved', () => {
+  const src = readFileSync(new URL('../../frontend/js/modules/dupe.js', import.meta.url), 'utf8');
+  assert.match(src, /meldSaveCommitOwed\(current\)/);
+  assert.match(src, /rejects still need Commit & next/);
+});
+
+test('dupe.js commitAndNext: silent-return guards now report', () => {
+  const src = readFileSync(new URL('../../frontend/js/modules/dupe.js', import.meta.url), 'utf8');
+  assert.match(src, /nothing to commit — no family open/);
+  assert.match(src, /family already committed — open the next one/);
 });
