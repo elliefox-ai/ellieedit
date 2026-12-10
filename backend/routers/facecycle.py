@@ -76,6 +76,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import gallery as _gallery_mod
+from ..media_io import tags as _media_tags
 
 REPLACE_MAX = 8
 _PNG_SIG = b"\x89PNG\r\n\x1a\n"
@@ -200,6 +201,112 @@ def replace_sources(body: ReplaceSourcesBody, request: Request = None):
         _dupe.LEDGER.parent.mkdir(parents=True, exist_ok=True)
         with _dupe.LEDGER.open("a") as fh:      # append-only by design
             fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+    # ── FaceCycle work-tag auto-clear (design note step 4, the loop closer):
+    # when FaceCycle successfully writes its output for tagged images, the
+    # FaceCycle tag clears via media_io.tags.remove — never the ledger
+    # directly. Sibling tags are untouched; a FAILURE never reaches here, so
+    # failed repaints keep the tag (they still need work)."""
+    cleared: list[str] = []
+    for p in srcs:
+        try:
+            if "FaceCycle" in _media_tags.get(str(resolved[p]))["tags"]:
+                _media_tags.remove(str(resolved[p]), "FaceCycle")
+                cleared.append(p)
+        except OSError:
+            pass
+
     return {"saved_as": saved_rel, "saved_dir": str(dest.parent),
             "pending_added": len(added_keys), "pending_count": len(m),
-            "sources": srcs}
+            "sources": srcs,
+            "queue_cleared": len(cleared), "queue_cleared_paths": cleared,
+            "queue_message": ("FaceCycle complete — queue tag cleared."
+                              if cleared else None)}
+
+
+# ---------------------------------------------------------------------------
+# Work queue (design note step 4): every image carrying the FaceCycle work
+# tag, grouped by dupe family when the tagged paths belong to one. Read-only
+# listing — family grouping is presentation, never family-atomic processing.
+# ---------------------------------------------------------------------------
+
+_FAMILY_MAP_CACHE: tuple[float, dict] | None = None   # (families-dir mtime, abs->fid)
+
+
+def _family_map() -> dict:
+    """Absolute member path -> family id, cached on the families dir mtime.
+    Family files are the membership source of truth (same files replace-sources
+    validates against); the index rows don't carry member paths."""
+    global _FAMILY_MAP_CACHE
+    from . import dupe as _dupe
+    fams_dir = _dupe.DUPE_DATA / "families"
+    try:
+        mt = fams_dir.stat().st_mtime
+    except OSError:
+        return {}
+    if _FAMILY_MAP_CACHE and _FAMILY_MAP_CACHE[0] == mt:
+        return _FAMILY_MAP_CACHE[1]
+    out: dict[str, str] = {}
+    if fams_dir.is_dir():
+        for fp in fams_dir.glob("*.json"):
+            try:
+                fam = json.loads(fp.read_text())
+            except (OSError, json.JSONDecodeError):
+                continue
+            fid = fam.get("id") or fp.stem
+            root = Path(fam.get("root") or _dupe.DUPE_ROOT)
+            for m in fam.get("members", []):
+                rel = m.get("path") if isinstance(m, dict) else None
+                if not rel:
+                    continue
+                try:
+                    out[str((root / rel).resolve())] = fid
+                except OSError:
+                    continue
+    _FAMILY_MAP_CACHE = (mt, out)
+    return out
+
+
+@router.get("/queue")
+def queue():
+    """All images carrying the FaceCycle work tag, newest first, grouped by
+    dupe family when the tagged paths belong to one (family id from the dupe
+    family files). Items carry {root, path, name, mtime} so the frontend can
+    build jailed thumb/file URLs per root. Ungrouped singles form their own
+    family-less groups."""
+    from . import dupe as _dupe
+    from . import library as _library_mod
+    roots = (("gallery", _gallery_mod.GALLERY_ROOT),
+             ("dupe", _dupe.DUPE_ROOT),
+             ("library", _library_mod.LIBRARY_ROOT))
+    fam_map = _family_map()
+    items = []
+    for hit in _media_tags.all_with_tag("FaceCycle"):
+        abs_path = Path(hit["path"])
+        loc = None
+        for name, root in roots:
+            try:
+                rel = abs_path.resolve().relative_to(Path(root).resolve()).as_posix()
+                loc = (name, rel)
+                break
+            except (OSError, ValueError):
+                continue
+        if loc is None:
+            continue    # ledger key outside every known root: not listable
+        try:
+            mt = abs_path.stat().st_mtime
+        except OSError:
+            mt = 0.0
+        items.append({"root": loc[0], "path": loc[1],
+                      "name": abs_path.name, "mtime": mt,
+                      "family": fam_map.get(str(abs_path.resolve()))})
+    items.sort(key=lambda it: it["mtime"], reverse=True)
+    # Family grouping (read-only): members stay visually together; group order
+    # = newest member first. Family-less items group under family: null.
+    groups: dict[tuple, list] = {}
+    for it in items:
+        groups.setdefault((it["family"],), []).append(it)
+    ordered = sorted(groups.values(),
+                     key=lambda g: max(i["mtime"] for i in g), reverse=True)
+    return {"tag": "FaceCycle", "count": len(items),
+            "groups": [{"family": g[0]["family"], "items": g} for g in ordered]}

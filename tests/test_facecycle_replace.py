@@ -122,3 +122,98 @@ def test_not_a_png_rejected(env, client):
         "image_b64": base64.b64encode(b"x" * 64).decode(), "kind": "gallery",
         "base": "a/one.png", "sources": ["a/one.png"]})
     assert r.status_code == 400 and pending_mod.load_manifest() == {}
+
+
+# ── Step 4 (2026-12-10): FaceCycle consumes the work tag — auto-clear on
+# success, queue listing grouped by family. Ledger sandboxed like the
+# worktags API tests. ──────────────────────────────────────────────────────
+
+from backend.media_io import tags as media_tags
+
+
+@pytest.fixture
+def tag_env(env, monkeypatch):
+    groot, droot, tmp = env
+    monkeypatch.setenv("ELLIEEDIT_WORK_TAGS", str(tmp / "work-tags.jsonl"))
+    return groot, droot, tmp
+
+
+def _tag(path, *names):
+    media_tags.set(str(path), list(names))
+
+
+def _tags_of(path):
+    return media_tags.get(str(path))["tags"]
+
+
+def test_success_clears_facetag_keeps_siblings(tag_env, client):
+    groot, droot, tmp = tag_env
+    _tag(droot / "x.png", "FaceCycle", "Fix Hands")
+    _tag(droot / "sub/y.png", "FaceCycle")
+    r = client.post("/api/facecycle/replace-sources", json={
+        "image_b64": _b64(tmp), "kind": "dupe", "family": "fam-aaaaaaaaaaaa",
+        "base": "x.png", "sources": ["x.png", "sub/y.png"]})
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert j["queue_cleared"] == 2
+    assert j["queue_message"] == "FaceCycle complete — queue tag cleared."
+    # only the FaceCycle tag cleared; siblings never touched
+    assert _tags_of(droot / "x.png") == ["Fix Hands"]
+    assert _tags_of(droot / "sub/y.png") == []
+
+
+def test_failure_keeps_facetag(tag_env, client):
+    groot, droot, tmp = tag_env
+    _tag(droot / "x.png", "FaceCycle")
+    # invalid body (not a PNG) → 400 → no clear anywhere
+    r = client.post("/api/facecycle/replace-sources", json={
+        "image_b64": "bm90LWFwcGxl", "kind": "dupe", "family": "fam-aaaaaaaaaaaa",
+        "base": "x.png", "sources": ["x.png"]})
+    assert r.status_code == 400
+    assert _tags_of(droot / "x.png") == ["FaceCycle"]
+
+
+def test_queue_lists_tagged_grouped_by_family(tag_env, client):
+    groot, droot, tmp = tag_env
+    _tag(droot / "x.png", "FaceCycle")
+    _tag(droot / "sub/y.png", "FaceCycle")
+    _tag(groot / "a" / "one.png", "FaceCycle", "Needs Cleanup")
+    _tag(groot / "b" / "two.png", "Needs Cleanup")     # not queued
+    r = client.get("/api/facecycle/queue")
+    assert r.status_code == 200
+    j = r.json()
+    assert j["tag"] == "FaceCycle"
+    assert j["count"] == 3
+    fam_groups = [g for g in j["groups"] if g["family"] == "fam-aaaaaaaaaaaa"]
+    assert len(fam_groups) == 1 and len(fam_groups[0]["items"]) == 2
+    solo = [g for g in j["groups"] if g["family"] is None]
+    assert len(solo) == 1 and solo[0]["items"][0]["path"] == "a/one.png"
+    assert solo[0]["items"][0]["root"] == "gallery"
+    # every item carries what the frontend needs for jailed thumbs
+    for g in j["groups"]:
+        for it in g["items"]:
+            assert it["root"] in ("gallery", "dupe", "library") and it["name"]
+
+
+def test_queue_empty_then_cleared_item_disappears(tag_env, client):
+    groot, droot, tmp = tag_env
+    r = client.get("/api/facecycle/queue")
+    assert r.json()["count"] == 0
+    _tag(droot / "x.png", "FaceCycle")
+    assert client.get("/api/facecycle/queue").json()["count"] == 1
+    client.post("/api/facecycle/replace-sources", json={
+        "image_b64": _b64(tmp), "kind": "dupe", "family": "fam-aaaaaaaaaaaa",
+        "base": "x.png", "sources": ["x.png"]})
+    assert client.get("/api/facecycle/queue").json()["count"] == 0
+
+
+def test_media_tags_all_with_tag_follows_moves(tag_env, client):
+    groot, droot, tmp = tag_env
+    _tag(droot / "x.png", "FaceCycle")
+    # a move appends a repoint; the reverse lookup surfaces the NEW path
+    (droot / "moved").mkdir()
+    (droot / "x.png").rename(droot / "moved" / "x.png")
+    media_tags._append({"ts": "test", "event": "repoint",
+                        "from": str(droot / "x.png"), "to": str(droot / "moved/x.png")})
+    hits = media_tags.all_with_tag("FaceCycle")
+    assert [h["path"] for h in hits] == [str(droot / "moved/x.png")]

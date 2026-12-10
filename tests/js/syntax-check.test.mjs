@@ -12,7 +12,8 @@ const files = ['index.html', 'js/shell.js', 'sw.js', 'js/send-to.js', 'js/key-gu
   ...['gallery', 'facecycle', 'review', 'dupe', 'foxden', 'foxden-recent',
       'foxden-inputs', 'foxden-recipe', 'provenance',
       'puppet', 'puppet-core', 'filters', 'filters-tunes', 'library', 'update', 'studio', 'studio-mask'].map(m => `js/modules/${m}.js`),
-  'js/components/tag-memory.js', 'js/components/tag-picker.js'];
+  'js/components/tag-memory.js', 'js/components/tag-picker.js',
+  'js/modules/facecycle-queue.js'];
 
 for (const rel of files) {
   if (rel.endsWith('.html')) {

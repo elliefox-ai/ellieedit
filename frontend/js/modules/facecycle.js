@@ -9,6 +9,7 @@ import { makeGenLayer, stepRing, followRegion, pickRepaintTarget, isRemaskable, 
 import { divergenceMask } from './meld-divergence.js';
 import {} from './facecycle-sheets.js'; // controller retired 2026-10-16f (sheets → drawers); module kept for its tests
 import { registerModule } from '../shell.js';
+import { badgeText, clearedMessage, EMPTY_TEXT, groupModel, handoffDetail, thumbUrl } from './facecycle-queue.js';
 import { isTypingTarget } from '../key-guards.js';
 import { CanvasStack, drawFeatheredSource } from '../components/canvas-stack.js';
 import { JobPanel } from '../components/jobpanel.js';
@@ -124,11 +125,33 @@ function panelHTML() {
       display:flex; flex-direction:column; gap:8px; padding:10px 20px;
       background:#161628; border-top:1px solid #2a2a44; border-bottom:1px solid #2a2a44; }
     .fc-drawer-toggle.active-toggle { border-color:#7a6aaa; color:#c8b8ee; }
+    /* Work queue (design note step 4): collapsible header drawer - offsets
+       the canvas like the other drawers, non-intrusive by default (closed).
+       Family members render inside a bordered group so the family stays
+       visually together; the group is read-only presentation. */
+    .fc-drawer.fc-queue:not([hidden]) {
+      display:flex; flex-direction:column; gap:8px; padding:10px 20px;
+      background:#161628; border-top:1px solid #2a2a44; border-bottom:1px solid #2a2a44;
+      max-height:220px; overflow-y:auto; }
+    .fc-queue .empty { font-size:12px; color:#6c6c8e; }
+    .fc-queue .qgroup { border:1px solid #2a2a44; border-radius:8px; padding:6px 8px; }
+    .fc-queue .qgroup .fid { font-size:10px; color:#8a8aaa; font-family:monospace; margin-bottom:4px; }
+    .fc-queue .qitems { display:flex; gap:8px; flex-wrap:wrap; }
+    .fc-queue .qitem { width:64px; cursor:pointer; text-align:center; }
+    .fc-queue .qitem img { width:64px; height:48px; object-fit:cover; border-radius:4px; border:2px solid transparent; display:block; }
+    .fc-queue .qitem:hover img { border-color:#7a6aaa; }
+    .fc-queue .qitem .nm { font-size:9px; color:#9a9ab8; font-family:monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .fc-queue .qrefresh { align-self:flex-end; }
   </style>
   <div class="fc-header">
+  <div class="fc-drawer fc-queue" data-id="queue-drawer" hidden>
+    <button class="ee-btn qrefresh" data-act="queue-refresh" title="Re-read the work-tag ledger">↻ Refresh</button>
+    <div data-id="queue-list"></div>
+  </div>
     <div class="fc-row top">
       <h1>FaceCycle <span class="subtitle">— pick the best variant for each changed region</span></h1>
       <div class="fc-row">
+        <button class="ee-btn" data-act="toggle-queue" aria-expanded="false" title="Images carrying the FaceCycle work tag (sent from Dupe review) - click one to load it here"><span data-id="queue-badge">📥 Queue</span></button>
         <button class="ee-btn" data-act="toggle-tools" aria-expanded="false" title="Show/hide the draw + generate controls">⚙ Tools</button>
         <button class="ee-btn" data-act="open-repaint" aria-expanded="false" title="Prompt, denoise, seed, variants">🖌 Repaint <span data-id="repaint-dot" style="color:#8ad08a"></span></button>
         <button class="ee-btn warn" data-act="replace-sources" style="display:none" title="Writes the result next to the base image; every source goes to the deletion queue">♻ Replace sources</button>
@@ -213,6 +236,8 @@ export class FaceCycle {
       meldBar: $('meld-bar'), meldMsg: $('meld-msg'),
       meldSaveBtn: act('meld-save'), meldCancelBtn: act('meld-cancel'),
       replaceBtn: act('replace-sources'), toolsDrawer: $('tools-drawer'),
+      queueDrawer: $('queue-drawer'), queueList: $('queue-list'),
+      queueBadge: $('queue-badge'),
       thumbsDrawer: $('thumbs-drawer'),
       removeAllBtn: act('remove-all'),
       drawBoxBtn: act('draw-box'), drawMaskBtn: act('draw-mask'),
@@ -354,6 +379,12 @@ export class FaceCycle {
     // Drawers: toggling flips `hidden` on wrappers only — never canvas state.
     pq('[data-act="toggle-tools"]').addEventListener('click', e => this.toggleDrawer(this.el.toolsDrawer, e.currentTarget));
     pq('[data-act="toggle-thumbs"]').addEventListener('click', e => this.toggleDrawer(this.el.thumbsDrawer, e.currentTarget));
+    pq('[data-act="toggle-queue"]').addEventListener('click', e => {
+      const open = this.toggleDrawer(this.el.queueDrawer, e.currentTarget);
+      if (open) this.loadQueue();
+    });
+    pq('[data-act="queue-refresh"]').addEventListener('click', () => this.loadQueue());
+    this.loadQueue();          // badge count is live even while the drawer stays closed
     this.el.keepBtn.addEventListener('click', () => this.commitPending());
     this.el.discardBtn.addEventListener('click', () => this.discardAction());
     this.el.undoBtn.addEventListener('click', () => this.undo());
@@ -440,6 +471,61 @@ export class FaceCycle {
     window.addEventListener('resize', this.onResize = () => {
       if (this.state.images.length) { this.stack.setZoom(this.stack.zoom); this.render(); }
     });
+  }
+
+  // Work queue (design note step 4): the loop closer.
+  async loadQueue() {
+    try {
+      const r = await fetch('/api/facecycle/queue');
+      if (!r.ok) throw new Error(r.status);
+      this.renderQueue(await r.json());
+    } catch (err) {
+      if (this.el.queueList) this.el.queueList.innerHTML = '<div class="empty">queue unavailable (' + err.message + ')</div>';
+    }
+  }
+
+  renderQueue(data) {
+    if (this.el.queueBadge) this.el.queueBadge.textContent = badgeText(data);
+    const { groups } = groupModel(data);
+    const list = this.el.queueList;
+    if (!list) return;
+    if (!groups.length) { list.innerHTML = `<div class="empty">${EMPTY_TEXT}</div>`; return; }
+    list.innerHTML = '';
+    for (const g of groups) {
+      const grp = document.createElement('div');
+      grp.className = 'qgroup';
+      if (g.family) {
+        const fid = document.createElement('div');
+        fid.className = 'fid';
+        fid.textContent = `family ${g.family} · ${g.items.length}`;
+        grp.appendChild(fid);
+      }
+      const row = document.createElement('div');
+      row.className = 'qitems';
+      for (const item of g.items) {
+        const it = document.createElement('div');
+        it.className = 'qitem';
+        const im = document.createElement('img');
+        im.src = thumbUrl(item);
+        im.alt = item.name;
+        const nm = document.createElement('div');
+        nm.className = 'nm';
+        nm.textContent = item.name;
+        nm.title = `${item.root}/${item.path}`;
+        it.appendChild(im); it.appendChild(nm);
+        // Queue as input: the EXISTING handoff path - same flow as picking
+        // from Gallery. One image at a time; the item IS the candidate.
+        it.addEventListener('click', () => {
+          const detail = handoffDetail(item);
+          if (detail) window.dispatchEvent(new CustomEvent('ellieedit:facecycle-handoff', { detail }));
+          this.el.queueDrawer.hidden = true;
+          pq('[data-act="toggle-queue"]').setAttribute('aria-expanded', 'false');
+        });
+        row.appendChild(it);
+      }
+      grp.appendChild(row);
+      list.appendChild(grp);
+    }
   }
 
   resetAll() {
@@ -2371,11 +2457,15 @@ export class FaceCycle {
         window.dispatchEvent(new CustomEvent('ellieedit:dupe-meld-saved',
           { detail: { family, saved_as: j.saved_as } }));
       } else {
-        this.el.statusBar.textContent = `♻ Saved ${j.saved_as} · ${j.pending_added} source${j.pending_added !== 1 ? 's' : ''} queued for deletion`;
+        const cleared = clearedMessage(j);
+        this.el.statusBar.textContent = `♻ Saved ${j.saved_as} · ${j.pending_added} source${j.pending_added !== 1 ? 's' : ''} queued for deletion` + (cleared ? ` · ${cleared}` : '');
         // Manual gallery update (2026-10-16g): no alert, no gallery reload —
         // the Gallery slides the new file into its grid in place.
         window.dispatchEvent(new CustomEvent('ellieedit:gallery-file-added', { detail: { path: j.saved_as } }));
       }
+      // The loop closed for at least one tagged image: re-read the queue so
+      // its item disappears (badge + drawer stay truthful).
+      if (j.queue_cleared > 0) this.loadQueue();
     } catch (err) {
       alert('Replace sources failed: ' + err.message);
       this.paintReplaceBar();

@@ -298,7 +298,7 @@ def test_task7_sheets_never_touch_canvas_state_and_shortcuts_survive():
     # drawer toggles never touch canvas state: hidden flip + aria only
     assert "drawer.hidden = !open;" in src
     assert "btn.setAttribute('aria-expanded', String(open))" in src
-    assert src.count("this.toggleDrawer(") == 3   # tools, thumbs, repaint
+    assert src.count("this.toggleDrawer(") == 4   # tools, thumbs, repaint, queue (step 4)
     # shortcuts untouched (B/M still wired at document level; F retired with detect)
     for k in ("e.key === 'b'", "e.key === 'm'"):
         assert k in src
@@ -2941,3 +2941,36 @@ def test_restore_report_pins():
     assert "'input image (file missing)'" in studio
     # non-intrusive: one line through the existing hintline, no modal
     assert "import { studioState, galleryFileUrl, restoreReport }" in studio
+
+
+def test_js_facecycle_queue():
+    """Design note step 4: work-queue pure helpers — grouping, handoff
+    payload (existing path), badge, auto-clear report line. Node, exit-gated."""
+    r = subprocess.run(
+        ["node", str(HERE / "js" / "facecycle-queue.test.mjs")],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert r.returncode == 0, f"node test failed:\n{r.stdout}\n{r.stderr}"
+    assert "PASS" in r.stdout
+
+
+def test_facecycle_queue_pins():
+    """Step 4 wiring pins: queue module + FaceCycle integration + backend
+    auto-clear all present."""
+    q = (HERE.parent / "frontend" / "js" / "modules" / "facecycle-queue.js").read_text()
+    fc = (HERE.parent / "frontend" / "js" / "modules" / "facecycle.js").read_text()
+    be = (HERE.parent / "backend" / "routers" / "facecycle.py").read_text()
+
+    # queue as input goes through the EXISTING handoff event, nothing new
+    assert fc.count("ellieedit:facecycle-handoff") >= 2  # listener + queue dispatch
+    assert "loadQueue()" in fc and "renderQueue(" in fc
+    assert "'/api/facecycle/queue'" in fc
+    assert "if (j.queue_cleared > 0) this.loadQueue();" in fc
+    # the report line wording comes from the pure helper
+    assert "clearedMessage(j)" in fc
+    # backend clears via media_io.tags.remove — never the ledger directly
+    assert "_media_tags.remove(str(resolved[p]), \"FaceCycle\")" in be
+    assert "_media_tags.get(str(resolved[p]))" in be
+    assert "queue_message" in be and "FaceCycle complete" in be
+    # queue endpoint lists via the media_io reverse lookup
+    assert "_media_tags.all_with_tag(\"FaceCycle\")" in be
