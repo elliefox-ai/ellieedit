@@ -134,6 +134,7 @@ registerModule({
       .ss-dot.reject { background:#8a2f2f; border-color:#bf4f4f; }
       .ss-dot.meld { background:#2f5a8a; border-color:#4f8abf; }
       .ss-dot.defer { background:#8a7a2f; border-color:#bfa84f; }
+      .ss-dot.odds { background:#4a3a6c; border-color:#8a6fcf; }
       .ss-badge { border-radius:8px; padding:2px 9px; font-size:10px; font-weight:600; }
       .ss-badge.draft { background:#3a2f1d; color:#e8c37a; }
       .ss-badge.committed { background:#1d3a25; color:#7de08a; }
@@ -173,6 +174,9 @@ registerModule({
       .ss-defer { background:#332c1a; border-color:#4a4a6c; color:#d4d4e0; font-size:15px; }
       .ss-defer:hover:not(:disabled) { background:#4a4230; }
       .ss-defer:disabled { opacity:.45; }
+      .ss-odds { background:#262038; border-color:#4a3a6c; color:#b9a8e8; font-size:15px; }
+      .ss-odds:hover:not(:disabled) { background:#382e52; }
+      .ss-odds:disabled { opacity:.45; }
       .ss-gesture-hint { font-size:10px; color:#5a5a7a; text-align:center; max-width:150px; }
       .ss-discard { flex:0 0 78px; display:flex; gap:6px; padding:6px 12px;
                     overflow-x:auto; align-items:center; flex-shrink:0;
@@ -231,6 +235,7 @@ registerModule({
                  overflow:hidden; cursor:pointer; position:relative; }
       .ss-cell.pick { border-color:#2f8a4f; }
       .ss-cell.reject { border-color:#8a2f2f; }
+      .ss-cell.odds { border-color:#4a3a6c; }
       .ss-cell.meld { border-color:#2f5a8a; }
       .ss-cell.meldsel { border-color:#4f8abf; box-shadow:0 0 0 2px #4f8abf, 0 0 10px rgba(79,138,191,0.6); }
       .ss-cell.meldsel::after { content:'⑂'; position:absolute; top:4px; left:4px;
@@ -360,6 +365,7 @@ registerModule({
       .review-row .vtag.kept { color:#7de08a; }
       .review-row .vtag.rejected { color:#e87a7a; }
       .review-row .vtag.deferred { color:#e8c37a; }
+      .review-row .vtag.odds { color:#b9a8e8; }
       .review-hint { display:flex; flex-wrap:wrap; gap:4px 12px; padding:8px 12px;
         border-top:1px solid #2a2a44; background:#12121f; flex-shrink:0;
         font-size:11px; color:#8a8aaa; }
@@ -784,6 +790,14 @@ registerModule({
           setVerdict(m.path, 'deferred');
           reviewFocus = nextReviewFocus(current.members, draft.verdicts, reviewFocus);
         }
+      } else if (action === 'odds') {
+        const v = verdictOf(m);
+        if (v === 'odds') {
+          setVerdict(m.path, null);   // un-odds stays on the row
+        } else if (!v) {
+          setVerdict(m.path, 'odds');
+          reviewFocus = nextReviewFocus(current.members, draft.verdicts, reviewFocus);
+        }
       } else if (!verdictOf(m)) {
         sigLogOverride(m.path, action === 'keep' ? 'kept' : 'rejected');
         setVerdict(m.path, action === 'keep' ? 'kept' : 'rejected');
@@ -806,12 +820,14 @@ registerModule({
       head.className = 'review-head';
       const pk = picks().length, rj = rejectedMembers().length;
       const df = current.members.filter(m => verdictOf(m) === 'deferred').length;
+      const od = current.members.filter(m => verdictOf(m) === 'odds').length;
       head.innerHTML =
         `<span class="fam-id">${current.id}</span>` +
         `<span>${current.members.length} members</span>` +
         `<span class="verdict-tag kept">${pk} picked</span>` +
         `<span class="verdict-tag rejected">${rj} rejected</span>` +
         `<span>${df} deferred</span>` +
+        (od ? `<span>${od} odds</span>` : '') +
         `<span class="sess">${reviewProgressText(sessionResolved, sessionSeen.size)}</span>`;
       el.detail.appendChild(head);
 
@@ -860,6 +876,7 @@ registerModule({
       e.preventDefault();
       if (act === 'keep' || act === 'reject' || act === 'unmark') reviewMark(act);
       else if (act === 'defer-member') reviewMark('defer');
+      else if (act === 'odds-member') reviewMark('odds');
       else if (act === 'next') { reviewFocus = reviewStep(current.members, reviewFocus, 1); renderReviewMode(); }
       else if (act === 'prev') { reviewFocus = reviewStep(current.members, reviewFocus, -1); renderReviewMode(); }
       else if (act === 'commit') commitAndNext();
@@ -1159,7 +1176,7 @@ registerModule({
     }
 
     // ───────────────────────────────────────── STACK-SPREAD detail view ──
-    const DRAFT_CLASSES = { kept: 'pick', pick: 'pick', rejected: 'reject', melded: 'meld', deferred: 'defer' };
+    const DRAFT_CLASSES = { kept: 'pick', pick: 'pick', rejected: 'reject', melded: 'meld', deferred: 'defer', odds: 'odds' };
 
     function verdictOf(m) { return draft.verdicts[m.path] || null; }
 
@@ -1273,6 +1290,7 @@ registerModule({
           else if (k === 'a' || k === 'A') zoom.querySelector('#ss-zoom-pick')?.click();
           else if (k === 'f' || k === 'F') zoom.querySelector('#ss-zoom-reject')?.click();
           else if (k === 'D') zoom.querySelector('#ss-zoom-defer')?.click();   // shift only: d is unbound here
+          else if (k === 'Q') zoom.querySelector('#ss-zoom-odds')?.click();   // shift only: q is unbound here
           else if (k === 't' || k === 'T') zoom.querySelector('#ss-zoom-twin')?.click();
           else if (k === 's' || k === 'S') zoom.querySelector('#ss-zoom-survey')?.click();
           else if (k === 'p' || k === 'P') zoom.querySelector('#ss-zoom-pin')?.click();
@@ -1303,6 +1321,12 @@ registerModule({
           const v = verdictOf(ch);
           if (v === 'deferred') setVerdict(ch.path, null);   // un-defer
           else if (!v) setVerdict(ch.path, 'deferred');      // defer
+        }
+        else if (k === 'Q') {                       // odds the champion (toggle, like the zoom button)
+          const ch = championMember();
+          const v = verdictOf(ch);
+          if (v === 'odds') setVerdict(ch.path, null);   // un-odds
+          else if (!v) setVerdict(ch.path, 'odds');      // odds
         }
         else if (k === 'c' || k === 'C' || k === 'Enter') { commitAndNext(); }  // Enter: same path/guards as C
         else return;
@@ -1723,6 +1747,14 @@ registerModule({
       deferBtn.dataset.kbd = 'D';   // spread/zoom/review keyboard defer
       deferBtn.id = 'ss-zoom-defer';
       deferBtn.title = 'defer this member — tap again to un-defer';
+      // Odds (2026-12-10): "not a duplicate — excluded from this family".
+      // False groupings finally have their own verb; Q toggles like Defer.
+      const oddsBtn = document.createElement('button');
+      oddsBtn.className = 'ee-btn ss-odds';
+      oddsBtn.style.minHeight = '44px';
+      oddsBtn.dataset.kbd = 'Q';   // spread/zoom/review keyboard odds
+      oddsBtn.id = 'ss-zoom-odds';
+      oddsBtn.title = 'odds — not a duplicate, excluded from this family · tap again to clear';
       const paint = (prefetch = true) => {
         if (!list.length) {
           // Empty state: plain inline hint in the stage, never a blank frame.
@@ -1739,7 +1771,7 @@ registerModule({
               ? 'No rejected members in this family yet.'
               : 'No members in this family.';
           if (!hint.isConnected) stage.insertBefore(hint, prev);
-          pickBtn.disabled = rejBtn.disabled = deferBtn.disabled = true;
+          pickBtn.disabled = rejBtn.disabled = deferBtn.disabled = oddsBtn.disabled = true;
           dots.innerHTML = '';
           autoBtn.textContent = `Auto-advance: ${autoAdvanceOn() ? 'On' : 'Off'}`;
           count.textContent = '0 / 0 marked';
@@ -1754,7 +1786,7 @@ registerModule({
           return;
         }
         stage.querySelector('.zoom-empty-hint')?.remove();
-        pickBtn.disabled = rejBtn.disabled = deferBtn.disabled = false;
+        pickBtn.disabled = rejBtn.disabled = deferBtn.disabled = oddsBtn.disabled = false;
         const m = list[idx];
         // stacked flip: both <img> keep their src; only visibility changes
         if (pinned) pinImg.src = fileUrl(pinned.path);
@@ -1814,6 +1846,10 @@ registerModule({
         deferBtn.disabled = !!v && v !== 'deferred';
         deferBtn.style.borderColor = v === 'deferred' ? '#bfa84f' : '';
         deferBtn.style.color = v === 'deferred' ? '#e8c37a' : '';
+        oddsBtn.textContent = v === 'odds' ? '◐ Not odds' : '◑ Odds';
+        oddsBtn.disabled = !!v && v !== 'odds';
+        oddsBtn.style.borderColor = v === 'odds' ? '#8a6fcf' : '';
+        oddsBtn.style.color = v === 'odds' ? '#d9ccff' : '';
         pickBtn.onclick = () => {
           const fresh = !v;
           if (v === 'kept') { unPickNoRender(m); } else if (!v) { setVerdict(m.path, 'kept'); }
@@ -1834,6 +1870,12 @@ registerModule({
           else if (!v) { setVerdict(m.path, 'deferred'); }      // defer
           trace(`zoom defer idx=${idx + 1} verdict=${verdictOf(m)}`);
           paint();   // deferral is not a resolution — never auto-advance
+        };
+        oddsBtn.onclick = () => {
+          if (v === 'odds') { setVerdict(m.path, null); }   // un-odds
+          else if (!v) { setVerdict(m.path, 'odds'); }      // odds
+          trace(`zoom odds idx=${idx + 1} verdict=${verdictOf(m)}`);
+          paint();   // an exclusion is not a resolution — never auto-advance
         };
         dots.innerHTML = '';
         list.forEach((mm, i) => {
@@ -1994,7 +2036,7 @@ registerModule({
       stage.addEventListener('pointercancel', endPointer);
       stage.append(img, pinImg, curBadge, pinBadge, prev, next, dots, tools,
         flipBtn);
-      tools.append(pinBtn, pickBtn, rejBtn, deferBtn);
+      tools.append(pinBtn, pickBtn, rejBtn, deferBtn, oddsBtn);
       top.append(back, ...modeBtns, info, twinChip, pinInfo, autoBtn, resetBtn,
         surveyBtn,
         kbdLegendBtn([
@@ -2002,6 +2044,7 @@ registerModule({
           ['A', 'pick this member'],
           ['F', 'reject this member'],
           ['D', 'defer this member'],
+          ['Q', 'odds — not a duplicate'],
           ['P', 'pin / unpin'],
           ['Space', 'flip pinned ↔ current'],
           ['T', 'jump to the twin'],
@@ -2500,6 +2543,7 @@ registerModule({
         ['A', 'pick the champion'],
         ['F', 'reject the champion'],
         ['D', 'defer the champion'],
+        ['Q', 'odds the champion — not a duplicate'],
         ['R', 'keyboard review mode — g/b/u per member'],
         ['Esc', 'back to families'],
       ]));
@@ -2804,8 +2848,10 @@ registerModule({
           const r = Object.values(vs).filter(x => x === 'rejected').length;
           const mm = Object.values(vs).filter(x => x === 'melded').length;
           const df = Object.values(vs).filter(x => x === 'deferred').length;
+          const oddsN = Object.values(vs).filter(x => x === 'odds').length;
           commitSummary =
-            `saved verdict: ${c} kept · ${r} rejected · ${mm} melded · ${df} deferred`;
+            `saved verdict: ${c} kept · ${r} rejected · ${mm} melded · ${df} deferred` +
+            (oddsN ? ` · ${oddsN} odds` : '');
         }
         el.list.classList.add('open');     // hide list (open = hidden)
         el.detail.classList.add('open');   // show detail
@@ -2906,7 +2952,9 @@ registerModule({
         updateFacecycleBtn();   // sent-to-FaceCycle chrome hides on commit
         listDirty = true;   // listing state changed — next render refetches
         sessionResolved++;  // review-mode session counter (any commit path)
-        commitSummary = `${pendingNote} · ${keeps} picked · ${melds} melded · ${rejects} rejected`;
+        const odds = Object.values(handled).filter(v => v === 'odds').length;
+        commitSummary = `${pendingNote} · ${keeps} picked · ${melds} melded · ${rejects} rejected` +
+          (odds ? ` · ${odds} odds` : '');
         renderCommitted(commitSummary);
         job(`committed — ${pendingNote}`, 'ok');
         return true;
