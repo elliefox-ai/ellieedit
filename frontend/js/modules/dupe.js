@@ -31,7 +31,8 @@ import { zoomMembers, orderBySimilarity, twinInfo, nextUnhandled,
          REVIEW_KEYMAP, REVIEW_HINT_TEXT, reviewAction, reviewStep,
          nextReviewFocus, reviewProgressText,
          FACECYCLE_TAG, acceptedMemberPaths, facecycleButtonState,
-         pillLabels, facecycleTagSummary, VERDICT_CLICK_LABELS } from './dupe-view.js';
+         pillLabels, facecycleTagSummary, VERDICT_CLICK_LABELS,
+         meldSaveCommitOwed } from './dupe-view.js';
 
 const api = (p, opts) => fetch(`/api/dupe${p}`, opts).then(r => {
   if (!r.ok) return r.json().then(e => Promise.reject(new Error(e.detail || r.status)));
@@ -2908,7 +2909,12 @@ registerModule({
     // shortcut / #ss-zoom-commit — same action in every state.
     async function commitAndNext() {
       const fid = current && current.id;
-      if (!fid || committed) return;
+      if (!fid || committed) {
+        // Reports over silence (2026-12-10): every guard says why it bailed.
+        if (!fid) job('nothing to commit — no family open', 'err');
+        else job('family already committed — open the next one', 'err');
+        return;
+      }
       const ok = await commitFamily();
       if (!ok) return;
       deferredFamilies.add(fid);
@@ -2963,14 +2969,20 @@ registerModule({
       if (!fid) return;
       listDirty = true;   // ledger + manifest changed server-side
       // Save back returns to the Dupe module with the family's detail shown,
-      // meld result in place of the group, ACCEPTED in the ledger. The
-      // detail may have been torn down while FaceCycle was active
-      // (current=null) — renderDetail re-opens it either way; a saved meld
-      // is final, so force the committed view with the meld result.
+      // meld result in place of the group, ACCEPTED in the ledger.
+      // The detail may have been torn down while FaceCycle was active
+      // (current=null) — renderDetail re-opens it either way. A saved meld
+      // is final ONLY when it fully resolved the family (send-and-go:
+      // meld context is a FaceCycle work session — outstanding rejects
+      // still need Commit & next to reach Pending, 2026-12-10).
       renderDetail(fid).then(() => {
-        committed = true;
-        commitSummary = commitSummary || 'meld saved — components queued for deletion';
-        renderCommitted(commitSummary);
+        if (!meldSaveCommitOwed(current)) {
+          committed = true;
+          commitSummary = commitSummary || 'meld saved — components queued for deletion';
+          renderCommitted(commitSummary);
+        } else {
+          job('meld saved — rejects still need Commit & next', 'ok');
+        }
       }).catch(err => job(`meld re-open failed: ${err.message}`, 'err'));
     });
     window.addEventListener('ellieedit:tab-activated', e => {

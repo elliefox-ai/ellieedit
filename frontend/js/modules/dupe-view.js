@@ -345,6 +345,24 @@ export function facecycleTagSummary(members, verdicts, taggedPaths) {
 
 // Dates view: representative time of a family = MEDIAN member mtime (epoch
 // seconds) over the members the listing carries; null when none has one.
+// ── MELD-SAVE COMMIT DETECTION (2026-12-10) ─────────────────────────
+// A saved meld is final only when it fully resolved the family. In the
+// send-and-go flow the meld context is a FaceCycle work session — the
+// family can still carry rejects/unhandled members, so a real commit
+// (rejects → Pending) is still owed. Detection: the server family state.
+// 'resolved' ⇒ the meld (or a prior commit) settled everything; anything
+// else ⇒ the uncommitted working view must stay so Commit & next fires.
+export function meldSaveCommitOwed(f) {
+  if (!f) return false;
+  if (f.state === 'resolved') return false;
+  const vs = f.verdicts || {};
+  const members = f.members || [];
+  return members.length === 0 || members.some(m => {
+    const v = vs[m.path];
+    return !v || v === 'rejected';
+  });
+}
+
 export function familyMtime(f) {
   const ts = ((f && f.members) || []).map(m => m && m.mtime)
     .filter(t => typeof t === 'number' && isFinite(t) && t > 0).sort((a, b) => a - b);
