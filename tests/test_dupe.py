@@ -646,7 +646,7 @@ def test_signals_conflict_and_suggestion(env, client):
     assert s["suggestion"] is None
     assert "duel" in s["duel_history"]
     # per-member aggregates
-    assert s["members"]["a.png"] == {"kept": 1, "rejected": 0,
+    assert s["members"]["a.png"] == {"kept": 1, "rejected": 0, "odds": 0,
                                      "last": "kept", "entries": 1}
     assert s["members"]["sub/c.png"]["last"] == "rejected"
     # backslashes normalize against member paths
@@ -1636,3 +1636,70 @@ def test_scan_folder_status_and_member_jail(folder_env):
     fam = client.get(f"/api/dupe/families/{fid}").json()
     member = fam["members"][0]["path"]
     assert client.get("/api/dupe/file", params={"path": member}).status_code == 200
+
+
+# ── odds verdict (2026-12-10): "not a duplicate — excluded from family" ──
+
+def test_odds_verdict_accepted_and_resolves(env, client):
+    """odds is a valid ledger verdict; an all-odds family is fully
+    resolved — exclusions settle it, no review hold."""
+    root, _, tmp = env
+    r = client.post("/api/dupe/families/fam-aaaaaaaaaaaa/verdict", json={
+        "members": {"a.png": "kept", "b.png": "odds"}})
+    assert r.status_code == 200 and r.json()["state"] == "resolved"
+    e = json.loads((tmp / "verdicts.jsonl").read_text().strip().split("\n")[-1])
+    assert e["members"]["b.png"] == "odds"   # recorded in the ledger members dict
+
+
+def test_odds_never_reaches_send_pending(env, client):
+    """send-pending queues rejected members only — an odds member is never
+    deletion-bound; an odds-only verdict has nothing to send (409)."""
+    r = client.post("/api/dupe/families/fam-aaaaaaaaaaaa/verdict", json={
+        "members": {"a.png": "odds", "b.png": "odds", "sub/c.png": "odds"}})
+    assert r.status_code == 200
+    r = client.post("/api/dupe/families/fam-aaaaaaaaaaaa/send-pending")
+    assert r.status_code == 409   # no rejected members in the latest verdict
+
+
+def test_odds_plus_deferred_keeps_family_in_review(env, client):
+    """odds members don't participate in the state math: deferred non-odds
+    members still hold the family in review (existing logic intact)."""
+    r = client.post("/api/dupe/families/fam-aaaaaaaaaaaa/verdict", json={
+        "members": {"a.png": "odds", "b.png": "deferred"}})
+    assert r.status_code == 200 and r.json()["state"] == "unresolved"
+
+
+def test_card_conflict_flag_on_odds_split(env, client):
+    """An odds exclusion beside a real decision splits the family — the
+    ⚡ flag fires on a strict tier, same as a kept↔rejected split."""
+    root, _, tmp = env
+    entry = {"ts": "2026-12-10T12:00:00-08:00", "family": "fam-aaaaaaaaaaaa",
+             "members": {"a.png": "kept", "b.png": "odds",
+                         "sub/c.png": "deferred"},
+             "note": "b shouldn't be grouped here"}
+    (tmp / "verdicts.jsonl").write_text(json.dumps(entry) + "\n")
+    items = {i["id"]: i for i in client.get(
+        "/api/dupe/families", params={"state": "all"}).json()["items"]}
+    assert items["fam-aaaaaaaaaaaa"]["conflict"] is True   # exact edge a<->b + odds split
+    # odds with NO accompanying decision is not a split — nothing to disagree with
+    (tmp / "verdicts.jsonl").write_text(json.dumps({
+        "ts": "2026-12-10T12:00:00-08:00", "family": "fam-aaaaaaaaaaaa",
+        "members": {"a.png": "odds", "b.png": "deferred"}, "note": ""}) + "\n")
+    items = {i["id"]: i for i in client.get(
+        "/api/dupe/families", params={"state": "all"}).json()["items"]}
+    assert items["fam-aaaaaaaaaaaa"]["conflict"] is False
+
+
+def test_signals_conflict_on_odds_split(env, client):
+    """Per-detail signals: odds is a disagreement signal — a strict edge
+    whose endpoints last saw kept vs odds is a pair conflict."""
+    root, _, tmp = env
+    entry = {"ts": "2026-12-10T12:00:00-08:00", "family": "fam-aaaaaaaaaaaa",
+             "members": {"a.png": "kept", "b.png": "odds"}, "note": ""}
+    (tmp / "verdicts.jsonl").write_text(json.dumps(entry) + "\n")
+    s = client.get("/api/dupe/families/fam-aaaaaaaaaaaa/signals").json()
+    assert s["conflict"] is True and len(s["conflicts"]) == 1
+    c = s["conflicts"][0]
+    assert {c["a"], c["b"]} == {"a.png", "b.png"}
+    assert set(s["conflict_members"]) == {"a.png", "b.png"}
+    assert s["members"]["b.png"]["odds"] == 1 and s["members"]["b.png"]["last"] == "odds"

@@ -15,7 +15,7 @@ const pin = (needle, label) => {
 test('zoom defer button is created ≥44px beside Keep/Reject tools', () => {
   assert.ok(dupe.includes("deferBtn.id = 'ss-zoom-defer'"), 'id');
   assert.ok(/deferBtn\.style\.minHeight = '44px'/.test(dupe), '44px height');
-  assert.ok(dupe.includes('tools.append(pinBtn, pickBtn, rejBtn, deferBtn)'),
+  assert.ok(dupe.includes('tools.append(pinBtn, pickBtn, rejBtn, deferBtn, oddsBtn)'),
     'appended to the zoom tools row');
 });
 
@@ -40,7 +40,8 @@ test('deferred members render the gold dot (ss-dot defer via DRAFT_CLASSES)', ()
 
 pin("deferBtn.disabled = !!v && v !== 'deferred'",
     'a decided member disables Defer, like Keep/Reject');
-pin('deferBtn.disabled = true', 'empty-state disables Defer with the others');
+pin('pickBtn.disabled = rejBtn.disabled = deferBtn.disabled = oddsBtn.disabled = true;',
+  'empty-state disables Defer with the others');
 pin('zoom defer idx=', 'tap traces like pick/reject');
 pin('deferral is not a resolution — never auto-advance',
     'Defer never triggers auto-advance');

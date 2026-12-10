@@ -66,7 +66,22 @@ SIGNALS_LOG = Path(os.environ.get(
     str(Path(__file__).resolve().parents[2] / ".dupe-signals.jsonl")))
 SIGNAL_EVENTS = {"shown", "applied", "dismissed", "override"}
 
-VERDICTS = {"kept", "rejected", "melded", "deferred"}
+# odds (2026-12-10): "not a duplicate — excluded from this family". An
+# odds member never reaches send-pending, never counts as a decision in
+# the state math, and never holds the family in review — but it IS an
+# explicit disagreement signal for the conflict flag.
+VERDICTS = {"kept", "rejected", "melded", "deferred", "odds"}
+
+
+def _splits_verdict(members: dict) -> bool:
+    """True when the latest verdict SPLITS the family's members: the classic
+    kept↔rejected split, or (2026-12-10) any odds exclusion beside a real
+    decision — "this one shouldn't be here" is a disagreement with the
+    hashes that grouped it."""
+    vals = set((members or {}).values())
+    if "kept" in vals and "rejected" in vals:
+        return True
+    return "odds" in vals and bool(vals & {"kept", "rejected"})
 FAMILY_ID_RE = re.compile(r"^fam-[0-9a-f]{12}$")
 PAGE_SIZE = 40
 SCAN_LOG = Path("/tmp/ellieedit-dupescan.log")
@@ -381,9 +396,18 @@ def _family_state(fid: str, verdicts: dict | None = None) -> str:
     if v.get("death_row_dismissed"):
         return "resolved"      # tombstone = retired; only a real entry revives it
     members = v.get("members") or {}
-    if not members or all(x == "deferred" for x in members.values()):
+    # odds members (2026-12-10) do not participate in the decision math:
+    # they are neither decisions nor deferrals. An odds-only entry is fully
+    # resolved (exclusions settle the family); deferred non-odds members
+    # keep the family in review exactly as before.
+    if not members:
         # deferral is a note, not a decision; an empty map is a re-open
         # draft entry (Task 4) — the family is back in the review queue
+        return "unresolved"
+    decided = [x for x in members.values() if x != "odds"]
+    if not decided:
+        return "resolved"
+    if all(x == "deferred" for x in decided):
         return "unresolved"
     return "resolved"
 
@@ -837,11 +861,13 @@ def families(state: str = "unresolved", cursor: str = "",
             # — verdicts dict + index rows only, no family-file reads, so the
             # listing stays as cheap as before. Precise per-pair conflicts
             # are computed lazily per-detail in /families/{id}/signals.
+            # odds splits (2026-12-10): an odds member is an explicit
+            # "these shouldn't group" verdict — it splits the family just
+            # like a kept↔rejected split when a strict tier exists.
             "conflict": (
                 bool((verdicts.get(f["id"], {}).get("members") or {}))
-                and "kept" in (verdicts[f["id"]].get("members") or {}).values()
-                and "rejected" in (verdicts[f["id"]].get("members") or {}).values()
-                and bool(STRICT_TIERS & set(f.get("tiers", [])))),
+                and bool(STRICT_TIERS & set(f.get("tiers", [])))
+                and _splits_verdict(verdicts[f["id"]].get("members") or {})),
         })
     # Death-row rehydration (2026-10-09b): majority-rejected resolved
     # families ride the normal unresolved queue, appended after the
@@ -1277,13 +1303,14 @@ def _signals(fam: dict, history: list[dict]) -> dict:
     second curation signal here is the operator's prior verdict history."""
     members = [m["path"].replace("\\", "/") for m in fam.get("members", [])]
     # Per-member aggregate over the whole append-only history.
-    per = {p: {"kept": 0, "rejected": 0, "last": None, "entries": 0}
+    per = {p: {"kept": 0, "rejected": 0, "odds": 0, "last": None,
+               "entries": 0}
            for p in members}
     for e in history:
         touched = set()
         for p, v in (e.get("members") or {}).items():
             p = p.replace("\\", "/")
-            if p in per and v in ("kept", "rejected"):
+            if p in per and v in ("kept", "rejected", "odds"):
                 per[p][v] += 1
                 per[p]["last"] = v
                 touched.add(p)
@@ -1325,9 +1352,12 @@ def _signals(fam: dict, history: list[dict]) -> dict:
                for v in (e.get("members") or {}).values()):
             latest_decided = e
             break
+    # odds members (2026-12-10) don't hold the family in review: an entry
+    # whose only non-odds verdicts are deferred still counts as all-deferred.
     latest_all_deferred = (
         latest is not None and bool(latest.get("members"))
-        and all(v == "deferred" for v in latest["members"].values()))
+        and all(v == "deferred" for v in (latest["members"] or {}).values()
+                if v != "odds"))
     in_review = history and (latest is None or latest_all_deferred)
     if latest_decided and in_review and not conflicts:
         lm = {p.replace("\\", "/"): v
