@@ -16,9 +16,9 @@ const pin = (needle, label) => {
 };
 
 // ── server contract (mirrored client-side) ──
-test('reviewAction: Q toggles odds, lowercase q stays unbound', () => {
+test('reviewAction: q/Q both toggle odds (case-insensitive, 2026-12-10)', () => {
   assert.equal(reviewAction('Q'), 'odds-member');
-  assert.equal(reviewAction('q'), null);
+  assert.equal(reviewAction('q'), 'odds-member');
 });
 
 test('odds zoom button: id, Q kbd, 44px, violet family styling, tools row', () => {
@@ -42,6 +42,12 @@ test('odds tap routes through setVerdict with toggle semantics', () => {
 test('Q key wired in zoom and spread, D untouched', () => {
   pin("zoom.querySelector('#ss-zoom-odds')?.click();", 'zoom Q handler');
   pin("setVerdict(ch.path, 'odds');", 'spread Q handler');
+  pin("k === 'd') zoom.querySelector('#ss-zoom-defer')", 'zoom lowercase d');
+  pin("k === 'q') zoom.querySelector('#ss-zoom-odds')", 'zoom lowercase q');
+  pin("k === 'd') {                       // defer the champion", 'spread lowercase d');
+  pin("k === 'q') {                       // odds the champion", 'spread lowercase q');
+  pin("raw.length === 1 ? raw.toLowerCase() : raw", 'dispatch normalization');
+  pin('if (isTypingTarget(e)) return;', 'typing guard intact');
   pin("'D'", 'D still present');
 });
 
@@ -53,11 +59,11 @@ test('odds chip/dot paint via DRAFT_CLASSES + CSS classes', () => {
 });
 
 test('legends surface Q wherever A/D/F appear', () => {
-  assert.ok(REVIEW_KEYMAP.some(([k, v]) => k === 'Q' && v.includes('not a duplicate')),
+  assert.ok(REVIEW_KEYMAP.some(([k, v]) => k === 'q/Q' && v.includes('not a duplicate')),
     'review keymap');
-  assert.ok(REVIEW_HINT_TEXT.includes('Q odds'), 'review hint text');
-  pin("['Q', 'odds — not a duplicate'],", 'zoom legend');
-  pin("['Q', 'odds the champion — not a duplicate'],", 'spread legend');
+  assert.ok(REVIEW_HINT_TEXT.includes('q/Q odds'), 'review hint text');
+  pin("['q/Q', 'odds — not a duplicate'],", 'zoom legend');
+  pin("['q/Q', 'odds the champion — not a duplicate'],", 'spread legend');
 });
 
 test('commit summary appends odds count when present', () => {

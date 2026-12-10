@@ -409,7 +409,7 @@ export const REVIEW_KEYMAP = [
   ['Enter/c', 'commit & next family'],
   ['d', 'defer the rest, commit, skip'],
   ['D', 'defer this member'],
-  ['Q', 'odds — not a duplicate'],
+  ['q/Q', 'odds — not a duplicate'],
   ['Esc', 'exit review mode'],
 ];
 
@@ -429,7 +429,7 @@ export function reviewAction(key) {
     case 'Enter': case 'c': case 'C': return 'commit';
     case 'd': return 'defer-skip';
     case 'D': return 'defer-member';
-    case 'Q': return 'odds-member';
+    case 'q': case 'Q': return 'odds-member';   // q case-insensitive (2026-12-10)
     default: return null;
   }
 }

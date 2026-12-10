@@ -730,6 +730,10 @@ registerModule({
       // flip the accepted-set — the send button must re-evaluate with it,
       // not only on family entry.
       updateFacecycleBtn();
+      // Full-resolution auto-advance (2026-12-10): a mark that completes
+      // the family commits + advances via commitAndNext (unmarks never
+      // trigger — verdict null returns above).
+      if (verdict) maybeAutoAdvance();
     }
     let surveyFocus = 0;       // keyboard-highlighted cell index in survey grid
     // signal-conflict surfacing (2026-10-08d)
@@ -869,7 +873,7 @@ registerModule({
     }
 
     function handleReviewKey(e) {
-      const k = e.key;
+      const k = e.key;   // raw: d vs D stay DISTINCT actions here (defer-skip vs defer-member); reviewAction owns the case table
       if (k === 'Escape') { exitReviewMode(); e.preventDefault(); return; }
       const act = reviewAction(k);
       if (!act) return;
@@ -1267,7 +1271,13 @@ registerModule({
       if (isTypingTarget(e)) return;   // shared guard (key-guards.js)
       if (!current || !el.detail.classList.contains('open')) return;
       try {
-        const k = e.key;
+        // CASE-INSENSITIVE VERDICT KEYS (2026-12-10): normalize single
+        // letters at the dispatch point; isTypingTarget above keeps input
+        // fields untouched. Multi-char keys (Escape, Arrow*, Enter, ' ')
+        // pass through unchanged. Review mode keeps the RAW key — its d/D
+        // are two different actions (defer-skip vs defer-member).
+        const raw = e.key;
+        const k = raw.length === 1 ? raw.toLowerCase() : raw;
         if (reviewMode) { handleReviewKey(e); return; }   // review level first
         if (k === 'Escape') { stepBackLevel(); e.preventDefault(); return; }
         const sift = el.detail.querySelector('#ss-sift');
@@ -1289,8 +1299,8 @@ registerModule({
           else if (k === 'ArrowRight') zoom.querySelector('.ss-nav.next').click();
           else if (k === 'a' || k === 'A') zoom.querySelector('#ss-zoom-pick')?.click();
           else if (k === 'f' || k === 'F') zoom.querySelector('#ss-zoom-reject')?.click();
-          else if (k === 'D') zoom.querySelector('#ss-zoom-defer')?.click();   // shift only: d is unbound here
-          else if (k === 'Q') zoom.querySelector('#ss-zoom-odds')?.click();   // shift only: q is unbound here
+          else if (k === 'd') zoom.querySelector('#ss-zoom-defer')?.click();   // case-insensitive (2026-12-10)
+          else if (k === 'q') zoom.querySelector('#ss-zoom-odds')?.click();    // case-insensitive (2026-12-10)
           else if (k === 't' || k === 'T') zoom.querySelector('#ss-zoom-twin')?.click();
           else if (k === 's' || k === 'S') zoom.querySelector('#ss-zoom-survey')?.click();
           else if (k === 'p' || k === 'P') zoom.querySelector('#ss-zoom-pin')?.click();
@@ -1316,13 +1326,13 @@ registerModule({
         else if (k === 'ArrowRight') kbCycle(1);
         else if (k === 'a' || k === 'A') { const ch = championMember(); if (!verdictOf(ch)) doPick(ch); }
         else if (k === 'f' || k === 'F') { const ch = championMember(); if (!verdictOf(ch)) doReject(ch); }
-        else if (k === 'D') {                       // defer the champion (toggle, like the zoom button)
+        else if (k === 'd') {                       // defer the champion (toggle, like the zoom button; case-insensitive 2026-12-10)
           const ch = championMember();
           const v = verdictOf(ch);
           if (v === 'deferred') setVerdict(ch.path, null);   // un-defer
           else if (!v) setVerdict(ch.path, 'deferred');      // defer
         }
-        else if (k === 'Q') {                       // odds the champion (toggle, like the zoom button)
+        else if (k === 'q') {                       // odds the champion (toggle, like the zoom button; case-insensitive 2026-12-10)
           const ch = championMember();
           const v = verdictOf(ch);
           if (v === 'odds') setVerdict(ch.path, null);   // un-odds
@@ -2044,7 +2054,7 @@ registerModule({
           ['A', 'pick this member'],
           ['F', 'reject this member'],
           ['D', 'defer this member'],
-          ['Q', 'odds — not a duplicate'],
+          ['q/Q', 'odds — not a duplicate'],
           ['P', 'pin / unpin'],
           ['Space', 'flip pinned ↔ current'],
           ['T', 'jump to the twin'],
@@ -2543,7 +2553,7 @@ registerModule({
         ['A', 'pick the champion'],
         ['F', 'reject the champion'],
         ['D', 'defer the champion'],
-        ['Q', 'odds the champion — not a duplicate'],
+        ['q/Q', 'odds the champion — not a duplicate'],
         ['R', 'keyboard review mode — g/b/u per member'],
         ['Esc', 'back to families'],
       ]));
@@ -3019,6 +3029,22 @@ registerModule({
       await advanceToNextFamily(fid);
     }
 
+
+    // AUTO-ADVANCE ON FULL RESOLUTION (2026-12-10): after any verdict mark
+    // (keep/defer/reject/odds — the all-odds dissolve included), if every
+    // member now has a verdict the family is fully handled: commit through
+    // the SAME commitFamily path as Commit & next (odds exclusions and the
+    // send-pending call for rejects fire naturally; all-odds has no rejects
+    // so send-pending skips) and advance with the same flash. A partially
+    // marked family NEVER advances — Pending sends stay an explicit gate.
+    function familyFullyHandled() {
+      return !!(current && draft && current.members.length &&
+        current.members.every(m => draft.verdicts[m.path]));
+    }
+    function maybeAutoAdvance() {
+      if (committed || !familyFullyHandled()) return;
+      commitAndNext();
+    }
 
     // Bottom-right primary: Commit & next family (2026-10-08p) — same
     // commitAndNext path as the zoom C shortcut, all states.
