@@ -927,12 +927,15 @@ export function mountStudio(panel, jobbar) {
     if (previewUrl) return previewUrl;
     return stack ? current(stack).url : null;
   }
-  // Refresh only the reference layer. Works during a candidate preview
-  // too: img-b owns the Result, img-a is free to hold the reference.
+  // Refresh the canvas for a selector change. The reference must reach
+  // the canvas whether Split is on or off: splitOn → split between the
+  // Result and the selected reference; splitOn off → the reference shown
+  // full. showResult owns all painting (bug fix 2026-12-09: the old
+  // img-a-only repaint left img-b — the top layer — covering it, so
+  // non-split clicks did nothing visually).
   function syncRefImage() {
     if (!stack && !previewUrl) return;
-    el['img-a'].src = refUrlFor(stack) || resultUrl();
-    syncComparer();
+    showResult();
   }
 
   function showCurrent() {
@@ -964,7 +967,10 @@ export function mountStudio(panel, jobbar) {
     if (!previewUrl && !stack) return;
     el.frame.hidden = false;
     el.canvasarea.classList.add('has-image');
-    el['img-b'].src = resultUrl();
+    // img-b (the visible top layer) is assigned in syncComparer, which
+    // owns the compare state: split → Result on img-b, reference on
+    // img-a under the clip; no split → the selected reference full-view
+    // (Result selected or no reference available → the Result).
     el['img-a'].src = refUrlFor(stack) || resultUrl();
     // Fit after load: fitting synchronously reads the previous image's
     // dimensions (the new image hasn't loaded), so a portrait→landscape
@@ -990,6 +996,15 @@ export function mountStudio(panel, jobbar) {
     // the old preview clip-away branch is gone (img-b IS the preview
     // under the selector contract; bug fix 2026-12-09).
     el['wrap-b'].style.clipPath = compare ? `inset(0 ${100 - cmpPct}% 0 0)` : 'inset(0 0 0 0)';
+    // The top layer's URL follows the view: split → Result; no split →
+    // the full-view image (selected reference, or Result when Result is
+    // selected / no reference exists). Same-URL guard avoids a reload
+    // loop from drag-time syncComparer calls.
+    const topUrl = compare ? resultUrl() : (refUrlFor(s) || resultUrl());
+    if (el['img-b'].getAttribute('src') !== topUrl) {
+      el['img-b'].src = topUrl;
+      el['img-b'].addEventListener('load', () => fitFrame(), { once: true });
+    }
     for (const b of el.cmpbar.querySelectorAll('[data-ref]')) {
       b.classList.toggle('on', b.dataset.ref === refMode);
       // Ref buttons are usable whenever a Result is displayed (stack or

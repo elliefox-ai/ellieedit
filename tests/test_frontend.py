@@ -1618,7 +1618,20 @@ def test_compare_bar_rework_selector_pins():
     # touches the stack; every selector mode used to show the Input.
     assert "function resultUrl()" in studio
     assert "if (previewUrl) return previewUrl;" in studio
-    assert "el['img-b'].src = resultUrl();" in studio
+    # bug fix 2026-12-09 #2 (Alexander's live report): WITHOUT Split,
+    # selecting Input/Pinned shows that reference FULL on the canvas —
+    # the top layer img-b follows the view, assigned in syncComparer
+    # (split → Result under the clip; no split → full-view image), and
+    # syncRefImage repaints via showResult so fitFrame re-runs on mode
+    # change. The old img-a-only repaint was permanently covered by
+    # img-b, so non-split clicks did nothing visually.
+    assert "function syncRefImage()" in studio
+    sri = studio.split("function syncRefImage()")[1].split("}")[0]
+    assert "showResult();" in sri and "img-a" not in sri
+    assert "const topUrl = compare ? resultUrl() : (refUrlFor(s) || resultUrl());" in studio
+    assert "el['img-b'].src = topUrl;" in studio
+    # same-URL guard: drag-time syncComparer calls must not reload img-b
+    assert "getAttribute('src') !== topUrl" in studio
     # each new-Result landing resets the selector to Result
     assert studio.count("refMode = 'result'; splitOn = false; cmpPct = 100;") == 3
     # pinning ONLY records the baseline: savePin/unpin never repaint the
