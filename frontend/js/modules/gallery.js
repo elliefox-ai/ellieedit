@@ -202,6 +202,10 @@ function panelHTML() {
       background: #161628; border-bottom: 1px solid #2a2a44;
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .gal-viewer .details:empty { display: none; }
+    /* Prompt/data drawer (2026-12-09): default collapsed — the image
+       fills the viewer until ℹ️ Data is tapped. */
+    .gal-viewer .gal-vdata { background: #161628; }
+    .gal-viewer .gal-vdata[hidden] { display: none; }
     .gal-viewer .stage { position: relative; flex: 1; display: flex; align-items: center; justify-content: center;
       overflow: hidden; min-height: 0; touch-action: none; }
     .gal-viewer .stage img { max-width: 100%; max-height: 100%; object-fit: contain; touch-action: none; }
@@ -338,20 +342,30 @@ function panelHTML() {
       <button class="ee-btn" data-act="set-working" title="Set as the Studio working image — stays loaded across tabs and reloads">📌 Working</button>
       <button class="ee-btn" data-act="to-update" title="Set as the Studio working image and open Studio (Refine view)">🎨 Studio</button>
       <button class="ee-btn danger" data-act="viewer-delete" title="Mark for deletion (Delete key) — nothing is deleted until you confirm in the Deletion view">🗑 Delete</button>
-      <button class="ee-btn" data-act="viewer-zoom-out" title="Zoom out">−</button>
+      <button class="ee-btn" data-act="viewer-data" title="Show or hide the Prompt/data panel — collapsed by default so the image fills the viewer">ℹ️ Data</button>
+    <button class="ee-btn" data-act="viewer-zoom-out" title="Zoom out">−</button>
       <button class="ee-btn" data-act="viewer-zoom-in" title="Zoom in">＋</button>
       <button class="ee-btn" data-act="viewer-zoom-fit" title="Reset zoom to fit">Fit</button>
       <button class="ee-btn" data-act="viewer-refresh" title="Re-fetch this image fresh from the server — use after an overwrite, or when the cached image looks stale">↻ Refresh</button>
       <button class="ee-btn" data-act="viewer-replace" title="Replace this image in place — paste or browse a new version (asks first, overwrites the same file)">⇄ Replace…</button>
       <button class="ee-btn" data-act="close">✕</button>
     </div>
-    <div class="details" data-id="viewer-details"></div>
     <div class="stage"><img data-id="viewer-img" alt="">
       <div class="navzone left" data-act="prev">‹</div>
       <div class="navzone right" data-act="next">›</div>
     </div>
+    <!-- Prompt/data drawer (2026-12-09): the details line + Prompt and
+         Provenance sections live in one drawer below the stage,
+         default COLLAPSED on every image open — the image fills the
+         viewer until the operator asks for the data. The ℹ️ Data
+         control toggles it; nothing is persisted (a tap sticks for
+         this image only, matching the sections' own no-persistence
+         rule). -->
+    <div class="gal-vdata" data-id="viewer-data" hidden>
+    <div class="details" data-id="viewer-details"></div>
     <div data-id="viewer-prompt"></div>
     <div data-id="viewer-prov"></div>
+    </div>
     <div class="moved-note" data-id="viewer-note">already moved — › for next</div>
   </div>`;
 }
@@ -386,6 +400,7 @@ export class Gallery {
       markMsg: panel.querySelector('[data-id="mark-msg"]'),
       markCount: panel.querySelector('[data-id="mark-count"]'),
       viewer: panel.querySelector('[data-id="viewer"]'),
+      viewerData: panel.querySelector('[data-id="viewer-data"]'),
       viewerName: panel.querySelector('[data-id="viewer-name"]'),
       viewerDetails: panel.querySelector('[data-id="viewer-details"]'),
       viewerPrompt: panel.querySelector('[data-id="viewer-prompt"]'),
@@ -1816,6 +1831,7 @@ export class Gallery {
     this.viewIdx = idx;
     const it = this.items[idx];
     this.viewerZoom?.reset();  // every new image starts at fit
+    this.resetViewerData();    // the Prompt/data drawer starts collapsed on every image
     this.disarmViewerDelete();
     this.el.viewerNote.style.display = 'none';
     this.el.viewerImg.onload = () => { this.el.viewerNote.style.display = 'none'; };
@@ -1841,6 +1857,16 @@ export class Gallery {
     if (proBtn) { proBtn.disabled = !w; proBtn.title = w ? 'Promote to Library (P)' : 'Read-only bank — cannot promote (move)'; }
     if (repBtn) { repBtn.disabled = !w; repBtn.title = w ? 'Replace this image in place — paste or browse a new version (asks first, overwrites the same file)' : 'Read-only bank — cannot replace'; }
     this.el.viewer.style.display = 'flex';
+  }
+
+  // Prompt/data drawer (2026-12-09): collapsed on every image open —
+  // the image fills the viewer until ℹ️ Data is tapped. A tap sticks
+  // for this image only; nothing is persisted across images or reloads.
+  resetViewerData() {
+    if (!this.el.viewerData) return;
+    this.el.viewerData.hidden = true;
+    const btn = this.panel.querySelector('[data-act="viewer-data"]');
+    if (btn) btn.classList.remove('toggled');
   }
 
   updateViewerName(item) {
@@ -1981,6 +2007,15 @@ export class Gallery {
   bindViewer() {
     const act = n => this.panel.querySelector(`[data-act="${n}"]`);
     act('close').addEventListener('click', () => this.closeViewer());
+    // Prompt/data drawer (2026-12-09): ℹ️ Data opens/closes the
+    // details + Prompt/Provenance drawer. Nothing is persisted — the
+    // drawer re-collapses on the next image (resetViewerData).
+    act('viewer-data').addEventListener('click', () => {
+      const drawer = this.el.viewerData;
+      if (!drawer) return;
+      drawer.hidden = !drawer.hidden;
+      act('viewer-data').classList.toggle('toggled', !drawer.hidden);
+    });
     act('prev').addEventListener('click', () => this.nav(-1));
     act('next').addEventListener('click', () => this.nav(1));
     act('viewer-promote').addEventListener('click', () => this.promoteFromViewer());

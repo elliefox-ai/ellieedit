@@ -2643,6 +2643,17 @@ def test_stage4_viewer_image_metadata_pins():
     # so the image gets the viewport first on mobile.
     assert 'data-id="viewer-prompt"' in gallery
     assert gallery.index('<div class="stage">') < gallery.index('data-id="viewer-prompt"')
+    # Prompt/data drawer (2026-12-09): the details line + Prompt and
+    # Provenance sections are wrapped in one drawer, default COLLAPSED
+    # on every image open (openViewer calls resetViewerData; nothing is
+    # persisted), toggled by the ℹ️ Data control in the viewer bar.
+    assert '<div class="gal-vdata" data-id="viewer-data" hidden>' in gallery
+    assert 'data-act="viewer-data"' in gallery
+    assert "viewerData: panel.querySelector('[data-id=\"viewer-data\"]')," in gallery
+    assert "this.resetViewerData();    // the Prompt/data drawer starts collapsed on every image" in gallery
+    assert gallery.index("resetViewerData() {") < gallery.index("updateViewerName(item)")
+    assert "drawer.hidden = !drawer.hidden;" in gallery
+    assert ".gal-viewer .gal-vdata[hidden] { display: none; }" in gallery
     assert "viewerPrompt: panel.querySelector('[data-id=\"viewer-prompt\"]')," in gallery
     assert "this.loadViewerPrompt(it);" in gallery
     assert "async loadViewerPrompt(item) {" in gallery
