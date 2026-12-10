@@ -29,6 +29,32 @@ export function sizeFor(aspect, idx) {
 // Optional fields (steps, input_image, size_idx) pass through untouched as
 // soon as the form emits them — presets never need a
 // migration when the form grows.
+// Exact preset match for a recorded resolution: the (aspect, idx) whose
+// dims EQUAL the record — restore must reproduce the render, not a lookalike.
+// null when no preset matches (non-preset dims -> caller keeps a custom size).
+export function matchSize(w, h) {
+  for (const a of ASPECTS) {
+    const list = SIZES[a];
+    for (let i = 0; i < list.length; i++) {
+      if (list[i][0] === w && list[i][1] === h) return { aspect: a, idx: i };
+    }
+  }
+  return null;
+}
+
+// Nearest aspect for non-preset dims: the aspect whose preset ratio is
+// closest to the record's (log distance, so 16:9 vs 9:16 don't alias).
+export function nearestAspect(w, h) {
+  const ratio = (Number(w) > 0 && Number(h) > 0) ? Number(w) / Number(h) : 1;
+  let best = 'landscape', bestD = Infinity;
+  for (const a of ASPECTS) {
+    const [pw, ph] = SIZES[a][0];
+    const d = Math.abs(Math.log(ratio / (pw / ph)));
+    if (d < bestD) { bestD = d; best = a; }
+  }
+  return best;
+}
+
 export function normalizeState(raw) {
   const r = raw && typeof raw === 'object' ? raw : {};
   const num = v => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
@@ -45,6 +71,13 @@ export function normalizeState(raw) {
   };
   if (num(r.steps) !== null) out.steps = num(r.steps);
   if (num(r.size_idx) !== null) out.size_idx = Math.min(3, Math.max(0, Math.trunc(num(r.size_idx))));
+  // Recorded resolution (2026-12-09 restore-resolution): provenance records
+  // carry the render's actual width×height. Optional pass-through — states
+  // without them (old presets, _last) keep the exact old shape.
+  if (num(r.width) !== null && num(r.height) !== null) {
+    out.width = Math.trunc(num(r.width));
+    out.height = Math.trunc(num(r.height));
+  }
   if (typeof r.input_image === 'string' && r.input_image) out.input_image = r.input_image;
   // Second reference + Scale toggle (2026-12-03): optional pass-through.
   // input_image2 is reference 2's ComfyUI input name (a recipe field);

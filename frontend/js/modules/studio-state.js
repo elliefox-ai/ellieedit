@@ -47,6 +47,25 @@ export function recipeFromRecord(record) {
   return usable ? r : null;
 }
 
+// Restore report (2026-12-09): one-line summary of what a settings restore
+// applied and what it could not. Pure — node-testable. `missing` lists
+// recipe fields the caller proved unusable (e.g. fetch-checked input_image).
+// width/height absent -> simply omitted, never a failure (preset states).
+// seed null -> stated as random, not recorded — also not a failure.
+export function restoreReport(recipe, missing = []) {
+  const parts = [];
+  if (recipe.prompt) parts.push('prompt');
+  if (recipe.seed != null) parts.push(`seed ${recipe.seed}`);
+  else parts.push('seed: random (not recorded)');
+  if (recipe.width != null && recipe.height != null) parts.push(`${recipe.width}×${recipe.height}`);
+  if (Array.isArray(recipe.loras) && recipe.loras.length) {
+    parts.push(`${recipe.loras.length} LoRA${recipe.loras.length === 1 ? '' : 's'}`);
+  }
+  const line = parts.length ? `Restored: ${parts.join(', ')}` : 'Settings restored';
+  if (missing.length) return `${line} · couldn't apply: ${missing.join(', ')}`;
+  return line;
+}
+
 export const WORKING_STORAGE_KEY = 'ellieedit.studio.working';
 
 // Build the jailed gallery file URL from a stored rel path (same shape as
