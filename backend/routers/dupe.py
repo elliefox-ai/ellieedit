@@ -20,7 +20,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import threading
 import time
@@ -1447,27 +1446,6 @@ def post_verdict(fid: str, body: VerdictBody):
             "proposal": proposal_out}
 
 
-def _sha256_of(p: Path) -> str:
-    h = hashlib.sha256()
-    with p.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def _unique_target(dst_dir: Path, name: str) -> Path:
-    """dst_dir/name, or name-1.ext / name-2.ext ... on collision."""
-    cand = dst_dir / name
-    if not cand.exists():
-        return cand
-    stem, ext = os.path.splitext(name)
-    for i in range(1, 1000):
-        cand = dst_dir / f"{stem}-{i}{ext}"
-        if not cand.exists():
-            return cand
-    raise HTTPException(409, "no free target name after 1000 collision suffixes")
-
-
 def _apply_proposal(fid: str, fam: dict, move_into_family: bool) -> dict:
     """Materialise THIS ruled proposal immediately and report what happened.
     Never raises for expected outcomes — failures come back as
@@ -1516,43 +1494,27 @@ def _move_proposal_files(fid: str, prop: dict, merged: dict) -> dict:
     sha256 verified identical after the move, jail-checked into DUPE_ROOT,
     merged-family paths + index first_member updated to the new
     root-relative location, and the move recorded as an appended ledger
-    note (append-only — existing records are never rewritten)."""
+    note (append-only — existing records are never rewritten).
+
+    Migrated to route through the unified media_io module (2026-12-09):
+    media_io.move provides the -N collision suffix, sha256 verification,
+    jail-check, family/index re-pointing (sidecar adapter), and the
+    appended ledger note — the response shape is unchanged."""
     members = merged.get("members", [])
     if not members:
         return {"success": False, "error": "merged family has no members"}
     target_dir = Path(_ce_abs(members[0])).parent
-    moved, errors = [], []
-    new_paths = {m.get("path", ""): None for m in members}   # placeholder
-    new_paths = {}
-    for m in prop.get("members", []):
-        src = Path(_ce_abs(m))
-        try:
-            src.resolve().relative_to(DUPE_ROOT.resolve())
-        except ValueError:
-            errors.append(f"outside dupe root, not moved: {m.get('path', '')}")
-            continue
-        if not src.is_file():
-            errors.append(f"missing on disk, not moved: {m.get('path', '')}")
-            continue
-        before = _sha256_of(src)
-        dst = _unique_target(target_dir, src.name)
-        try:
-            shutil.move(str(src), str(dst))
-        except OSError as e:
-            errors.append(f"move failed: {m.get('path', '')}: {e}")
-            continue
-        if _sha256_of(dst) != before:
-            errors.append(f"hash changed after move: {dst.name} — left in place")
-            continue
-        rel = str(dst.resolve().relative_to(DUPE_ROOT.resolve()))
-        moved.append({"from": m.get("path", ""), "to": rel})
-        new_paths[m.get("path", "")] = rel
-    if moved:
-        _rewrite_moved_paths(merged, new_paths)
-        _log_move_note(fid, moved)
+    from backend.media_io import move as mio_move
+    res = mio_move([(m.get("path", ""), _ce_abs(m))
+                    for m in prop.get("members", [])],
+                   target_dir, jail=DUPE_ROOT,
+                   context={"note_label": "proposal file moved",
+                            "family": fid})
+    moved = [{"from": mv["from_rel"], "to": mv["to_rel"]}
+             for mv in res["moved"]]
     out = {"moved": moved}
-    if errors:
-        out["move_errors"] = errors
+    if res["errors"]:
+        out["move_errors"] = res["errors"]
         out["success"] = bool(moved)
     return out
 
@@ -1561,48 +1523,6 @@ def _ce_abs(m: dict) -> str:
     """Absolute path of a family member dict (abs_path or root-relative path)."""
     from backend.cluster_engine import _abs_of
     return _abs_of(m, DUPE_ROOT)
-
-
-def _rewrite_moved_paths(merged: dict, new_paths: dict) -> None:
-    """Point the freshly-written merged family (file + index row) at the
-    post-move root-relative member paths."""
-    changed = False
-    for m in merged.get("members", []):
-        rel = new_paths.get(m.get("path", ""))
-        if rel:
-            m["path"] = rel
-            m["abs_path"] = rel
-            changed = True
-    if not changed:
-        return
-    if merged.get("members"):
-        merged["first_member"] = merged["members"][0].get("path", "")
-    p = DUPE_DATA / "families" / f"{merged['id']}.json"
-    tmp = p.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(merged, indent=1))
-    tmp.replace(p)
-    try:
-        idx = json.loads((DUPE_DATA / "index.json").read_text())
-        for row in idx.get("families", []):
-            if row.get("id") == merged["id"]:
-                row["first_member"] = merged.get("first_member", row.get("first_member", ""))
-        itmp = DUPE_DATA / "index.json.tmp"
-        itmp.write_text(json.dumps(idx, indent=1))
-        itmp.replace(DUPE_DATA / "index.json")
-    except (OSError, json.JSONDecodeError):
-        log.warning("index first_member refresh failed for %s", merged["id"])
-
-
-def _log_move_note(fid: str, moved: list[dict]) -> None:
-    """Append an audit note to the ledger recording the file move.
-    Append-only: existing ledger records are never rewritten."""
-    note = "proposal file moved: " + "; ".join(
-        f"{mv['from']} -> {mv['to']}" for mv in moved)
-    entry = {"ts": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
-             "family": fid, "members": {}, "note": note[:500]}
-    LEDGER.parent.mkdir(parents=True, exist_ok=True)
-    with LEDGER.open("a") as fh:
-        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
 class SendBody(BaseModel):
