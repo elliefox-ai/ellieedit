@@ -680,6 +680,10 @@ registerModule({
         draft.picks = draft.picks.filter(p => p !== path);
       }
       persistDraft();
+      // FaceCycle button re-sync (2026-12-10): every verdict mutation can
+      // flip the accepted-set — the send button must re-evaluate with it,
+      // not only on family entry.
+      updateFacecycleBtn();
     }
     let surveyFocus = 0;       // keyboard-highlighted cell index in survey grid
     // signal-conflict surfacing (2026-10-08d)
