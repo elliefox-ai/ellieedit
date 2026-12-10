@@ -1882,10 +1882,15 @@ registerModule({
           paint();   // deferral is not a resolution — never auto-advance
         };
         oddsBtn.onclick = () => {
+          const fresh = !v;
           if (v === 'odds') { setVerdict(m.path, null); }   // un-odds
           else if (!v) { setVerdict(m.path, 'odds'); }      // odds
           trace(`zoom odds idx=${idx + 1} verdict=${verdictOf(m)}`);
-          paint();   // an exclusion is not a resolution — never auto-advance
+          // an exclusion IS a resolution (2026-12-10): it participates in
+          // member-level auto-advance exactly like Keep/Reject. Defer
+          // remains the only verdict that stays put.
+          if (fresh && autoAdvanceOn()) advance();
+          else paint();
         };
         dots.innerHTML = '';
         list.forEach((mm, i) => {
