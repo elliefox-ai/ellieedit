@@ -165,3 +165,37 @@ test('dupe.js commitAndNext: silent-return guards now report', () => {
   assert.match(src, /nothing to commit — no family open/);
   assert.match(src, /family already committed — open the next one/);
 });
+
+// ── meld-save auto-advance (2026-12-10) ─────────────────────────────
+test('dupe.js meld-saved fully-resolved path auto-advances like Commit & next', () => {
+  const src = readFileSync(new URL('../../frontend/js/modules/dupe.js', import.meta.url), 'utf8');
+  assert.match(src, /function advanceToNextFamily\(fid\)/);
+  // Fully-resolved branch: committed flash (~800ms) then the shared helper.
+  assert.match(src, /advanceToNextFamily\(sfid\)/);
+  assert.match(src, /✓ committed — family cleared/);
+});
+
+test('dupe.js commitAndNext delegates its advance to the shared helper', () => {
+  const src = readFileSync(new URL('../../frontend/js/modules/dupe.js', import.meta.url), 'utf8');
+  assert.match(src, /await advanceToNextFamily\(fid\)/);
+});
+
+test('dupe.js advance helper skips the committed family + session-deferred ones', () => {
+  const src = readFileSync(new URL('../../frontend/js/modules/dupe.js', import.meta.url), 'utf8');
+  assert.match(src, /it\.id !== fid && !deferredFamilies\.has\(it\.id\)/);
+  assert.match(src, /no more unresolved families/);
+});
+
+test('dupe.js advance helper staleness guard: navigated away → safe no-op', () => {
+  const src = readFileSync(new URL('../../frontend/js/modules/dupe.js', import.meta.url), 'utf8');
+  assert.match(src, /if \(!current \|\| current\.id !== fid\) return;/);
+});
+
+test('dupe.js meld-saved commit-owed branch stays on the working view (no auto-advance)', () => {
+  const src = readFileSync(new URL('../../frontend/js/modules/dupe.js', import.meta.url), 'utf8');
+  // The commit-owed job line must appear, and the auto-advance call must
+  // live only in the fully-resolved branch (guard: sfid helper call site).
+  assert.match(src, /meld saved — rejects still need Commit & next/);
+  const autoSites = [...src.matchAll(/advanceToNextFamily\(sfid\)/g)].length;
+  assert.equal(autoSites, 1);
+});
