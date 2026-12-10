@@ -394,6 +394,7 @@ registerModule({
         <button class="ee-btn back" id="dupe-back">← Return to families</button>
         <input class="dupe-note" id="dupe-note" placeholder="note (optional)">
         <button class="ee-btn" id="dupe-facecycle" title="send the ACCEPTED members to FaceCycle">→ FaceCycle</button>
+        <button class="ee-btn" id="dupe-facecycle-go" title="send the accepted members AND open them together in FaceCycle (default diff bar in place)">⇥ Send-and-go</button>
         <button class="ee-btn primary" id="dupe-commit">Commit &amp; next family ›</button>
       </div>
     </div>`;
@@ -412,6 +413,7 @@ registerModule({
       note: panel.querySelector('#dupe-note'),
       commit: panel.querySelector('#dupe-commit'),
       facecycle: panel.querySelector('#dupe-facecycle'),
+      facecycleGo: panel.querySelector('#dupe-facecycle-go'),
       seg: [...panel.querySelectorAll('#dupe-viewseg .seg-btn')],
     };
     let viewMode = 'families';   // 'families' | 'dates' (inc.3: pure regrouping)
@@ -596,6 +598,16 @@ registerModule({
       zb.disabled = st.disabled;
       zb.title = facecycleTitle(st);
     }
+    function paintGoFacecycle(st) {
+      // send-and-go mirror (2026-12-10): same shared state, visible LABEL
+      // (tablet has no hover) — the go variant additionally navigates.
+      if (!el.facecycleGo) return;
+      if (!current || committed) { el.facecycleGo.style.display = 'none'; return; }
+      el.facecycleGo.style.display = '';
+      el.facecycleGo.textContent = `⇥ ${st.label}`;
+      el.facecycleGo.disabled = st.disabled;
+      el.facecycleGo.title = facecycleTitle(st) + ' — then opens them together in FaceCycle';
+    }
     function updateFacecycleBtn() {
       if (!el.facecycle) return;
       if (!current || committed) { el.facecycle.style.display = 'none'; return; }
@@ -605,6 +617,7 @@ registerModule({
       el.facecycle.disabled = st.disabled;
       el.facecycle.title = facecycleTitle(st);
       paintZoomFacecycle(st);
+      paintGoFacecycle(st);
     }
     // Committed-view indicator (2026-12-10): the send button hides on
     // commit — the committed screen still says whether the members carry
@@ -636,7 +649,7 @@ registerModule({
         paintCommittedFacecycle();
       }).catch(() => {});   // tags are advisory chrome — never block the review
     }
-    function sendFacecycle() {
+    function sendFacecycle(go = false) {
       if (!current || committed) return;
       // selection is the fallback source (2026-12-09): accepted verdicts
       // win when present; otherwise the current multi-select gets sent.
@@ -663,9 +676,32 @@ registerModule({
                           : `${paths.length} accepted files — FaceCycle tag removed`), 'ok');
         if (d.failed && d.failed.length)
           job(`could not tag: ${d.failed.join(', ')}`, 'err');
+        // Send-and-go (2026-12-10): on a fresh tag (never on the untag
+        // toggle), hand the SAME set to FaceCycle through the survey-meld
+        // handoff path — doMeldHandoff's exact event shape: activate the
+        // tab first (the handoff listener ignores inactive panels), then
+        // the multi-image payload with meld context so the default diff
+        // bar (Save back / Cancel / Pre-seed Δ) is in place on arrival.
+        if (go && on) {
+          const familyId = current.id;
+          window.dispatchEvent(new CustomEvent('ellieedit:activate',
+            { detail: { name: 'facecycle' } }));
+          window.dispatchEvent(new CustomEvent('ellieedit:facecycle-handoff', {
+            detail: {
+              urls: paths.map(p => `/api/dupe/file?path=${encodeURIComponent(p)}`),
+              names: paths.map(p => {
+                const m = current.members.find(mm => mm.path === p);
+                return (m && m.name) || p.split('/').pop();
+              }),
+              meld: { family: familyId, members: paths },
+              provenance: { kind: 'dupe', family: familyId, paths },
+            },
+          }));
+        }
       }).catch(e => job(`facecycle send failed: ${e.message}`, 'err'));
     }
-    el.facecycle.addEventListener('click', () => sendFacecycle());
+    el.facecycle.addEventListener('click', () => sendFacecycle(false));
+    if (el.facecycleGo) el.facecycleGo.addEventListener('click', () => sendFacecycle(true));
     // Single choke point for draft verdict mutations: mutate the draft
     // (optimistic UI) and persist the cumulative map immediately.
     // verdict null = un-mark. Keeps draft.picks in sync for kept marks.

@@ -9,7 +9,7 @@ import { makeGenLayer, stepRing, followRegion, pickRepaintTarget, isRemaskable, 
 import { divergenceMask } from './meld-divergence.js';
 import {} from './facecycle-sheets.js'; // controller retired 2026-10-16f (sheets → drawers); module kept for its tests
 import { registerModule } from '../shell.js';
-import { badgeText, clearedMessage, EMPTY_TEXT, groupModel, handoffDetail, thumbUrl } from './facecycle-queue.js';
+import { badgeText, clearedMessage, EMPTY_TEXT, groupHandoffDetail, groupModel, handoffDetail, thumbUrl } from './facecycle-queue.js';
 import { isTypingTarget } from '../key-guards.js';
 import { CanvasStack, drawFeatheredSource } from '../components/canvas-stack.js';
 import { JobPanel } from '../components/jobpanel.js';
@@ -495,9 +495,21 @@ export class FaceCycle {
       const grp = document.createElement('div');
       grp.className = 'qgroup';
       if (g.family) {
-        const fid = document.createElement('div');
-        fid.className = 'fid';
-        fid.textContent = `family ${g.family} · ${g.items.length}`;
+        const fid = document.createElement('button');
+        fid.className = 'fid fid-go';
+        fid.type = 'button';
+        fid.textContent = `▸ family ${g.family} · ${g.items.length} — load all`;
+        fid.title = 'open the whole family in FaceCycle together (default diff bar in place)';
+        fid.style.cssText = 'display:block;width:100%;text-align:left;background:none;border:none;cursor:pointer;min-height:44px;padding:4px 0;';
+        // Group activation (2026-12-10 send-and-go): the WHOLE tagged group
+        // enters FaceCycle at once through the same handoff path the single
+        // item uses — multi-image payload with meld context, one resetAll.
+        fid.addEventListener('click', () => {
+          const detail = groupHandoffDetail(g);
+          if (detail) window.dispatchEvent(new CustomEvent('ellieedit:facecycle-handoff', { detail }));
+          this.el.queueDrawer.hidden = true;
+          pq('[data-act="toggle-queue"]').setAttribute('aria-expanded', 'false');
+        });
         grp.appendChild(fid);
       }
       const row = document.createElement('div');
