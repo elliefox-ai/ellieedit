@@ -337,6 +337,105 @@ def test_verdict_backslash_paths_normalized(env, client):
     assert r.json()["state"] == "resolved"
 
 
+# ------------------------------------------------------------- mass-resolve
+
+def test_bulk_resolve_odds_dissolves(env, client):
+    """Bulk Odds: one ledger entry per family, every member odds, the
+    families leave the unresolved queue (odds-only entry = resolved)."""
+    root, _, tmp = env
+    r = client.post("/api/dupe/bulk-resolve", json={
+        "family_ids": ["fam-aaaaaaaaaaaa", "fam-cccccccccccc"],
+        "verdict": "odds"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["resolved"] == ["fam-aaaaaaaaaaaa", "fam-cccccccccccc"]
+    assert body["failed"] == []
+    entries = [json.loads(x) for x in
+               (tmp / "verdicts.jsonl").read_text().strip().split("\n")]
+    assert len(entries) == 2
+    for e in entries:
+        assert set(e["members"].values()) == {"odds"}
+        assert set(e["members"]) == {"a.png", "b.png", "sub/c.png"}
+        assert e["note"] == "mass-resolve"
+    lst = client.get("/api/dupe/families?state=unresolved").json()
+    assert [i["id"] for i in lst["items"]] == ["fam-bbbbbbbbbbbb"]
+    assert lst["counts"] == {"unresolved": 1, "resolved": 2}
+
+
+def test_bulk_resolve_approve_affirms(env, client):
+    """Bulk Approve: every member kept, family committed/resolved."""
+    root, _, tmp = env
+    r = client.post("/api/dupe/bulk-resolve", json={
+        "family_ids": ["fam-aaaaaaaaaaaa"], "verdict": "approve"})
+    assert r.status_code == 200
+    assert r.json()["resolved"] == ["fam-aaaaaaaaaaaa"]
+    e = json.loads((tmp / "verdicts.jsonl").read_text().strip())
+    assert set(e["members"].values()) == {"kept"}
+    d = client.get("/api/dupe/families/fam-aaaaaaaaaaaa").json()
+    assert d["state"] == "resolved"
+    assert set(d["verdict"].values()) == {"kept"}
+
+
+def test_bulk_resolve_partial_failure_reported(env, client):
+    """Unknown / already-resolved / bad ids are reported per family;
+    the resolvable remainder still lands — never silent partial."""
+    root, _, tmp = env
+    client.post("/api/dupe/families/fam-bbbbbbbbbbbb/verdict",
+                json={"members": {"d.png": "kept"}})
+    r = client.post("/api/dupe/bulk-resolve", json={
+        "family_ids": ["fam-aaaaaaaaaaaa", "fam-000000000000",
+                       "fam-bbbbbbbbbbbb", "nope"],
+        "verdict": "odds"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["resolved"] == ["fam-aaaaaaaaaaaa"]
+    reasons = {f["id"]: f["reason"] for f in body["failed"]}
+    assert reasons == {"fam-000000000000": "unknown family",
+                       "fam-bbbbbbbbbbbb": "already resolved",
+                       "nope": "bad family id"}
+    # exactly the pre-existing entry + the one bulk entry in the ledger
+    entries = (tmp / "verdicts.jsonl").read_text().strip().split("\n")
+    assert len(entries) == 2
+
+
+def test_bulk_resolve_validation(env, client):
+    assert client.post("/api/dupe/bulk-resolve", json={
+        "family_ids": [], "verdict": "odds"}).status_code == 400
+    assert client.post("/api/dupe/bulk-resolve", json={
+        "family_ids": ["fam-aaaaaaaaaaaa"],
+        "verdict": "reject"}).status_code == 400
+    assert client.post("/api/dupe/bulk-resolve", json={
+        "family_ids": ["fam-aaaaaaaaaaaa"] * (dupe_mod.BULK_RESOLVE_MAX + 1),
+        "verdict": "odds"}).status_code == 400
+    assert not dupe_mod.LEDGER.exists()
+
+
+def test_bulk_resolve_dedupes_ids(env, client):
+    root, _, tmp = env
+    r = client.post("/api/dupe/bulk-resolve", json={
+        "family_ids": ["fam-aaaaaaaaaaaa", "fam-aaaaaaaaaaaa"],
+        "verdict": "approve"})
+    assert r.json()["resolved"] == ["fam-aaaaaaaaaaaa"]
+    assert len((tmp / "verdicts.jsonl").read_text().strip().split("\n")) == 1
+
+
+def test_bulk_resolve_proposals_excluded(env, client):
+    """Proposal families are ruled individually — bulk refuses them."""
+    root, _, tmp = env
+    fam_path = dupe_mod.DUPE_DATA / "families" / "fam-cccccccccccc.json"
+    fam = json.loads(fam_path.read_text())
+    fam["proposed_merge"] = {"target_family": "fam-aaaaaaaaaaaa"}
+    fam_path.write_text(json.dumps(fam))
+    r = client.post("/api/dupe/bulk-resolve", json={
+        "family_ids": ["fam-cccccccccccc"], "verdict": "odds"})
+    assert r.status_code == 200
+    assert r.json()["resolved"] == []
+    assert r.json()["failed"] == [
+        {"id": "fam-cccccccccccc",
+         "reason": "proposal families are ruled individually"}]
+    assert not dupe_mod.LEDGER.exists()
+
+
 # ------------------------------------------------------------ send-to-pending
 
 def test_send_to_pending_dedupe_and_missing(env, client):

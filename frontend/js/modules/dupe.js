@@ -74,6 +74,29 @@ registerModule({
                   padding:10px; cursor:pointer; }
       .fam-card:hover { border-color:#4a4a6c; }
       .fam-card.resolved { opacity:0.65; border-color:#3a3a55; }
+      /* Mass-resolve mode (2026-12-11): listing-level bulk triage —
+         cards select instead of opening; selection must be unmistakable. */
+      .fam-card { position:relative; }
+      .fam-card.mass-selected { border-color:#e8c37a;
+                                box-shadow:0 0 0 2px #e8c37a; }
+      .fam-card.mass-ineligible { opacity:0.45; cursor:default; }
+      .fam-check { display:none; position:absolute; top:6px; right:6px; z-index:2;
+                   width:28px; height:28px; border-radius:50%;
+                   background:#e8c37a; color:#1d1d33; font-weight:700;
+                   align-items:center; justify-content:center; }
+      .fam-card.mass-selected .fam-check { display:flex; }
+      .fam-list.mass-mode .fam-strip { flex-wrap:wrap; }
+      .fam-list.mass-mode .fam-strip img { flex:1 1 30%; width:auto; }
+      .fam-more { flex:1 1 30%; display:flex; align-items:center;
+                  justify-content:center; height:90px; border-radius:4px;
+                  background:#1d1d33; color:#b0b0d0; font-size:12px; }
+      #dupe-mass-toggle.active { background:#5b4a8a; border-color:#7a6aaa; color:#fff; }
+      #dupe-mass-bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap;
+                       padding:8px 12px; border-top:1px solid #2a2a44;
+                       background:#1d1d33; flex-shrink:0; }
+      #dupe-mass-bar .ee-btn { min-height:44px; }
+      #dupe-mass-count { font-weight:700; color:#e8c37a; }
+      #dupe-mass-bar .mass-note { font-size:11px; color:#8a8aaa; }
       .fam-strip { display:flex; gap:4px; margin:6px 0; }
       .fam-strip img { width:25%; height:90px; object-fit:cover; border-radius:4px;
                        background:#0f0f1a; flex:1; min-width:0; }
@@ -123,6 +146,10 @@ registerModule({
          is open (the .fam-list.open marker), so they can't push the detail
          out of the iPad viewport (2026-10-08n). */
       .fam-list.open ~ .dupe-count { display:none; }
+      /* Load more carries an inline display:flex from listing render, so
+         the sibling rule needs !important to actually hide it in detail
+         (Phase A, 2026-12-11: it pushed the count line below the fold). */
+      .fam-list.open ~ .dupe-more { display:none !important; }
       .ss-header { display:flex; gap:10px; align-items:center; flex-wrap:wrap;
                    padding:8px 12px; border-bottom:1px solid #2a2a44; flex-shrink:0;
                    font-size:12px; color:#8a8aaa; }
@@ -252,20 +279,34 @@ registerModule({
       .ss-cell img { width:100%; height:110px; object-fit:cover; background:#0f0f1a; display:block; }
       .ss-cell .nm { font-size:9px; color:#8a8aaa; padding:2px 4px; white-space:nowrap;
                      overflow:hidden; text-overflow:ellipsis; }
+      /* Phase A containment (2026-12-11): clip the stage like the
+         Gallery/Library stages do, and give the stage images a definite
+         box — a pinch-scaled image must crop at the stage edge, never
+         paint over the top bar / count line or bury Reset. */
       .ss-focus { flex:1; min-height:0; display:flex; align-items:center;
-                  justify-content:center; position:relative; touch-action:none; }
-      .ss-focus img { max-width:100%; max-height:100%; object-fit:contain; pointer-events:none; }
+                  justify-content:center; position:relative; touch-action:none;
+                  overflow:hidden; }
+      .ss-focus > img { width:100%; height:100%; min-width:0; min-height:0;
+                        object-fit:contain; pointer-events:none; }
       .ss-focus .dots { position:absolute; bottom:10px; left:50%; transform:translateX(-50%);
-                        display:flex; gap:4px; }
+                        display:flex; gap:4px; z-index:6; }
+      #ss-zoom-pos { flex:1 1 auto; min-width:0; overflow:hidden;
+                     text-overflow:ellipsis; white-space:nowrap; }
+      .ss-zoom-reset-chip { position:absolute; left:8px; bottom:8px; z-index:7;
+        min-height:44px; border-radius:10px; border:1px solid #4a4a6c;
+        background:rgba(29,29,51,0.92); color:#d4d4e0; cursor:pointer;
+        touch-action:manipulation; }
       /* zoom view filter (2026-10-08j re-scope) */
       .zoom-mode-btn.active { background:#5b4a8a; border-color:#7a6aaa; color:#fff; }
       .zoom-empty-hint { color:#8a8aaa; font-size:13px; text-align:center;
                          padding:20px; }
       .ss-focus .dots .ss-dot { width:14px; height:14px; }
-      .ss-focus-tools { position:absolute; top:8px; right:8px; display:flex; gap:6px; }
+      .ss-focus-tools { position:absolute; top:8px; right:8px; display:flex; gap:6px;
+                        z-index:6; }
       .ss-nav { position:absolute; top:0; bottom:0; width:64px; display:flex; align-items:center;
                 justify-content:center; font-size:26px; color:#8a8aaa; cursor:pointer;
-                background:transparent; border:none; min-width:44px; min-height:44px; }
+                background:transparent; border:none; min-width:44px; min-height:44px;
+                z-index:6; }
       .ss-nav.prev { left:0; } .ss-nav.next { right:0; }
       .ss-committed { flex:1; display:flex; flex-direction:column; align-items:center;
                       justify-content:center; gap:12px; padding:20px; }
@@ -390,6 +431,8 @@ registerModule({
         <span class="seg" id="dupe-viewseg" title="browse the same queue by family or by date">
           <span class="seg-btn active" data-v="families">Families</span><span class="seg-btn" data-v="dates">Dates</span>
         </span>
+        <button class="ee-btn" id="dupe-mass-toggle" aria-pressed="false"
+          title="mass-resolve: select whole families on this screen, then submit them all Odd or Approve">☑ Mass resolve</button>
         <span class="status" id="dupe-status"></span>
       </div>
       <div class="dupe-scroll" id="dupe-scroll">
@@ -399,6 +442,14 @@ registerModule({
           <button class="ee-btn" id="dupe-loadmore">Load more</button>
         </div>
         <div class="dupe-detail" id="dupe-detail"></div>
+      </div>
+      <div id="dupe-mass-bar" style="display:none">
+        <span id="dupe-mass-count">0 selected</span>
+        <button class="ee-btn ss-odds" id="dupe-mass-odds">◑ Mark Odd</button>
+        <button class="ee-btn primary" id="dupe-mass-approve">✓ Approve</button>
+        <button class="ee-btn" id="dupe-mass-clear">Clear selection</button>
+        <button class="ee-btn" id="dupe-mass-exit">Exit mode</button>
+        <span class="mass-note">click families to select · shift-click for a range</span>
       </div>
       <div class="dupe-bottom" id="dupe-bottom" style="display:none">
         <button class="ee-btn back" id="dupe-back">← Return to families</button>
@@ -425,8 +476,21 @@ registerModule({
       facecycle: panel.querySelector('#dupe-facecycle'),
       facecycleGo: panel.querySelector('#dupe-facecycle-go'),
       seg: [...panel.querySelectorAll('#dupe-viewseg .seg-btn')],
+      massToggle: panel.querySelector('#dupe-mass-toggle'),
+      massBar: panel.querySelector('#dupe-mass-bar'),
+      massCount: panel.querySelector('#dupe-mass-count'),
+      massOdds: panel.querySelector('#dupe-mass-odds'),
+      massApprove: panel.querySelector('#dupe-mass-approve'),
+      massClear: panel.querySelector('#dupe-mass-clear'),
+      massExit: panel.querySelector('#dupe-mass-exit'),
     };
     let viewMode = 'families';   // 'families' | 'dates' (inc.3: pure regrouping)
+    // Mass-resolve mode (2026-12-11): listing-level bulk triage. The
+    // family is the unit; selection is by family id (grouping-agnostic).
+    let massMode = false;
+    let massSel = new Set();     // selected family ids
+    let massAnchor = null;       // shift-click range anchor (family id)
+    let massBusy = false;        // a bulk submit is in flight
     let shownItems = [];         // rows currently listed (re-grouped by Dates)
     let lastListData = null;
     let filter = 'unresolved';
@@ -906,9 +970,124 @@ registerModule({
       }
     }
 
+    // ── MASS-RESOLVE MODE (2026-12-11) ────────────────────────────────
+    // Listing-level bulk triage: click-click-click whole families on the
+    // overview, one submit as all Odd (dissolve) or Approve (affirm).
+    // Guardrails: only unresolved, non-proposal families are selectable;
+    // the mode itself is disabled in Committed and Proposals views
+    // (proposal ruling has different semantics). Submit always confirms
+    // with a count — Odds-ruled images never re-pool, so no silent bulk.
+    function massFilterEligible() {
+      return filter !== 'resolved' && filter !== 'proposals';
+    }
+    function massEligible(f) {
+      return massMode && f.state === 'unresolved' && !f.proposed_merge;
+    }
+    function paintMass() {
+      el.massToggle.disabled = !massFilterEligible() || !!current;
+      el.massToggle.classList.toggle('active', massMode);
+      el.massToggle.setAttribute('aria-pressed', massMode ? 'true' : 'false');
+      el.massBar.style.display = massMode && !current ? 'flex' : 'none';
+      el.massCount.textContent = `${massSel.size} selected`;
+      const dis = !massSel.size || massBusy;
+      el.massOdds.disabled = dis;
+      el.massApprove.disabled = dis;
+      el.massClear.disabled = dis;
+    }
+    function paintMassSelection() {
+      el.list.querySelectorAll('.fam-card[data-fid]').forEach(card => {
+        card.classList.toggle('mass-selected', massSel.has(card.dataset.fid));
+      });
+    }
+    function setMassMode(on) {
+      if (on && !massFilterEligible()) return;
+      massMode = on;
+      if (!on) { massSel.clear(); massAnchor = null; }
+      if (lastListData && !current)
+        renderCards(shownItems.slice(), lastListData, false);
+      paintMass();
+    }
+    function toggleMassCard(f, e) {
+      if (!massEligible(f)) return;
+      const target = !massSel.has(f.id);
+      if (e.shiftKey && massAnchor && massAnchor !== f.id) {
+        // range in VISUAL order (Dates regroups the same rows)
+        const visual = viewMode === 'dates'
+          ? groupByDate(shownItems).flatMap(g => g.items)
+          : shownItems;
+        const a = visual.findIndex(x => x.id === massAnchor);
+        const b = visual.findIndex(x => x.id === f.id);
+        if (a >= 0 && b >= 0) {
+          for (const x of visual.slice(Math.min(a, b), Math.max(a, b) + 1)) {
+            if (!massEligible(x)) continue;
+            if (target) massSel.add(x.id); else massSel.delete(x.id);
+          }
+        } else if (target) massSel.add(f.id); else massSel.delete(f.id);
+      } else if (target) massSel.add(f.id);
+      else massSel.delete(f.id);
+      massAnchor = f.id;
+      paintMassSelection();
+      paintMass();
+    }
+    async function submitMass(verdict) {
+      if (!massMode || massBusy || !massSel.size || current) return;
+      const ids = [...massSel];
+      if (ids.length > 200) {
+        job(`mass-resolve: ${ids.length} selected — max 200 per submit`, 'err');
+        return;
+      }
+      const noun = ids.length === 1 ? 'family' : 'families';
+      const label = verdict === 'odds'
+        ? `Mark ${ids.length} ${noun} Odd?`
+        : `Approve ${ids.length} ${noun}?`;
+      const warn = verdict === 'odds'
+        ? '\n\nOdds-ruled images never re-pool in future scans.' : '';
+      if (!confirm(label + warn)) return;
+      massBusy = true;
+      paintMass();
+      try {
+        const data = await api('/bulk-resolve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ family_ids: ids, verdict }),
+        });
+        const failed = data.failed || [];
+        // stay in mode for the next batch; failures stay selected
+        massSel = new Set(failed.map(x => x.id));
+        massAnchor = null;
+        listDirty = true;
+        const msg = failed.length
+          ? [`mass-resolve: ${data.resolved.length} resolved · ` +
+             `${failed.length} failed — ` +
+             failed.map(x => `${x.id} (${x.reason})`).join(', '), 'err']
+          : [`mass-resolve: ${data.resolved.length} ${noun} ` +
+             `${verdict === 'odds' ? 'marked Odd' : 'approved'}`, 'ok'];
+        await renderList();
+        job(msg[0], msg[1]);   // after renderList, which clears the job line
+      } catch (err) {
+        job(`mass-resolve failed: ${err.message} — selection kept`, 'err');
+      } finally {
+        massBusy = false;
+        paintMass();
+      }
+    }
+    el.massToggle.addEventListener('click', () => setMassMode(!massMode));
+    el.massExit.addEventListener('click', () => setMassMode(false));
+    el.massClear.addEventListener('click', () => {
+      massSel.clear(); massAnchor = null;
+      paintMassSelection(); paintMass();
+    });
+    el.massOdds.addEventListener('click', () => submitMass('odds'));
+    el.massApprove.addEventListener('click', () => submitMass('approve'));
+
     // ─────────────────────────────── family browser (unchanged, praised) ──
     el.pills.forEach(p => p.addEventListener('click', () => {
       filter = p.dataset.f;
+      // a filter change replaces the visible set: drop the selection;
+      // Committed/Proposals cannot run the mode at all
+      massSel.clear(); massAnchor = null;
+      if (!massFilterEligible()) massMode = false;
+      paintMass();
       renderList();
     }));
     // Gallery queued a folder scan and finished: open its families here.
@@ -995,7 +1174,15 @@ registerModule({
 
     function cardFor(f) {
       const card = document.createElement('div');
-      card.className = `fam-card ${f.state === 'resolved' ? 'resolved' : ''}`;
+      card.className = `fam-card ${f.state === 'resolved' ? 'resolved' : ''}` +
+        (massMode && massEligible(f) ? ' mass-selectable' : '') +
+        (massMode && !massEligible(f) ? ' mass-ineligible' : '') +
+        (massSel.has(f.id) ? ' mass-selected' : '');
+      card.dataset.fid = f.id;
+      const check = document.createElement('span');
+      check.className = 'fam-check';
+      check.textContent = '✓';
+      card.appendChild(check);
       const strip = document.createElement('div');
       strip.className = 'fam-strip';
       for (const m of (f.members || [])) {
@@ -1005,6 +1192,16 @@ registerModule({
           img.src = m.thumb;
           strip.appendChild(img);
         }
+      }
+      // mass-resolve: all thumbnails on the card — the listing payload
+      // carries preview members (cap 6); beyond that, say so honestly
+      // instead of fetching per-family detail for the listing.
+      const extra = (f.size || 0) - (f.members || []).length;
+      if (massMode && extra > 0) {
+        const more = document.createElement('div');
+        more.className = 'fam-more';
+        more.textContent = `+${extra} more`;
+        strip.appendChild(more);
       }
       const meta = document.createElement('div');
       meta.className = 'fam-meta';
@@ -1019,7 +1216,10 @@ registerModule({
         (f.state === 'resolved' ? '<span class="verdict-tag kept">resolved</span>' : '') +
         ghostChips + proposalChip(f);
       card.append(strip, meta);
-      card.addEventListener('click', () => renderDetail(f.id));
+      card.addEventListener('click', e => {
+        if (massMode) { toggleMassCard(f, e); return; }
+        renderDetail(f.id);
+      });
       return card;
     }
 
@@ -1048,6 +1248,7 @@ registerModule({
     function renderCards(items, data, append) {
       shownItems = append ? shownItems.concat(items) : items.slice();
       lastListData = data;
+      el.list.classList.toggle('mass-mode', massMode);
       let grid = el.list.querySelector('.fam-grid');
       if (viewMode === 'dates') {
         // Dates view: same rows, regrouped by member mtime into collapsible
@@ -1089,6 +1290,7 @@ registerModule({
       const pPill = el.pills.find(p => p.dataset.f === 'proposals');
       if (pPill) pPill.textContent = pills.proposals;
       renderCountLine(shownItems.length, data);
+      paintMass();
     }
 
     async function backgroundRefresh(seq) {
@@ -1128,6 +1330,7 @@ registerModule({
       el.list.classList.remove('open');
       el.bottom.style.display = 'none';
       current = null;
+      paintMass();
       const firstPage = !nextCursor;
       if (firstPage) {
         cursor = '';
@@ -1740,7 +1943,9 @@ registerModule({
       let showingPinned = false;
       const pinImg = document.createElement('img');
       pinImg.alt = 'pinned';
-      pinImg.style.cssText = 'position:absolute;inset:0;max-width:100%;max-height:100%;object-fit:contain;pointer-events:none;display:none;';
+      // definite box, centered by object-fit exactly like the main img —
+      // max-% anchored it top-left, so flip jumped on letterboxed images.
+      pinImg.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;display:none;';
       const curBadge = document.createElement('div');
       curBadge.className = 'ss-zoom-badge';
       curBadge.textContent = 'CURRENT';
@@ -1778,6 +1983,15 @@ registerModule({
       next.className = 'ss-nav next'; next.textContent = '›';
       const tools = document.createElement('div');
       tools.className = 'ss-focus-tools';
+      // On-stage reset chip (Phase A): visible only while zoomed, above
+      // the clipped image — the top-bar Reset can no longer be buried,
+      // and this escape hatch sits where the gesture happened.
+      const resetChip = document.createElement('button');
+      resetChip.className = 'ss-zoom-reset-chip';
+      resetChip.id = 'ss-zoom-reset-chip';
+      resetChip.textContent = '⟲ Reset zoom';
+      resetChip.title = 'reset the image view (R)';
+      resetChip.style.display = 'none';
       const pickBtn = document.createElement('button');
       pickBtn.className = 'ee-btn';
       pickBtn.style.minHeight = '44px';
@@ -2065,6 +2279,7 @@ registerModule({
         const t = `translate(${viewTx}px, ${viewTy}px) scale(${viewScale})`;
         img.style.transform = t;
         pinImg.style.transform = t;
+        resetChip.style.display = viewScale > 1.001 ? '' : 'none';
       };
       const resetView = () => {
         viewScale = 1; viewTx = 0; viewTy = 0;
@@ -2073,8 +2288,19 @@ registerModule({
       };
       const clampView = () => {
         viewScale = Math.max(1, Math.min(3, viewScale));
-        const mx = (viewScale - 1) * stage.clientWidth / 2;
-        const my = (viewScale - 1) * stage.clientHeight / 2;
+        // Pan clamp from the RENDERED (letterboxed) image dims, not the
+        // stage box — the letterboxed axis used to over-pan into empty
+        // stage. Falls back to stage dims before the image loads.
+        const vis = showingPinned && pinned ? pinImg : img;
+        const sw = stage.clientWidth, sh = stage.clientHeight;
+        let rw = sw, rh = sh;
+        if (vis.naturalWidth && vis.naturalHeight && sw && sh) {
+          const fit = Math.min(sw / vis.naturalWidth, sh / vis.naturalHeight);
+          rw = vis.naturalWidth * fit;
+          rh = vis.naturalHeight * fit;
+        }
+        const mx = Math.max(0, (rw * viewScale - sw) / 2);
+        const my = Math.max(0, (rh * viewScale - sh) / 2);
         viewTx = Math.max(-mx, Math.min(mx, viewTx));
         viewTy = Math.max(-my, Math.min(my, viewTy));
       };
@@ -2086,6 +2312,7 @@ registerModule({
       resetBtn.title = 'reset the image view (R) — stays in this family';
       resetBtn.textContent = '⟲ Reset view';
       resetBtn.addEventListener('click', resetView);
+      resetChip.addEventListener('click', resetView);
       // swipe: left/right = cycle, down = dismiss, tap = flip. Pointer based,
       // touch-action:none on the stage — no page-scroll fight.
       // (2026-10-08m step 3: tap-to-pick REMOVED — tap now flips pinned/
@@ -2146,7 +2373,7 @@ registerModule({
       });
       stage.addEventListener('pointercancel', endPointer);
       stage.append(img, pinImg, curBadge, pinBadge, prev, next, dots, tools,
-        flipBtn);
+        resetChip, flipBtn);
       tools.append(pinBtn, pickBtn, rejBtn, deferBtn, oddsBtn, sourceBtn);
       top.append(back, ...modeBtns, info, twinChip, pinInfo, autoBtn, resetBtn,
         surveyBtn,
@@ -2967,6 +3194,7 @@ registerModule({
         el.list.classList.add('open');     // hide list (open = hidden)
         el.detail.classList.add('open');   // show detail
         el.bottom.style.display = 'flex';
+        paintMass();   // mass bar/toggle never ride into detail
         el.scroll.scrollTop = 0;
       // ZOOM-FIRST ENTRY (2026-10-08p): opening a family lands directly in
       // the working zoom view. The spread DOM is still built underneath as

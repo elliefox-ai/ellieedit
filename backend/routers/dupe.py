@@ -1507,6 +1507,76 @@ def post_verdict(fid: str, body: VerdictBody):
             "proposal": proposal_out}
 
 
+# Mass-resolve (2026-12-11): listing-level bulk triage. One submit rules
+# many whole families Odd (every member odds — dissolve) or Approve
+# (every member kept — affirm). Semantics mirror post_verdict exactly:
+# one append-only ledger entry per family, same shape, state derived by
+# _family_state; neither verdict deletes files, so no send-pending.
+# Per-family failures are reported, never silently partial.
+BULK_RESOLVE_MAX = 200
+
+
+class BulkResolveBody(BaseModel):
+    family_ids: list[str]
+    verdict: str                     # "odds" | "approve"
+
+
+@router.post("/bulk-resolve")
+def bulk_resolve(body: BulkResolveBody):
+    if body.verdict not in ("odds", "approve"):
+        raise HTTPException(400, "verdict must be odds|approve")
+    if not body.family_ids:
+        raise HTTPException(400, "empty family list")
+    if len(body.family_ids) > BULK_RESOLVE_MAX:
+        raise HTTPException(
+            400, f"too many families (max {BULK_RESOLVE_MAX} per submit)")
+    member_verdict = "odds" if body.verdict == "odds" else "kept"
+    idx_ids = {f["id"] for f in _index()["families"]}
+    verdicts = _verdicts()
+    # dedupe, preserving submit order — a repeated id resolves once
+    seen: set[str] = set()
+    ordered = [fid for fid in body.family_ids
+               if not (fid in seen or seen.add(fid))]
+    resolved: list[str] = []
+    failed: list[dict] = []
+    entries: list[dict] = []
+    ts = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    for fid in ordered:
+        if not FAMILY_ID_RE.match(fid):
+            failed.append({"id": fid, "reason": "bad family id"})
+            continue
+        if fid not in idx_ids:
+            failed.append({"id": fid, "reason": "unknown family"})
+            continue
+        if _family_state(fid, verdicts) != "unresolved":
+            failed.append({"id": fid, "reason": "already resolved"})
+            continue
+        try:
+            fam = _load_family(fid)
+        except HTTPException as e:
+            failed.append({"id": fid, "reason": str(e.detail)})
+            continue
+        if fam.get("proposed_merge"):
+            failed.append({"id": fid,
+                           "reason": "proposal families are ruled individually"})
+            continue
+        members = {m["path"].replace("\\", "/"): member_verdict
+                   for m in fam.get("members", []) if m.get("path")}
+        if not members:
+            failed.append({"id": fid, "reason": "family has no members"})
+            continue
+        entries.append({"ts": ts, "family": fid, "members": members,
+                        "note": "mass-resolve"})
+        resolved.append(fid)
+    if entries:
+        LEDGER.parent.mkdir(parents=True, exist_ok=True)
+        with LEDGER.open("a") as fh:        # append-only by design
+            fh.write("".join(json.dumps(e, ensure_ascii=False) + "\n"
+                             for e in entries))
+    return {"ok": True, "verdict": body.verdict,
+            "resolved": resolved, "failed": failed}
+
+
 def _apply_proposal(fid: str, fam: dict, move_into_family: bool) -> dict:
     """Materialise THIS ruled proposal immediately and report what happened.
     Never raises for expected outcomes — failures come back as
