@@ -485,6 +485,11 @@ def build_index(roots, block=True) -> dict | None:
         if _refreshing:
             if snap is not None:
                 return snap["index"]
+            # No snapshot yet and a rebuild is running (cold start,
+            # possibly via the startup warm): a non-blocking caller
+            # answers "warming" instead of waiting out the walk.
+            if not block:
+                return None
             need_wait = True
             need_start = False
             stale = None

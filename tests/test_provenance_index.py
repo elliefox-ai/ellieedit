@@ -184,6 +184,12 @@ def test_cold_search_never_blocks_on_first_walk(roots, prov_path, monkeypatch):
     assert out["warming"] is True
     assert elapsed < 5.0  # answered without waiting on the walk
     assert pidx.is_refreshing() is True
+    # A second search while the first walk runs (e.g. the startup
+    # warm started it) must also answer "warming", not wait it out.
+    t1 = time.monotonic()
+    out2 = pidx.search(r, q="first")
+    assert out2["warming"] is True
+    assert time.monotonic() - t1 < 5.0
     release_walk.set()
     assert pidx.wait_refresh_finished(timeout=30)
     assert pidx.search(r, q="first")["count"] == 1
@@ -708,8 +714,10 @@ def test_search_during_refresh_serves_stale_snapshot(roots, prov_path, monkeypat
 
 def test_search_waits_when_no_cache_and_refresh_running(roots, prov_path, monkeypatch):
     """Cold start with a refresh already running: a search with no
-    snapshot waits for the rebuild instead of duplicating the walk,
-    then answers from the fresh index."""
+    snapshot answers "warming" at once (2026-12-11: it used to wait
+    out the whole first walk inline, hanging the endpoint). The
+    walk is not duplicated — one refresh owns it — and once it
+    lands the search answers from the fresh index."""
     gallery, library = roots
     _embed(gallery, "a.png", "first", 1)
     r = _roots_list(gallery, library)
@@ -720,10 +728,16 @@ def test_search_waits_when_no_cache_and_refresh_running(roots, prov_path, monkey
     t = threading.Thread(target=pidx.refresh, args=(r,), daemon=True)
     t.start()
     assert started.wait(timeout=10)
-    # No snapshot exists yet: the search waits for the rebuild.
-    assert pidx.search(r, q="first")["count"] == 1
+    # No snapshot exists yet: the search answers "warming" instead
+    # of waiting for the rebuild.
+    import time as _time
+    t0 = _time.monotonic()
+    out = pidx.search(r, q="first")
+    assert out["warming"] is True
+    assert _time.monotonic() - t0 < 5.0
     t.join(timeout=10)
     assert not t.is_alive()
+    assert pidx.search(r, q="first")["count"] == 1
 
 
 def test_refresh_failure_keeps_old_index(roots, prov_path, monkeypatch):
