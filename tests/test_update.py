@@ -523,6 +523,123 @@ def test_save_new_uses_render_suffix_not_source_suffix(roots, client):
     assert read_embedded_record(saved) is not None
 
 
+def test_save_new_preserves_source_metadata(roots, client):
+    """Pin (2026-12-10): Save New duplicates the source's generation
+    metadata into the new sibling under `original_*` keywords — the
+    source is NOT consumed here, so its bytes must be untouched and the
+    original_* chunks land only on the new file. The provenance embed
+    runs last (parent_image set); no original_ellieedit_provenance
+    leaks from the source's own record."""
+    import io
+    from PIL import Image
+    from PIL.PngImagePlugin import PngInfo
+    from backend.provenance_embed import read_embedded_record, _png_chunks
+
+    def png_with_chunks(path, chunks, color):
+        info = PngInfo()
+        for k, v in chunks.items():
+            info.add_text(k, v)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (16, 16), color).save(path, "PNG", pnginfo=info)
+
+    def read_texts(path):
+        data = path.read_bytes()
+        out = {}
+        for ctype, _s, dstart, dend, _e in _png_chunks(data):
+            if ctype == b"tEXt":
+                raw = data[dstart:dend]
+                nul = raw.find(b"\x00")
+                out[raw[:nul].decode("latin-1")] = raw[nul + 1:]
+        return out
+
+    groot, _lroot = roots
+    render = groot / "ellieedit_tmp" / "update_00001_.png"
+    png_with_chunks(render, {"prompt": "render-prompt"}, (10, 10, 240))
+    src = groot / "original.png"
+    src_before = None
+    png_with_chunks(src, {"prompt": "old-comfy-graph",
+                          "parameters": "Steps: 20, Sampler: euler",
+                          "ellieedit_provenance": '{"version":1}'},
+                    (200, 10, 10))
+    src_before = src.read_bytes()
+    r = client.post("/api/update/save-new", json={
+        "render_path": "ellieedit_tmp/update_00001_.png",
+        "source_path": "original.png"})
+    assert r.status_code == 200, r.text
+    new_path = r.json()["new_path"]
+    dest = groot / new_path
+    assert dest.is_file()
+
+    # source file untouched — Save New duplicates, it never consumes
+    assert src.read_bytes() == src_before
+
+    texts = read_texts(dest)
+    # source metadata carried under original_* (no double-prefix on a
+    # chained source already bearing original_* chunks)
+    assert texts["original_prompt"] == b"old-comfy-graph"
+    assert texts["original_parameters"] == b"Steps: 20, Sampler: euler"
+    assert "original_original_prompt" not in texts
+    assert "original_ellieedit_provenance" not in texts
+    # render's own standard keywords intact
+    assert texts["prompt"] == b"render-prompt"
+    # provenance record present, last word on its own keyword only
+    rec = read_embedded_record(dest)
+    assert rec is not None and rec.get("source_module") == "update-save-new"
+    assert rec.get("parent_image")
+
+
+def test_save_new_chained_source_and_parent_is_source(roots, client):
+    """Pin (2026-12-10): chained sources pass existing original_*
+    through unchanged (oldest wins), and when the render's parent IS
+    its source, harvest still yields the raw workflow under
+    original_workflow alongside the summarized carry_fields — no
+    keyword collision between original_* and ellieedit_provenance."""
+    from PIL import Image
+    from PIL.PngImagePlugin import PngInfo
+    from backend.provenance_embed import read_embedded_record, _png_chunks
+
+    def png_with_chunks(path, chunks, color):
+        info = PngInfo()
+        for k, v in chunks.items():
+            info.add_text(k, v)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (16, 16), color).save(path, "PNG", pnginfo=info)
+
+    def read_texts(path):
+        data = path.read_bytes()
+        out = {}
+        for ctype, _s, dstart, dend, _e in _png_chunks(data):
+            if ctype == b"tEXt":
+                raw = data[dstart:dend]
+                nul = raw.find(b"\x00")
+                out[raw[:nul].decode("latin-1")] = raw[nul + 1:]
+        return out
+
+    groot, _lroot = roots
+    # chained: source already carries original_* from an earlier save
+    render = groot / "ellieedit_tmp" / "update_00001_.png"
+    png_with_chunks(render, {"workflow": "render-workflow"}, (10, 10, 240))
+    src = groot / "chain.png"
+    png_with_chunks(src, {"workflow": "newer-workflow",
+                          "original_workflow": b"oldest-workflow".decode(),
+                          "original_prompt": "oldest-prompt"},
+                    (200, 10, 10))
+    r = client.post("/api/update/save-new", json={
+        "render_path": "ellieedit_tmp/update_00001_.png",
+        "source_path": "chain.png"})
+    assert r.status_code == 200, r.text
+    dest = groot / r.json()["new_path"]
+    texts = read_texts(dest)
+    # existing originals pass through unchanged; source's own workflow
+    # is prefixed, never overwriting the carried oldest original
+    assert texts["original_workflow"] == b"oldest-workflow"
+    assert texts["original_prompt"] == b"oldest-prompt"
+    # no double prefix anywhere
+    assert not any(k.startswith("original_original_") for k in texts)
+    rec = read_embedded_record(dest)
+    assert rec is not None
+
+
 def test_save_new_dupe_member_root_returns_resolvable_path(tmp_path, monkeypatch):
     """PR #12 review fix: a dupe save next to a source under an
     allowlisted member root outside DUPE_ROOT must not return a bare

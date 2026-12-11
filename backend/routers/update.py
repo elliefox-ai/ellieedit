@@ -377,7 +377,21 @@ def save_new(render_rel: str, source_rel: str) -> dict:
     # were actually PNG data (found 2026-11-28). Use the render's own
     # suffix — adjacency by stem is what matters, not extension mimicry.
     dest = _unique_dest(dest_dir, f"{source_dest.stem}-update{render_src.suffix}")
+    # Carry the source's generation metadata into the new sibling under
+    # `original_*` keywords — same preservation as save-over. Semantic
+    # difference to note: here the source is NOT consumed (save-over
+    # rescues bytes about to be overwritten); this duplicates DNA into a
+    # sibling so the new version carries the full ancestry of its
+    # pixels. Harvest pre-copy, apply post-copy (see save_back). If the
+    # render's parent IS the source, harvest yields the parent's raw
+    # chunks (full workflow text) while carry_fields only summarizes
+    # named fields — no collision: harvest skips `ellieedit_provenance`
+    # (which the record embed replaces), and `original_*` keywords are
+    # prefixed without ever overwriting the provenance chunk.
+    harvest = _harvest_original_chunks(source_dest)
     shutil.copyfile(render_src, dest)
+    if harvest:
+        _apply_original_chunks(dest, harvest)
     if root_name in ("gallery", "library"):
         new_rel = dest.relative_to(_gallery_mod.GALLERY_ROOT).as_posix()
     else:
