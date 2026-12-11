@@ -350,3 +350,241 @@ def read_embedded_record(path) -> dict | None:
     except Exception:
         log.warning("provenance embed read failed for %s", p, exc_info=True)
     return None
+
+
+# --- original-metadata preservation (save-over paths) -----------------------
+#
+# When Update "Save Over" replaces a source file with a render, the
+# source's OWN generation metadata (ComfyUI `prompt`/`workflow` tEXt,
+# A1111 `parameters`, ...) would be destroyed. These helpers carry it
+# into the new file under non-colliding keywords so all three stories
+# coexist in one file:
+#   - the render's metadata under the standard keywords,
+#   - the source's metadata under `original_<keyword>` keywords,
+#   - `ellieedit_provenance` (ours) as-is.
+#
+# Byte-level, no re-encode, atomic temp+replace, best-effort: a failure
+# logs and returns False, never raises — the save itself still happened
+# and the jsonl log still records it.
+#
+# Formats:
+#   - PNG: each preserved keyword becomes its own tEXt chunk inserted
+#     after IHDR (same convention as embed_png). Existing `original_*`
+#     chunks for the same keyword are replaced by the freshly spliced
+#     copy. Source parsing covers tEXt and iTXt (uncompressed and
+#     zlib-compressed, decompressed with the stdlib); compressed values
+#     are written back as plain tEXt.
+#   - JPEG: ONE COM segment right after SOI with the magic prefix
+#     ``ellieedit_original\x00`` followed by entries
+#     ``keyword\x00value_utf8\x00`` sorted by keyword. Existing
+#     original COM segments (same magic) are replaced. Deterministic:
+#     same inputs -> byte-identical segment.
+
+ORIGINAL_PREFIX = "original_"
+JPEG_ORIGINAL_MAGIC = b"ellieedit_original\x00"
+# Per-keyword cap, matching the provenance embed's ~1MB ceiling
+# (the ComfyUI `workflow` chunk at ~385KB fits comfortably).
+MAX_ORIGINAL_CHUNK_BYTES = 1_000_000
+
+
+def _iter_source_texts(data: bytes):
+    """Yield (keyword, value_bytes) text metadata from image bytes.
+
+    PNG: tEXt (latin-1) and iTXt (utf-8, compression flag honoured,
+    zlib decompressed). JPEG: the original-COM entry format defined
+    above. Never raises; malformed input yields nothing."""
+    try:
+        if data[:8] == _PNG_SIG:
+            for ctype, _s, dstart, dend, _e in _png_chunks(data):
+                if ctype not in (b"tEXt", b"iTXt"):
+                    continue
+                raw = data[dstart:dend]
+                try:
+                    if ctype == b"tEXt":
+                        nul = raw.find(b"\x00")
+                        if nul <= 0:
+                            continue
+                        kw = raw[:nul].decode("latin-1")
+                        val = raw[nul + 1:]
+                    else:
+                        nul = raw.find(b"\x00")
+                        if nul <= 0:
+                            continue
+                        kw = raw[:nul].decode("latin-1")
+                        rest = raw[nul + 1:]
+                        nul2 = rest.find(b"\x00")
+                        if nul2 < 0:
+                            continue
+                        comp_flag, comp_method = rest[0], rest[1]
+                        body = rest[2 + nul2 + 1 + 4:]
+                        if comp_flag == 1:
+                            if comp_method != 0:
+                                continue
+                            body = zlib.decompress(body)
+                        val = body.decode("utf-8").encode("utf-8")
+                except (ValueError, zlib.error,
+                        UnicodeDecodeError, IndexError):
+                    continue
+                yield kw, val
+        elif data[:2] == _JPEG_SOI:
+            for marker, pstart, pend, _end in _jpeg_segments(data):
+                if marker != 0xFE:
+                    continue
+                payload = data[pstart:pend]
+                if not payload.startswith(JPEG_ORIGINAL_MAGIC):
+                    continue
+                body = payload[len(JPEG_ORIGINAL_MAGIC):]
+                while body:
+                    nul = body.find(b"\x00")
+                    if nul <= 0:
+                        break
+                    kw = body[:nul].decode("latin-1")
+                    rest = body[nul + 1:]
+                    nul2 = rest.find(b"\x00")
+                    if nul2 < 0:
+                        break
+                    yield kw, rest[:nul2]
+                    body = rest[nul2 + 1:]
+    except ValueError:
+        return
+
+
+def harvest_original_chunks(path) -> list[tuple[str, bytes]] | None:
+    """The source file's text metadata worth carrying forward.
+
+    Skips our own `ellieedit_provenance` chunk and any keyword already
+    `original_`-prefixed (those are carried as themselves, preserving
+    the OLDEST original across nested save-over chains). Returns None
+    when nothing relevant exists or the file cannot be read."""
+    p = Path(path)
+    try:
+        data = p.read_bytes()
+    except OSError:
+        log.warning("original-chunk harvest read failed for %s", p)
+        return None
+    out: dict[str, bytes] = {}
+    for kw, val in _iter_source_texts(data):
+        if kw == CHUNK_KEY or kw.startswith(ORIGINAL_PREFIX):
+            if kw.startswith(ORIGINAL_PREFIX) and not kw.startswith(CHUNK_KEY):
+                # carried forward unchanged, oldest wins (first seen)
+                out.setdefault(kw, val)
+            continue
+        if len(val) > MAX_ORIGINAL_CHUNK_BYTES:
+            continue
+        out.setdefault(kw, val)
+    return list(out.items()) or None
+
+
+def _png_apply_originals(data: bytes, chunks: list[tuple[str, bytes]]):
+    """PNG bytes with one tEXt chunk per (keyword, value) inserted after
+    IHDR, replacing any existing tEXt with the same keyword. None on
+    malformed input or a non-latin-1 keyword."""
+    # Dedupe by destination keyword keeping the FIRST occurrence, so a
+    # carried `original_workflow` (oldest chain original) is never
+    # overwritten by a freshly prefixed `workflow` from the same file.
+    seen: dict[str, bytes] = {}
+    for kw, val in chunks:
+        dest_kw = kw if kw.startswith(ORIGINAL_PREFIX) \
+            else ORIGINAL_PREFIX + kw
+        seen.setdefault(dest_kw, val)
+    new_chunks = []
+    for dest_kw, val in seen.items():
+        try:
+            kw_b = dest_kw.encode("latin-1")
+        except UnicodeEncodeError:
+            return None
+        text = kw_b + b"\x00" + val
+        crc = zlib.crc32(b"tEXt" + text) & 0xFFFFFFFF
+        new_chunks.append(struct.pack(">I", len(text)) + b"tEXt" + text
+                          + struct.pack(">I", crc))
+    try:
+        spans = list(_png_chunks(data))
+    except ValueError:
+        return None
+    drop = {kw.encode("latin-1") for kw in seen}
+    out = bytearray(data[:8])
+    last_end = 8
+    inserted = False
+    for ctype, start, dstart, dend, end in spans:
+        last_end = end
+        if ctype == b"tEXt":
+            nul = data[dstart:dend].find(b"\x00")
+            if nul > 0 and bytes(data[dstart:dstart + nul]) in drop:
+                continue
+        out += data[start:end]
+        if ctype == b"IHDR":
+            for c in new_chunks:
+                out += c
+            inserted = True
+    if not inserted:
+        return None
+    out += data[last_end:]
+    return bytes(out)
+
+
+def _jpeg_apply_originals(data: bytes, chunks: list[tuple[str, bytes]]):
+    """JPEG bytes with one `ellieedit_original` COM segment after SOI
+    (replacing an existing one). Entries sorted by keyword so the
+    segment is deterministic. None on malformed input or oversized
+    payload (16-bit COM length)."""
+    seen: dict[str, bytes] = {}
+    for kw, val in chunks:
+        dest_kw = kw if kw.startswith(ORIGINAL_PREFIX) \
+            else ORIGINAL_PREFIX + kw
+        seen.setdefault(dest_kw, val)
+    entries = b"".join(
+        dest_kw.encode("latin-1") + b"\x00" + val + b"\x00"
+        for dest_kw, val in sorted(seen.items()))
+    full = JPEG_ORIGINAL_MAGIC + entries
+    if len(full) + 2 > 0xFFFF:
+        return None
+    try:
+        segments = list(_jpeg_segments(data))
+    except ValueError:
+        return None
+    com = b"\xff\xfe" + struct.pack(">H", len(full) + 2) + full
+    out = bytearray(data[:2])
+    out += com
+    for marker, pstart, pend, send in segments:
+        if marker == 0xFE and data[pstart:pend].startswith(JPEG_ORIGINAL_MAGIC):
+            continue
+        out += data[pstart - 4:send]
+    tail_from = segments[-1][3] if segments else 2
+    out += data[tail_from:]
+    return bytes(out)
+
+
+def apply_original_chunks(dest_path, harvested) -> bool:
+    """Write harvested source metadata into the dest file under
+    `original_<keyword>` keywords. Best-effort, atomic, never raises."""
+    if not harvested:
+        return False
+    p = Path(dest_path)
+    try:
+        data = p.read_bytes()
+        if data[:8] == _PNG_SIG:
+            new = _png_apply_originals(data, harvested)
+        elif data[:2] == _JPEG_SOI:
+            new = _jpeg_apply_originals(data, harvested)
+        else:
+            return False
+    except Exception:
+        log.warning("original-chunk apply failed for %s", p, exc_info=True)
+        return False
+    if new is None:
+        return False
+    return _atomic_write(p, new)
+
+
+def preserve_original_chunks(dest_path, source_path) -> bool:
+    """Convenience wrapper: harvest the source's text metadata and write
+    it into the dest under `original_*` keywords. False (nothing
+    written) when the source has no relevant chunks or either step
+    fails. NOTE for save-over call sites where dest IS the source: the
+    copy overwrites the source bytes, so harvest BEFORE the copy and
+    apply after — this wrapper is for cases where the two paths are
+    distinct files."""
+    harvested = harvest_original_chunks(source_path)
+    if not harvested:
+        return False
+    return apply_original_chunks(dest_path, harvested)

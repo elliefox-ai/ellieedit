@@ -39,6 +39,10 @@ from pydantic import BaseModel
 
 from .. import comfy as _comfy
 from .. import provenance as _prov
+from ..provenance_embed import (
+    apply_original_chunks as _apply_original_chunks,
+    harvest_original_chunks as _harvest_original_chunks,
+)
 from ..provenance_embed import record_embedded as _record_embedded
 from . import gallery as _gallery_mod
 from . import library as _library_mod
@@ -319,7 +323,18 @@ def save_back(render_rel: str, source_rel: str) -> dict:
                  "(the Library index would go stale); use Save as new or Promote")
     if render_src.resolve() == source_dest.resolve():
         raise HTTPException(400, "render and source are the same file")
+    # Preserve the source's own generation metadata (ComfyUI
+    # `prompt`/`workflow`, A1111 `parameters`, ...) before the copyfile
+    # destroys those bytes — the harvest must happen pre-copy because
+    # source_dest IS the source file being overwritten. The chunks land
+    # under `original_*` keywords AFTER the copy, still before the
+    # provenance embed (which replaces only `ellieedit_provenance`, so
+    # both survive; the provenance embed's record is the last word on
+    # its own keyword).
+    harvested = _harvest_original_chunks(source_dest)
     shutil.copyfile(render_src, source_dest)
+    if harvested:
+        _apply_original_chunks(source_dest, harvested)
     # Issue #14 A2: the overwritten file keeps the render's recipe (or,
     # with no render record, a record that links it to the render) —
     # embedded in the file first, logged with the final bytes' sha256.
@@ -412,7 +427,12 @@ def save_family(render_rel: str, original_path: str, tag: str | None,
     tag_dir.mkdir(parents=True, exist_ok=True)
     orig_src = resolve_source(original_path)
     orig_dest = _unique_dest(tag_dir, f"{Path(final_rel).stem}-original{orig_src.suffix}")
+    # Carry the travelling original's own generation metadata through
+    # the copy (harvest pre-copy, apply post-copy — see save_back).
+    orig_harvest = _harvest_original_chunks(orig_src)
     shutil.copyfile(orig_src, orig_dest)
+    if orig_harvest:
+        _apply_original_chunks(orig_dest, orig_harvest)
     orig_rel = orig_dest.relative_to(_library_mod.LIBRARY_ROOT).as_posix()
     # Issue #14 A2: the travelling original keeps the source's recipe —
     # embedded in the file first, logged with the final bytes' sha256.

@@ -241,3 +241,111 @@ def test_record_embedded_ignores_caller_sha256(tmp_path, prov_path):
                           sha256="deadbeef" * 8)
     assert rec["sha256"] == hashlib.sha256(p.read_bytes()).hexdigest()
     assert rec["sha256"] != "deadbeef" * 8
+
+
+# --- original-metadata preservation (save-over) -----------------------------
+
+from backend.provenance_embed import (
+    JPEG_ORIGINAL_MAGIC,
+    apply_original_chunks,
+    harvest_original_chunks,
+    preserve_original_chunks,
+)
+
+
+def _png_texts(data: bytes) -> dict[str, bytes]:
+    """All tEXt chunks in raw PNG bytes, keyword -> value."""
+    import struct as _s
+    import zlib as _z
+    from backend.provenance_embed import _png_chunks
+    out = {}
+    for ctype, _s0, dstart, dend, _e in _png_chunks(data):
+        if ctype != b"tEXt":
+            continue
+        raw = data[dstart:dend]
+        nul = raw.find(b"\x00")
+        out[raw[:nul].decode("latin-1")] = raw[nul + 1:]
+    return out
+
+
+def test_harvest_preserves_prompt_workflow_parameters(tmp_path):
+    p = tmp_path / "src.png"
+    p.write_bytes(_png_bytes(chunks={"prompt": '{"3": "graph"}',
+                                    "workflow": "ui-layout",
+                                    "parameters": "masterpiece\nSteps: 20",
+                                    "Description": "some caption"}))
+    got = dict(harvest_original_chunks(p))
+    assert got == {"prompt": b'{"3": "graph"}', "workflow": b"ui-layout",
+                   "parameters": b"masterpiece\nSteps: 20",
+                   "Description": b"some caption"}
+
+
+def test_harvest_skips_ours_and_carries_originals_unprefixed(tmp_path):
+    p = tmp_path / "src.png"
+    p.write_bytes(_png_bytes(chunks={
+        "ellieedit_provenance": '{"version":1}',
+        "original_workflow": "oldest-workflow",
+        "workflow": "newer-workflow"}))
+    got = dict(harvest_original_chunks(p))
+    assert "ellieedit_provenance" not in got
+    # carried forward unchanged, no double-prefix; newer `workflow`
+    # will become original_workflow at apply time but must NOT
+    # overwrite the oldest carried one
+    assert got == {"original_workflow": b"oldest-workflow",
+                   "workflow": b"newer-workflow"}
+    harvested = harvest_original_chunks(p)
+    dest = tmp_path / "dest.png"
+    dest.write_bytes(_png_bytes())
+    assert apply_original_chunks(dest, harvested) is True
+    texts = _png_texts(dest.read_bytes())
+    assert texts["original_workflow"] == b"oldest-workflow"
+    assert texts["original_workflow"] != b"newer-workflow"
+
+
+def test_apply_prefixes_and_provenance_untouched(tmp_path):
+    src = tmp_path / "src.png"
+    src.write_bytes(_png_bytes(chunks={"prompt": "p1", "parameters": "a1111"}))
+    dest = tmp_path / "dest.png"
+    dest.write_bytes(_png_bytes(chunks={"prompt": "render-prompt"}))
+    assert preserve_original_chunks(dest, src) is True
+    texts = _png_texts(dest.read_bytes())
+    assert texts["original_prompt"] == b"p1"
+    assert texts["original_parameters"] == b"a1111"
+    # the render's own standard keyword survives intact
+    assert texts["prompt"] == b"render-prompt"
+
+
+def test_no_relevant_chunks_is_noop_false(tmp_path):
+    src = tmp_path / "src.png"
+    src.write_bytes(_png_bytes())
+    dest = tmp_path / "dest.png"
+    dest.write_bytes(_png_bytes(chunks={"prompt": "keep"}))
+    before = dest.read_bytes()
+    assert harvest_original_chunks(src) is None
+    assert preserve_original_chunks(dest, src) is False
+    assert dest.read_bytes() == before  # nothing written
+
+
+def test_apply_non_image_and_missing_false(tmp_path):
+    d = tmp_path / "x.bin"
+    d.write_bytes(b"not-an-image")
+    assert apply_original_chunks(d, [("prompt", b"p")]) is False
+    assert preserve_original_chunks(d, tmp_path / "missing.png") is False
+
+
+def test_jpeg_original_com_deterministic(tmp_path):
+    src = tmp_path / "src.jpg"
+    src.write_bytes(_jpeg_bytes())
+    dest1 = tmp_path / "d1.jpg"
+    dest2 = tmp_path / "d2.jpg"
+    dest1.write_bytes(_jpeg_bytes())
+    dest2.write_bytes(_jpeg_bytes())
+    chunks = [("prompt", b"jp"), ("parameters", b"steps 20")]
+    assert apply_original_chunks(dest1, chunks) is True
+    assert apply_original_chunks(dest2, list(reversed(chunks))) is True
+    b1, b2 = dest1.read_bytes(), dest2.read_bytes()
+    assert b1 == b2  # sorted entries -> deterministic segment
+    # readable back through the parser, round-trips
+    assert dict(harvest_original_chunks(dest1)) == {
+        "original_prompt": b"jp", "original_parameters": b"steps 20"}
+    assert JPEG_ORIGINAL_MAGIC in b1

@@ -781,3 +781,55 @@ def test_jobs_base64_dropped_after_first_delivery(roots, client, monkeypatch):
         assert third["status"] == "done" and "image" not in third["result"]
     finally:
         update_mod._jobs.clear()
+
+
+def test_save_back_preserves_original_metadata_then_provenance_wins(roots, client):
+    """Pin (2026-12-10): save-back carries the source's own generation
+    metadata into the overwritten file under `original_*` keywords,
+    harvested BEFORE the copy destroys the source bytes. The provenance
+    embed runs last and is the last word on `ellieedit_provenance`
+    only — the `original_*` chunks and the render's own standard
+    keywords all survive alongside it."""
+    import io
+    from PIL import Image
+    from PIL.PngImagePlugin import PngInfo
+    from backend.provenance_embed import read_embedded_record, read_png_record
+    from backend.provenance_embed import _png_chunks
+
+    def png_with_chunks(path, chunks, color):
+        info = PngInfo()
+        for k, v in chunks.items():
+            info.add_text(k, v)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (16, 16), color).save(path, "PNG", pnginfo=info)
+
+    groot, _lroot = roots
+    render = groot / "ellieedit_tmp" / "update_00001_.png"
+    png_with_chunks(render, {"prompt": "render-prompt"}, (10, 10, 240))
+    src = groot / "original.png"
+    png_with_chunks(src, {"prompt": "old-comfy-graph",
+                          "parameters": "Steps: 20, Sampler: euler",
+                          "ellieedit_provenance": '{"version":1}'},
+                    (200, 10, 10))
+    r = client.post("/api/update/save-back", json={
+        "render_path": "ellieedit_tmp/update_00001_.png",
+        "source_path": "original.png"})
+    assert r.status_code == 200, r.text
+
+    texts = {}
+    for ctype, _s, dstart, dend, _e in _png_chunks(src.read_bytes()):
+        if ctype == b"tEXt":
+            raw = src.read_bytes()[dstart:dend]
+            nul = raw.find(b"\x00")
+            texts[raw[:nul].decode("latin-1")] = raw[nul + 1:]
+    # source metadata preserved under original_*
+    assert texts["original_prompt"] == b"old-comfy-graph"
+    assert texts["original_parameters"] == b"Steps: 20, Sampler: euler"
+    # render's own standard keywords intact
+    assert texts["prompt"] == b"render-prompt"
+    # provenance embed ran LAST and won on its own keyword: the stale
+    # source ellieedit_provenance was replaced by a fresh record
+    rec = read_embedded_record(src)
+    assert rec is not None and rec.get("source_module") == "update-save-back"
+    # and the harvested stale provenance did NOT leak in as original_*
+    assert "original_ellieedit_provenance" not in texts
