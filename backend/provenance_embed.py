@@ -463,16 +463,19 @@ def harvest_original_chunks(path) -> list[tuple[str, bytes]] | None:
         log.warning("original-chunk harvest read failed for %s", p)
         return None
     out: dict[str, bytes] = {}
+    carried: dict[str, bytes] = {}
     for kw, val in _iter_source_texts(data):
         if kw == CHUNK_KEY or kw.startswith(ORIGINAL_PREFIX):
             if kw.startswith(ORIGINAL_PREFIX) and not kw.startswith(CHUNK_KEY):
                 # carried forward unchanged, oldest wins (first seen)
-                out.setdefault(kw, val)
+                carried.setdefault(kw, val)
             continue
         if len(val) > MAX_ORIGINAL_CHUNK_BYTES:
             continue
         out.setdefault(kw, val)
-    return list(out.items()) or None
+    # Carried originals go FIRST so apply's first-occurrence dedupe
+    # keeps the oldest chain original over a freshly prefixed keyword.
+    return list(carried.items()) + list(out.items()) or None
 
 
 def _png_apply_originals(data: bytes, chunks: list[tuple[str, bytes]]):
