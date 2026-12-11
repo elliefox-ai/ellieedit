@@ -15,7 +15,7 @@ const pin = (needle, label) => {
 test('zoom defer button is created ≥44px beside Keep/Reject tools', () => {
   assert.ok(dupe.includes("deferBtn.id = 'ss-zoom-defer'"), 'id');
   assert.ok(/deferBtn\.style\.minHeight = '44px'/.test(dupe), '44px height');
-  assert.ok(dupe.includes('tools.append(pinBtn, pickBtn, rejBtn, deferBtn, oddsBtn)'),
+  assert.ok(dupe.includes('tools.append(pinBtn, pickBtn, rejBtn, deferBtn, oddsBtn, sourceBtn)'),
     'appended to the zoom tools row');
 });
 

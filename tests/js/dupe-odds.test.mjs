@@ -28,7 +28,7 @@ test('odds zoom button: id, Q kbd, 44px, violet family styling, tools row', () =
   pin("oddsBtn.className = 'ee-btn ss-odds'", 'own color family');
   pin("'◑ Odds'", 'idle label');
   pin("'◐ Not odds'", 'active label');
-  pin('tools.append(pinBtn, pickBtn, rejBtn, deferBtn, oddsBtn)', 'in tools row');
+  pin('tools.append(pinBtn, pickBtn, rejBtn, deferBtn, oddsBtn, sourceBtn)', 'in tools row');
 });
 
 test('odds tap routes through setVerdict with toggle semantics', () => {

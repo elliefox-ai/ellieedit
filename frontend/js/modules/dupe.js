@@ -1098,6 +1098,7 @@ registerModule({
       // renderDetail is in flight — a plain renderList() here races the
       // user's next card tap and cancels the detail render (2026-10-08n).
       try {
+        const q = listQuery(filter);
         const [s, data] = await Promise.all([
           api('/status'),
           api(`/families?state=${q.state}&source=${q.source}&proposals=${q.proposals || 0}&cursor=`),
@@ -1691,6 +1692,46 @@ registerModule({
       commitNext.addEventListener('click', () => { dismiss(); commitAndNext(); });
       const dots = document.createElement('div');
       dots.className = 'dots';
+      // Member thumbnail strip (Alexander, 2026-12-11): full-image review
+      // showed only verdict dots, so "are these even alike?" meant cycling
+      // blind. ALL members (never the zoom-mode-filtered list — the glance
+      // must work in Accepted/Rejected mode too), built once at open,
+      // outside the stage so it never fights pinch handling. Click jumps.
+      const thumbStrip = document.createElement('div');
+      thumbStrip.id = 'ss-zoom-thumbs';
+      thumbStrip.style.cssText = 'display:flex;gap:6px;overflow-x:auto;flex-shrink:0;' +
+        'padding:6px 8px;touch-action:pan-x;scrollbar-width:thin;';
+      const thumbCells = current.members.map(m => {
+        const cell = document.createElement('button');
+        cell.type = 'button';
+        cell.title = m.name;
+        cell.style.cssText = 'flex:0 0 auto;width:72px;height:72px;padding:0;cursor:pointer;' +
+          'background:#191926;border:2px solid #33334d;border-radius:6px;overflow:hidden;';
+        const tim = document.createElement('img');
+        tim.loading = 'lazy';
+        tim.alt = m.name;
+        tim.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;';
+        setImg(tim, m);
+        cell.appendChild(tim);
+        cell.addEventListener('click', () => {
+          let ti = list.findIndex(x => x.path === m.path);
+          if (ti < 0) {
+            // Outside the visited set (Accepted/Rejected filter): widen
+            // to All so the jump lands on the member he tapped.
+            zoomMode = 'all';
+            list = zoomMembers(current.members, draft ? draft.verdicts : {}, zoomMode);
+            modeBtns.forEach(b => b.classList.toggle('active', b.dataset.zm === zoomMode));
+            ti = list.findIndex(x => x.path === m.path);
+          }
+          if (ti < 0) return;
+          idx = ti;
+          showingPinned = false;
+          trace(`zoom thumb jump → ${idx + 1} (${m.name})`);
+          paint();
+        });
+        thumbStrip.appendChild(cell);
+        return { m, cell };
+      });
       // ── PIN + FLICKER-FREE FLIP (2026-10-08m step 3) ── two stacked
       // <img> elements: pinned + current. Flip swaps VISIBILITY only —
       // no src writes, so flipping costs zero network and never flickers.
@@ -1765,6 +1806,44 @@ registerModule({
       oddsBtn.dataset.kbd = 'Q';   // spread/zoom/review keyboard odds
       oddsBtn.id = 'ss-zoom-odds';
       oddsBtn.title = 'odds — not a duplicate, excluded from this family · tap again to clear';
+      // Back to source folder (Alexander, 2026-12-11): acts on the
+      // member currently shown; paint() re-aims it on every member
+      // change. Only Gallery-bank members have a folder to go back to
+      // (folder-scan families, or a bank rooted over the dupe tree);
+      // DupeReview/gather members and Library paths get a disabled
+      // button whose title says why — never a broken half-route.
+      const sourceBtn = document.createElement('button');
+      sourceBtn.className = 'ee-btn';
+      sourceBtn.style.minHeight = '44px';
+      sourceBtn.id = 'ss-zoom-source';
+      sourceBtn.textContent = '📁 Gallery';
+      sourceBtn.disabled = true;
+      sourceBtn.addEventListener('click', () => {
+        const src = list[idx] && list[idx].source;
+        if (!src || src.kind !== 'gallery') return;
+        trace(`zoom → gallery source ${src.bank}:${src.path}`);
+        window.dispatchEvent(new CustomEvent('ellieedit:activate',
+          { detail: { name: 'gallery' } }));
+        window.dispatchEvent(new CustomEvent('ellieedit:gallery-open',
+          { detail: { bank: src.bank, path: src.path } }));
+      });
+      const VERDICT_BORDER = { kept: '#4fbf74', rejected: '#bf4f4f',
+        melded: '#4f8abf', deferred: '#bfa84f', odds: '#8a6fcf' };
+      const paintThumbStrip = () => {
+        for (const { m, cell } of thumbCells) {
+          const v = verdictOf(m);
+          cell.style.borderColor = VERDICT_BORDER[v] || '#33334d';
+          cell.style.outline = list[idx] === m ? '2px solid #d4d4e0'
+            : m === pinned ? '2px solid #e8a13a' : '';
+          cell.style.opacity = v === 'rejected' || v === 'odds' ? '0.55' : '';
+        }
+        const cur = thumbCells.find(({ m }) => list[idx] === m);
+        if (cur) {
+          thumbStrip.scrollLeft = Math.max(0,
+            cur.cell.offsetLeft - thumbStrip.offsetLeft -
+            thumbStrip.clientWidth / 2 + 36);
+        }
+      };
       const paint = (prefetch = true) => {
         if (!list.length) {
           // Empty state: plain inline hint in the stage, never a blank frame.
@@ -1782,6 +1861,7 @@ registerModule({
               : 'No members in this family.';
           if (!hint.isConnected) stage.insertBefore(hint, prev);
           pickBtn.disabled = rejBtn.disabled = deferBtn.disabled = oddsBtn.disabled = true;
+          sourceBtn.disabled = true;
           dots.innerHTML = '';
           autoBtn.textContent = `Auto-advance: ${autoAdvanceOn() ? 'On' : 'Off'}`;
           count.textContent = '0 / 0 marked';
@@ -1793,6 +1873,7 @@ registerModule({
           img.style.visibility = 'visible';
           curBadge.style.display = 'none';
           pinBadge.style.display = 'none';
+          paintThumbStrip();
           return;
         }
         stage.querySelector('.zoom-empty-hint')?.remove();
@@ -1860,6 +1941,20 @@ registerModule({
         oddsBtn.disabled = !!v && v !== 'odds';
         oddsBtn.style.borderColor = v === 'odds' ? '#8a6fcf' : '';
         oddsBtn.style.color = v === 'odds' ? '#d9ccff' : '';
+        const src = m.source;
+        if (src && src.kind === 'gallery') {
+          sourceBtn.disabled = false;
+          sourceBtn.textContent = '📁 Gallery';
+          sourceBtn.title = `open source folder in Gallery: ${src.dir || '(bank root)'}`;
+        } else if (src && src.kind === 'library') {
+          sourceBtn.disabled = true;
+          sourceBtn.textContent = '📁 Library';
+          sourceBtn.title = 'in Library — its flat tag listing has no folder to open';
+        } else {
+          sourceBtn.disabled = true;
+          sourceBtn.textContent = '📁 Gallery';
+          sourceBtn.title = 'not in a Gallery bank (dupe/gather tree) — no source folder in Gallery';
+        }
         pickBtn.onclick = () => {
           const fresh = !v;
           if (v === 'kept') { unPickNoRender(m); } else if (!v) { setVerdict(m.path, 'kept'); }
@@ -1903,6 +1998,7 @@ registerModule({
           d.title = mm.name;
           dots.appendChild(d);
         });
+        paintThumbStrip();
       };
       // verdict helpers that DON'T re-render the spread (which would wipe
       // this overlay); draft mutation only, origin re-renders on exit.
@@ -2051,7 +2147,7 @@ registerModule({
       stage.addEventListener('pointercancel', endPointer);
       stage.append(img, pinImg, curBadge, pinBadge, prev, next, dots, tools,
         flipBtn);
-      tools.append(pinBtn, pickBtn, rejBtn, deferBtn, oddsBtn);
+      tools.append(pinBtn, pickBtn, rejBtn, deferBtn, oddsBtn, sourceBtn);
       top.append(back, ...modeBtns, info, twinChip, pinInfo, autoBtn, resetBtn,
         surveyBtn,
         kbdLegendBtn([
@@ -2079,7 +2175,7 @@ registerModule({
       zoomFc.disabled = true;
       countLine.append(zoomFc, commitNext, count);
       const pStrip = proposalStrip();
-      ov.append(top, ...(pStrip ? [pStrip] : []), stage, countLine);
+      ov.append(top, ...(pStrip ? [pStrip] : []), stage, thumbStrip, countLine);
       el.detail.appendChild(ov);
       paint();
     }

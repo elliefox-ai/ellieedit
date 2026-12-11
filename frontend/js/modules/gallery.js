@@ -671,6 +671,12 @@ export class Gallery {
       this.syncManifest().then(() => { this.flashChampion(); this.maybeFill(); });
     });
     window.addEventListener('ellieedit:pending-changed', () => this.syncManifest());
+    // Dupe zoom 'back to source folder' (2026-12-11): reuse the
+    // provenance-result navigation (bank + folder + page-walk to file).
+    window.addEventListener('ellieedit:gallery-open', e => {
+      const d = e.detail || {};
+      if (d.path) this.openProvenanceResult({ bank: d.bank || 'primary', path: d.path });
+    });
     // FaceCycle Replace saved a new file into the current folder: add it in place.
     window.addEventListener('ellieedit:gallery-file-added', e => {
       const p = e.detail?.path;

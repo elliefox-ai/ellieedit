@@ -12,9 +12,9 @@ import { loadTagMemory, tagChips, splitTags, toggleTagInList } from './tag-memor
 
 export { loadTagMemory, recordTag, recordTags, tagChips } from './tag-memory.js';
 
-function chipRow(input, mode, mem) {
+function chipRow(input, mode, mem, large = false) {
   const row = document.createElement('div');
-  row.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;';
+  row.style.cssText = `display:flex;gap:${large ? 10 : 6}px;flex-wrap:wrap;`;
   const buttons = [];
   const sync = () => {
     const have = new Set(mode === 'list' ? splitTags(input.value) : [input.value.trim()]);
@@ -23,7 +23,8 @@ function chipRow(input, mode, mem) {
   for (const t of tagChips(mem)) {
     const c = document.createElement('button');
     c.type = 'button'; c.className = 'ee-btn'; c.textContent = t; c.dataset.tag = t;
-    c.style.cssText = 'font-size:12px;padding:4px 10px;';
+    c.style.cssText = large ? 'font-size:14px;padding:8px 14px;min-height:44px;'
+      : 'font-size:12px;padding:4px 10px;';
     c.addEventListener('click', () => {
       input.value = mode === 'list' ? toggleTagInList(input.value, t) : t;
       input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -58,23 +59,28 @@ export function askTag({ title = 'Tag:', def = '', okLabel = 'OK', mode = 'singl
     ov.style.cssText = 'position:fixed;inset:0;background:rgba(8,8,16,0.8);z-index:300;' +
       'display:flex;align-items:center;justify-content:center;';
     const box = document.createElement('div');
-    box.style.cssText = 'background:#1d1d33;border:1px solid #4a4a6c;border-radius:10px;' +
-      'padding:18px;max-width:420px;width:90vw;display:flex;flex-direction:column;gap:10px;';
+    // Bigger, less tightly packed (Alexander, 2026-12-11); height-capped
+    // so many chips on a short screen scroll instead of overflowing.
+    box.style.cssText = 'background:#1d1d33;border:1px solid #4a4a6c;border-radius:12px;' +
+      'padding:24px;max-width:560px;width:92vw;max-height:90dvh;overflow-y:auto;' +
+      'display:flex;flex-direction:column;gap:16px;box-sizing:border-box;';
     const lab = document.createElement('div');
     lab.textContent = title;
-    lab.style.cssText = 'font-size:13px;color:#b0b0d0;';
+    lab.style.cssText = 'font-size:15px;color:#b0b0d0;';
     const input = document.createElement('input');
     input.value = Array.isArray(def) ? def.join(', ') : (def || '');
     if (mode === 'list') input.placeholder = 'tag, tag, …';
     input.style.cssText = 'background:#22223a;color:#e8e8f4;border:1px solid #4a4a6c;' +
-      'border-radius:6px;padding:8px;font-size:14px;width:100%;box-sizing:border-box;';
-    const chips = chipRow(input, mode, mem);
+      'border-radius:6px;padding:12px;font-size:16px;width:100%;box-sizing:border-box;';
+    const chips = chipRow(input, mode, mem, true);
     const row = document.createElement('div');
-    row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;';
+    row.style.cssText = 'display:flex;gap:12px;justify-content:flex-end;';
     const ok = document.createElement('button');
     ok.className = 'ee-btn primary'; ok.textContent = okLabel;
     const cancel = document.createElement('button');
     cancel.className = 'ee-btn'; cancel.textContent = 'Cancel';
+    // Inline overrides only — no global .ee-btn change.
+    ok.style.cssText = cancel.style.cssText = 'min-height:44px;padding:10px 20px;font-size:15px;';
     row.append(ok, cancel);
     box.append(lab, input, chips, row);
     ov.appendChild(box);

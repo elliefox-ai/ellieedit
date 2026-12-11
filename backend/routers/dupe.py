@@ -254,7 +254,7 @@ def _death_ghosts(verdicts: dict, idx: dict) -> dict:
 _STATUS_TTL = 60.0            # seconds a cached /status payload stays fresh
 _FRESHNESS_TTL = 600.0        # seconds between /mnt freshness walks
 _status_cache: tuple[float, str, str, dict] | None = None  # (key, ts, freshness, payload)
-_freshness_cache: tuple[str, float, str] | None = None      # (idx_key, ts, freshness)
+_freshness_cache: tuple[float, float, str] | None = None    # (idx_mtime, ts, freshness)
 _preview_cache: dict[str, tuple[float, list[dict]]] = {}    # fid -> (fam mtime, members)
 _jail_cache: dict[str, bool] = {}                           # rel path -> jailed?
 
@@ -297,6 +297,38 @@ def jailed(rel: str) -> Path:
         if candidate != root_real and root_real in candidate.parents:
             return candidate
     raise HTTPException(400, "path escapes dupe root")
+
+
+def _member_source(p: Path) -> dict | None:
+    """Where a resolved member lives, for the zoom 'back to source
+    folder' button (2026-12-11): a Gallery bank (folder-scan members,
+    or any member under a configured bank root) routes to that bank +
+    folder; a Library path is reported as such (the Library UI is a
+    flat tag listing with no folder/open-at-path route, and library
+    paths are not in the member-root allowlist, so such a member
+    cannot even be served today); anything else (DupeReview/gather
+    trees) has no Gallery home -> None. Longest root wins so a bank
+    nested inside another tree resolves to the bank."""
+    try:
+        banks = sorted(_gallery_mod.get_banks(),
+                       key=lambda b: len(str(b["root"])), reverse=True)
+    except Exception:
+        banks = []
+    for b in banks:
+        root = b["root"].resolve()
+        if root in p.parents:
+            rel = p.relative_to(root).as_posix()
+            return {"kind": "gallery", "bank": b["id"], "path": rel,
+                    "dir": rel.rsplit("/", 1)[0] if "/" in rel else ""}
+    try:
+        from .library import LIBRARY_ROOT
+        lroot = LIBRARY_ROOT.resolve()
+        if lroot in p.parents:
+            return {"kind": "library",
+                    "path": p.relative_to(lroot).as_posix()}
+    except Exception:
+        pass
+    return None
 
 
 # ---------------------------------------------------------------- index load
@@ -527,13 +559,17 @@ def status():
     # Freshness: newest image mtime under the root — expensive on slow
     # storage, so it runs at most once per _FRESHNESS_TTL (or index change)
     # and the payload never waits on it after the first walk.
-    if _freshness_cache and _freshness_cache[0] == key:
+    # Freshness cache keyed on the INDEX mtime only: a ledger append (every
+    # verdict) must not re-arm the /mnt walk — freshness is about the tree
+    # vs the index, not about verdicts. (The status payload key above still
+    # includes the ledger, since resolved counts depend on it.)
+    if _freshness_cache and _freshness_cache[0] == idx_mtime:
         _, ts, freshness = _freshness_cache
     else:
         ts, freshness = 0.0, None
     if freshness is None or now - ts >= _FRESHNESS_TTL:
         freshness = _freshness_walk(idx_mtime)
-        _freshness_cache = (key, now, freshness)
+        _freshness_cache = (idx_mtime, now, freshness)
     payload = {
         "indexed": True,
         "root": str(DUPE_ROOT),
@@ -928,23 +964,16 @@ def families(state: str = "unresolved", cursor: str = "",
     start = max(start, offset)
     size = limit if limit > 0 else PAGE_SIZE
     page = rows[start:start + size]
-    # states for the page loop — one shared cache read, no second walk
-    ghosts_by_state = _death_ghosts(verdicts, idx) if state == "unresolved" else {}
+    # NOTE: no _death_ghosts here — its only listing consumer was the
+    # rehydrated-card ghost chips, and rehydration is retired above, so
+    # computing it (family-file reads + member stats, cache invalidated
+    # by every ledger append) was pure waste on every unresolved listing.
+    # /death-row still computes ghosts via _death_row_stats.
     # Thumbnails for the first few members of each card (strip view), served
     # from the per-family preview cache — no family-file reads or /mnt stats
     # when nothing changed on disk.
     for r in page:
         r["members"] = _family_preview(r["id"])
-        # Ghost chips (2026-10-09f): rehydrated cards annotate each preview
-        # member with its resolved state + historical verdict so the client
-        # can chip "✓ in Library" / "already deleted" without extra calls.
-        if r.get("rehydrated"):
-            vmap = (verdicts.get(r["id"], {}).get("members") or {})
-            ghosts = ghosts_by_state.get(r["id"], {})
-            states = ghosts.get("states", {})
-            for m in r["members"]:
-                m["verdict"] = vmap.get(m["path"])
-                m["member_state"] = states.get(m["path"], "disk")
     total_all = len(idx["families"])
     if proposals:
         total_all = sum(1 for f in idx["families"]
@@ -1166,7 +1195,9 @@ def family_detail(fid: str):
             v["thumb"] = None
             v["jailed"] = True
             v["exists"] = False
+            v["source"] = None
         else:
+            v["source"] = _member_source(p)
             if p.is_file():
                 _fingerprint(v, p)
                 if "exists" not in v:
