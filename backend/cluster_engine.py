@@ -263,6 +263,13 @@ class StoreV2:
              ds._to_s64(h["phash"]), int(h["phash63"]),
              np.asarray(h["coarse"], np.float32).tobytes()))
 
+    def delete(self, key: str) -> int:
+        """Drop one fingerprint row (deletion reconciliation, #66).
+        Returns rows removed; a missing row only forces a re-hash."""
+        cur = self.con.execute(
+            "DELETE FROM hashes_v2 WHERE path=?", (key,))
+        return cur.rowcount
+
     def commit(self):
         self.con.commit()
 
@@ -843,6 +850,261 @@ def _family_id(abs_paths) -> str:
 
 def _now() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+
+
+# ------------------------------------------- deletion reconciliation (#66)
+# Phase A (2026-12-11): deletion is an event — every relation that
+# referenced the file reconciles. The incremental scan never rewrites
+# existing families, so a family whose files were deleted after indexing
+# sat unresolved forever (thumb-less Exact-tier cards). This sweep runs
+# before a scan and immediately after an explicit in-app delete
+# (router-wired both times) over the index rows:
+#
+#   * ghost      — unresolved family, every member deleted (not on disk,
+#                  not in the Library): family file + index row removed;
+#                  the caller appends a ledger tombstone. Members are
+#                  unclaimed, so a re-created file re-pools as fresh.
+#   * dissolved  — pruning left <2 live members (or no surviving edges),
+#                  or every member was promoted into the Library: file +
+#                  row removed, caller logs a dissolve entry with NO
+#                  members map, so survivors are not ledger-barred and
+#                  re-pool in the scan that follows.
+#   * pruned     — some members dead, >=2 live with evidence intact:
+#                  dead members dropped in place (same family id, so
+#                  verdicts/deferrals/proposal links survive), edges
+#                  remapped, tiers + library_matches recomputed.
+#
+# Absence semantics (Alexander, 2026-12-11): NO placeholders and NO
+# revival — a tombstoned/dissolved family never comes back; a returned
+# file re-pools as fresh (unless a prior odds/rejected verdict bars
+# that member — barring is about the ruling and survives). But
+# scan-discovered absence only reconciles when the member's containing
+# root is itself present and readable: an unmounted drive/share must
+# never mass-tombstone. A family with any member under an absent root
+# is skipped whole. Accepted residual risk: a scan catching a folder
+# mid-move (root present, files momentarily absent) will tombstone;
+# returned files re-pool fresh and get re-judged.
+#
+# Invariants: resolved families are never touched (a verdict stands as
+# history even if its files later vanish; death-row dismissal stays an
+# operator action). Born-singleton families (proposal / ambiguity) are
+# not dissolved by the under-2 rule — only families PRUNED below 2.
+# Library members count as non-live but non-deleted (mirrors the
+# router's ghost states): all-library dissolves, never ghosts.
+# Deterministic: same disk state -> same action set (sorted iteration,
+# existence-checked per member, stats deduped across families). This
+# module still never reads the ledger: state_by_id / library_paths /
+# known_roots arrive as plain data; ledger appends are the caller's.
+
+def _prune_members(members: list[dict], edges: list[dict],
+                   keep: set[int]) -> tuple[list[dict], list[dict]]:
+    """Drop members not in ``keep`` (indexes), remapping edges. Handles
+    both edge dialects: positional int a/b (this engine) and path-keyed
+    a/b (older dupelib trees)."""
+    pos = {old: new for new, old in enumerate(sorted(keep))}
+    kept = [members[i] for i in sorted(keep)]
+    kept_paths = {str(m.get("path", "")).replace("\\", "/") for m in kept}
+    new_edges = []
+    for e in edges or []:
+        a, b = e.get("a"), e.get("b")
+        if isinstance(a, int) and isinstance(b, int):
+            if a in pos and b in pos:
+                new_edges.append({**e, "a": pos[a], "b": pos[b]})
+        elif isinstance(a, str) and isinstance(b, str):
+            if (a.replace("\\", "/") in kept_paths
+                    and b.replace("\\", "/") in kept_paths):
+                new_edges.append(e)
+    return kept, new_edges
+
+
+def reconcile_existing(dupe_root: Path, dupe_data: Path, idx: dict, *,
+                       state_by_id: dict[str, str],
+                       library_paths=frozenset(),
+                       known_roots=()) -> dict:
+    """Deletion sweep over existing families (see block above).
+
+    ``known_roots``: member-root / bank-root paths; a member's absence
+    is trustworthy only under a present+readable containing root
+    (members under no known root fall back to parent-dir presence).
+    Mutates family files + ``idx`` (written back when changed).
+    Returns {actions, dead_members, counts...}; actions carry
+    kind/family for the caller's ledger appends, dead_members carries
+    {root, path} for fingerprint-cache pruning."""
+    families_dir = dupe_data / "families"
+    rows = idx.get("families", [])
+    row_by_id = {r["id"]: r for r in rows if r.get("id")}
+    roots = [Path(r).resolve() for r in known_roots] or [dupe_root.resolve()]
+    present = {str(r) for r in roots
+               if r.is_dir() and os.access(r, os.R_OK)}
+    exists: dict[str, bool] = {}
+
+    def on_disk(m: dict) -> bool:
+        ap = _abs_of(m, dupe_root)
+        if not ap:
+            return False
+        if ap not in exists:
+            exists[ap] = Path(ap).is_file()
+        return exists[ap]
+
+    def absence_trustworthy(m: dict) -> bool:
+        """False when the member's containing root is absent/unreadable
+        (drive offline) — absence then proves nothing."""
+        ap = _abs_of(m, dupe_root)
+        if not ap:
+            return True               # no path at all: dead by construction
+        p = Path(ap)
+        containing = [r for r in roots if r == p or r in p.parents]
+        if containing:
+            longest = max(containing, key=lambda r: len(str(r)))
+            return str(longest) in present
+        return p.parent.is_dir()
+
+    actions: list[dict] = []
+    dead_members: list[dict] = []
+    removed: set[str] = set()
+    row_updates: dict[str, dict] = {}
+    skipped_root_absent = 0
+    # unresolved survivors carrying references that may dangle
+    referencing: dict[str, dict] = {}
+
+    def note_dead(members):
+        for m in members:
+            dead_members.append({"root": m.get("root"),
+                                 "path": str(m.get("path", ""))})
+
+    def remove_family(fid: str):
+        removed.add(fid)
+        try:
+            (families_dir / f"{fid}.json").unlink()
+        except OSError:
+            pass
+
+    for fid in sorted(row_by_id):
+        if state_by_id.get(fid, "unresolved") == "resolved":
+            continue                      # verdict stands; history
+        try:
+            fam = json.loads((families_dir / f"{fid}.json").read_text())
+            if not isinstance(fam, dict):
+                raise ValueError("family not an object")
+        except (OSError, json.JSONDecodeError, ValueError):
+            removed.add(fid)              # row without a family file
+            actions.append({"family": fid, "kind": "ghost", "members": []})
+            continue
+        members = [m for m in fam.get("members", []) if isinstance(m, dict)]
+        disk_idx, lib_idx, dead_idx = set(), set(), set()
+        for i, m in enumerate(members):
+            stored = str(m.get("path", "")).replace("\\", "/")
+            if on_disk(m):
+                disk_idx.add(i)
+            elif stored in library_paths:
+                lib_idx.add(i)
+            else:
+                dead_idx.add(i)
+        non_disk = lib_idx | dead_idx
+        if non_disk and any(not absence_trustworthy(members[i])
+                            for i in non_disk):
+            skipped_root_absent += 1      # drive offline: prove nothing
+            continue
+        if not disk_idx and not lib_idx:
+            note_dead(members)
+            remove_family(fid)
+            actions.append({"family": fid, "kind": "ghost",
+                            "members": [str(m.get("path", ""))
+                                        for m in members]})
+            continue
+        if not disk_idx:
+            note_dead([members[i] for i in sorted(non_disk)])
+            remove_family(fid)
+            actions.append({"family": fid, "kind": "dissolved",
+                            "reason": "promoted-to-library",
+                            "survivors": []})
+            continue
+        if not non_disk:
+            if fam.get("proposed_merge") or fam.get("related"):
+                referencing[fid] = fam
+            continue                      # untouched: files still exist
+        # some members gone, at least one live
+        edges = fam.get("edges") or []
+        kept, kept_edges = _prune_members(members, edges, disk_idx)
+        dissolve = None
+        if len(disk_idx) < 2 and len(members) >= 2:
+            dissolve = "under-2-live"
+        elif len(disk_idx) >= 2 and edges and not kept_edges \
+                and not fam.get("proposed_merge"):
+            dissolve = "no-surviving-edges"
+        if dissolve:
+            note_dead([members[i] for i in sorted(non_disk)])
+            remove_family(fid)
+            actions.append({
+                "family": fid, "kind": "dissolved", "reason": dissolve,
+                "survivors": [str(m.get("path", "")) for m in kept]})
+            continue
+        # prune in place: same id, evidence intact
+        note_dead([members[i] for i in sorted(non_disk)])
+        tiers = (sorted({e["tier"] for e in kept_edges if e.get("tier")})
+                 if edges else fam.get("tiers", []))
+        fam["members"] = kept
+        fam["edges"] = kept_edges
+        fam["tiers"] = tiers
+        fam["library_matches"] = sum(
+            1 for m in kept if m.get("library_match"))
+        fam["pruned_members"] = list(fam.get("pruned_members") or []) + [
+            str(members[i].get("path", "")) for i in sorted(non_disk)]
+        (families_dir / f"{fid}.json").write_text(json.dumps(fam, indent=1))
+        row_updates[fid] = {
+            "size": len(kept), "tiers": tiers,
+            "first_member": kept[0].get("path", "") if kept else "",
+            "library_matches": fam["library_matches"]}
+        actions.append({"family": fid, "kind": "pruned",
+                        "dropped": len(non_disk)})
+        if fam.get("proposed_merge") or fam.get("related"):
+            referencing[fid] = fam
+
+    # relational sweep: references into removed families dangle no more
+    dangling = 0
+    for fid in sorted(referencing):
+        if fid in removed:
+            continue
+        fam = referencing[fid]
+        changed = False
+        pm = fam.get("proposed_merge")
+        if isinstance(pm, dict) and pm.get("family_id") in removed:
+            del fam["proposed_merge"]
+            row_updates.setdefault(fid, {})["proposed_merge"] = None
+            changed = True
+        rel = fam.get("related")
+        if isinstance(rel, list):
+            kept_rel = [r for r in rel if not (
+                isinstance(r, dict) and r.get("related_family") in removed)]
+            if len(kept_rel) != len(rel):
+                if kept_rel:
+                    fam["related"] = kept_rel
+                else:
+                    fam.pop("related", None)
+                changed = True
+        if changed:
+            dangling += 1
+            (families_dir / f"{fid}.json").write_text(
+                json.dumps(fam, indent=1))
+
+    if removed or row_updates:
+        new_rows = []
+        for r in rows:
+            if r.get("id") in removed:
+                continue
+            if r.get("id") in row_updates:
+                r = {**r, **row_updates[r["id"]]}
+                if r.get("proposed_merge") is None:
+                    r.pop("proposed_merge", None)
+            new_rows.append(r)
+        idx["families"] = new_rows
+        _write_index(dupe_data, idx)
+
+    counts = {k: sum(1 for a in actions if a["kind"] == k)
+              for k in ("ghost", "dissolved", "pruned")}
+    return {"actions": actions, "dead_members": dead_members,
+            "dangling_stripped": dangling,
+            "skipped_root_absent": skipped_root_absent, **counts}
 
 
 # ------------------------------------------------------------- the scan

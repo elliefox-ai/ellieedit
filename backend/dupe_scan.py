@@ -137,8 +137,18 @@ class HashStore:
             " VALUES(?,?,?,?,?,0)",
             (key, size, mtime, _to_s64(dh), _to_s64(ph)))
 
+    def delete(self, key: str) -> int:
+        """Drop one fingerprint row (deletion reconciliation, #66).
+        Returns rows removed. Safe by construction: a missing row only
+        forces a re-hash if the file ever returns."""
+        cur = self.con.execute("DELETE FROM hashes WHERE path=?", (key,))
+        return cur.rowcount
+
     def commit(self):
         self.con.commit()
+
+    def close(self):
+        self.con.close()
 
 
 def hex64(x: int) -> str:
@@ -171,7 +181,23 @@ def collect_images(root: Path, exclude_dirs: set[str] = frozenset()) -> list[Pat
 
 
 def ledger_paths(ledger: Path, dupe_root: Path) -> set[str]:
-    """Absolute paths the ledger already references (never re-surface these)."""
+    """Absolute paths barred from re-pooling by a ledger DECISION.
+
+    Issue #66 Phase A (2026-12-11): kept / rejected / odds / melded members
+    never re-pool — the asymmetry is deliberate (kept = claimed by a
+    resolved family, rejected/odds = ruled out, melded = merged away).
+    ``deferred`` does NOT bar: deferral is a note, not a decision (the
+    router's own words), and barring it would strand the survivor of a
+    dissolved family outside every queue. Any entry bars, not just the
+    latest — a later re-open/defer does not un-decide an earlier ruling;
+    the member stays claimed by its family file meanwhile.
+
+    Member keys keep their stored form: dupe-relative for dupe-root
+    members, ABSOLUTE for gather/gallery members. The old reader joined
+    every key under dupe_root after lstrip("/"), so absolute keys never
+    matched a pool path and ruled gather/gallery members could silently
+    re-pool — the hole this fixes. Absolute keys now resolve as absolute.
+    """
     out: set[str] = set()
     try:
         text = ledger.read_text()
@@ -185,10 +211,18 @@ def ledger_paths(ledger: Path, dupe_root: Path) -> set[str]:
             e = json.loads(line)
         except json.JSONDecodeError:
             continue
-        for rel in (e.get("members") or {}):
-            rel = str(rel).replace("\\", "/").lstrip("/")
+        if not isinstance(e, dict):
+            continue
+        for rel, verdict in (e.get("members") or {}).items():
+            if verdict == "deferred":
+                continue                  # a note, not a decision
+            rel = str(rel).replace("\\", "/")
+            if not rel:
+                continue
             try:
-                out.add(str((dupe_root / rel).resolve()))
+                p = Path(rel)
+                out.add(str(p.resolve()) if p.is_absolute()
+                        else str((dupe_root / rel.lstrip("/")).resolve()))
             except OSError:
                 continue
     return out

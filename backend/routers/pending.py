@@ -269,4 +269,11 @@ def confirm_pending(body: ConfirmBody | None = None, request: Request = None):
                 log.warning("pending confirm: could not unlink %s: %s", rel, e)
         _save(kept)
     _audit("confirm", gone, request)
-    return {"deleted": deleted, "bytes": bytes_freed}
+    out = {"deleted": deleted, "bytes": bytes_freed}
+    if deleted:
+        # Deletion reconciliation (#66): families referencing the
+        # deleted files reconcile NOW (ghost tombstone / dissolve /
+        # prune), not at next scan. Guarded inside; never fails confirm.
+        from .dupe import reconcile_after_explicit_delete
+        out["reconciled"] = reconcile_after_explicit_delete()
+    return out
