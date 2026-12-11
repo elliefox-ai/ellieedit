@@ -8,15 +8,20 @@ import assert from 'node:assert/strict';
 const dupe = readFileSync(new URL('../../frontend/js/modules/dupe.js', import.meta.url), 'utf8');
 
 test('backgroundRefresh defines q before using it (was undefined: refetch never ran)', () => {
-  const fn = dupe.slice(dupe.indexOf('async function backgroundRefresh'));
-  const body = fn.slice(0, fn.indexOf('\n    async function renderList'));
-  assert.match(body, /const q = listQuery\(filter\);/);
-  assert.ok(body.indexOf('const q = listQuery(filter);') <
+  // 2026-12-11 tier/judgeable: URL building moved into familiesUrl,
+  // which defines q (with tier + judgeable scope) before interpolating.
+  const fn = dupe.slice(dupe.indexOf('function familiesUrl'));
+  const body = fn.slice(0, fn.indexOf('\n    function cacheScope'));
+  assert.match(body, /const q = listQuery\(filter, \{ tier: tierFilter, judgeable: massMode \}\);/);
+  assert.ok(body.indexOf('const q = listQuery(') <
             body.indexOf('${q.state}'), 'q defined before use');
+  const bg = dupe.slice(dupe.indexOf('async function backgroundRefresh'));
+  const bgBody = bg.slice(0, bg.indexOf('\n    async function renderList'));
+  assert.match(bgBody, /api\(familiesUrl\(''\)\)/);
   // race guards stay: stale-seq drop + freshness-key check + detail guard
-  assert.match(body, /if \(seq !== viewSeq\) return;/);
-  assert.match(body, /freshKey === listKey\) return;/);
-  assert.match(body, /!current && !detailPending/);
+  assert.match(bgBody, /if \(seq !== viewSeq\) return;/);
+  assert.match(bgBody, /freshKey === listKey\) return;/);
+  assert.match(bgBody, /!current && !detailPending/);
 });
 
 const workTags = readFileSync(new URL('../../frontend/js/modules/work-tags.js', import.meta.url), 'utf8');

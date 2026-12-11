@@ -299,36 +299,113 @@ def jailed(rel: str) -> Path:
     raise HTTPException(400, "path escapes dupe root")
 
 
-def _member_source(p: Path) -> dict | None:
-    """Where a resolved member lives, for the zoom 'back to source
-    folder' button (2026-12-11): a Gallery bank (folder-scan members,
-    or any member under a configured bank root) routes to that bank +
-    folder; a Library path is reported as such (the Library UI is a
-    flat tag listing with no folder/open-at-path route, and library
-    paths are not in the member-root allowlist, so such a member
-    cannot even be served today); anything else (DupeReview/gather
-    trees) has no Gallery home -> None. Longest root wins so a bank
-    nested inside another tree resolves to the bank."""
+def _bank_route(bank: dict, root: Path, rel: str, via: str) -> dict:
+    return {"kind": "gallery", "bank": bank["id"], "path": rel,
+            "dir": rel.rsplit("/", 1)[0] if "/" in rel else "",
+            "via": via}
+
+
+def _member_source(member: dict, p: Path) -> dict:
+    """Where a member lives, for the zoom 'back to source folder'
+    button (2026-12-11; resolution chain widened same day after the
+    button never lit up on Alexander's queue).
+
+    Stored member path forms by family source:
+      - in-gallery folder scan: absolute resolved path under the
+        scanned bank folder (cluster_engine stores abs for every
+        non-"dupe" root), abs_path the same;
+      - v2 straggler pass (also labelled "folder scan" on cards —
+        source cluster-engine-v2 either way): "dupe" root members
+        store dupe-root-RELATIVE paths, "gather"/custom roots store
+        absolute paths under those trees;
+      - v1 straggler scan: same rel-if-dupe / abs-otherwise rule;
+      - dupelib legacy: dupe-root-relative (windows-ish separators).
+    Only the first form is physically under a bank root, so plain
+    containment left the button dark for most of the queue even when
+    the image plainly came from Gallery. Resolution chain, first
+    match wins:
+      a. containment — the jailed resolved path, or the stored
+         abs_path, under a configured bank root (longest root wins
+         so a bank nested inside another tree resolves to the bank);
+      b. twin reinterpretation — the member's path relative to
+         DUPE_ROOT (or to the member root containing it, or the
+         stored relative path itself) exists as a file under a bank
+         root: route to that bank + relative path. Existence-checked,
+         never guessed; the resolved twin must stay inside the bank
+         (a symlink out of the bank would fail bank_jailed anyway).
+         If the same relative path exists in two banks, longest root
+         wins — existence alone cannot disambiguate different content;
+      c. Library containment — reported as such (flat tag listing, no
+         folder route; library paths aren't in the member allowlist,
+         so such a member cannot even be served today);
+      d. none, with a reason naming the stored path form — the
+         disabled button's title says why, never a silent dead state.
+    No content-hash fallback: that would add a full-file read to every
+    detail load (the memory work flagged exactly that cost)."""
     try:
         banks = sorted(_gallery_mod.get_banks(),
                        key=lambda b: len(str(b["root"])), reverse=True)
     except Exception:
         banks = []
-    for b in banks:
-        root = b["root"].resolve()
-        if root in p.parents:
-            rel = p.relative_to(root).as_posix()
-            return {"kind": "gallery", "bank": b["id"], "path": rel,
-                    "dir": rel.rsplit("/", 1)[0] if "/" in rel else ""}
+    bank_roots = [(b, b["root"].resolve()) for b in banks]
+    # (a) containment: jailed path, then stored abs_path
+    candidates = [p]
+    abs_stored = str(member.get("abs_path") or "").replace("\\", "/")
+    if abs_stored and Path(abs_stored).is_absolute():
+        try:
+            candidates.append(Path(abs_stored).resolve())
+        except OSError:
+            pass
+    for cand in candidates:
+        for b, root in bank_roots:
+            if root in cand.parents:
+                return _bank_route(b, root,
+                                   cand.relative_to(root).as_posix(),
+                                   "bank")
+    # (b) twin reinterpretation, existence-checked under each bank
+    rels: list[str] = []
+
+    def _add_rel(rel: str):
+        rel = rel.strip("/")
+        if rel and ".." not in rel.split("/") and rel not in rels:
+            rels.append(rel)
+
+    dupe_root = DUPE_ROOT.resolve()
+    if dupe_root in p.parents:
+        _add_rel(p.relative_to(dupe_root).as_posix())
+    for r in sorted(DUPE_MEMBER_ROOTS,
+                    key=lambda r: len(str(r)), reverse=True):
+        rr = r.resolve()
+        if rr != dupe_root and rr in p.parents:
+            _add_rel(p.relative_to(rr).as_posix())
+    stored = str(member.get("path") or "").replace("\\", "/")
+    if stored and not Path(stored).is_absolute():
+        _add_rel(stored)
+    for rel in rels:
+        for b, root in bank_roots:
+            twin = (root / rel).resolve()
+            if root in twin.parents and twin.is_file():
+                return _bank_route(b, root, rel, "twin")
+    # (c) Library containment
     try:
         from .library import LIBRARY_ROOT
         lroot = LIBRARY_ROOT.resolve()
         if lroot in p.parents:
             return {"kind": "library",
-                    "path": p.relative_to(lroot).as_posix()}
+                    "path": p.relative_to(lroot).as_posix(),
+                    "reason": "in Library — flat tag listing, "
+                              "no folder to open"}
     except Exception:
         pass
-    return None
+    # (d) no Gallery home — say why, naming the stored path form
+    if dupe_root in p.parents:
+        form = f"dupe-tree path '{rels[0] if rels else stored}'"
+    elif stored and Path(stored).is_absolute():
+        form = "path outside every Gallery bank root"
+    else:
+        form = f"stored path '{stored}'"
+    return {"kind": "none",
+            "reason": f"{form} — no twin under any Gallery bank root"}
 
 
 # ---------------------------------------------------------------- index load
@@ -861,16 +938,44 @@ def scan_folder_status():
     return dict(_folder_scan_state)
 
 
+# Tier filter (2026-12-11): STRONGEST tier partitions the queue —
+# exact > near-identical > regional > style — so each family sits in
+# exactly one category and "style" means style is the best evidence
+# the members belong together (the weak-evidence pile). Tiers are a
+# per-family SET of edge tiers; pixel-identical is dupelib's name for
+# exact and folds into it. related is a cross-family link, never
+# grouping evidence. A family with no recognized tier (empty set, or
+# related only) belongs to no category: visible under All tiers only.
+TIER_RANK = {"exact": 0, "pixel-identical": 0, "near-identical": 1,
+             "regional": 2, "style": 3}
+TIER_CATEGORIES = ("exact", "near-identical", "regional", "style")
+
+
+def _strongest_tier(tiers) -> str | None:
+    best = None
+    for t in tiers or []:
+        rank = TIER_RANK.get(t)
+        if rank is None:
+            continue
+        canon = "exact" if t == "pixel-identical" else t
+        if best is None or rank < TIER_RANK[best]:
+            best = canon
+    return best
+
+
 @router.get("/families")
 def families(state: str = "unresolved", cursor: str = "",
              offset: int = 0, limit: int = 0,
              include_archived: int = 0, source: str = "",
-             proposals: int = 0):
+             proposals: int = 0, tier: str = "", judgeable: int = 0):
     if state == "committed":
         state = "resolved"   # lifecycle-view name for the same ledger state
     if state not in ("unresolved", "resolved", "all"):
         raise HTTPException(
             400, "state must be unresolved|committed|resolved|all")
+    if tier and tier not in TIER_CATEGORIES:
+        raise HTTPException(
+            400, "tier must be exact|near-identical|regional|style")
     idx = _index()
     verdicts = _verdicts()
     rows = []
@@ -882,6 +987,8 @@ def families(state: str = "unresolved", cursor: str = "",
             "id": f["id"],
             "size": f.get("size"),
             "tiers": f.get("tiers", []),
+            # strongest-tier category (2026-12-11 tier filter partition)
+            "tier": _strongest_tier(f.get("tiers", [])),
             "first_member": f.get("first_member", ""),
             "state": st,
             # straggler provenance (2026-10-09g): import-batch families
@@ -950,6 +1057,18 @@ def families(state: str = "unresolved", cursor: str = "",
     # a proposed_merge pointer — the ruled/unruled proposal queue view.
     if proposals:
         rows = [r for r in rows if r.get("proposed_merge")]
+    # Tier filter (2026-12-11): strongest-tier category, before pagination
+    # so pages stay dense. See TIER_RANK above for the partition rule.
+    if tier:
+        rows = [r for r in rows if r.get("tier") == tier]
+    # Judgeable (2026-12-11 mass-resolve): only families the mass view
+    # can rule — unresolved and not a merge proposal. Server-side so
+    # pagination stays dense instead of dimmed cards blocking judgeable
+    # ones (Alexander: filter them out entirely from the mass view).
+    if judgeable:
+        rows = [r for r in rows
+                if r["state"] == "unresolved" and not r.get("proposed_merge")]
+    matched = len(rows)
     start = 0
     if cursor:
         try:
@@ -974,19 +1093,32 @@ def families(state: str = "unresolved", cursor: str = "",
     # when nothing changed on disk.
     for r in page:
         r["members"] = _family_preview(r["id"])
-    total_all = len(idx["families"])
-    if proposals:
-        total_all = sum(1 for f in idx["families"]
-                        if f.get("proposed_merge"))
-    elif source:
-        total_all = sum(1 for f in idx["families"]
-                        if f.get("source", "") == source)
     next_cursor = page[-1]["id"] if page and start + size < len(rows) else None
+    # Scoped tallies (2026-12-11 tier/judgeable): total counts families
+    # matching the narrowings (source/proposals/tier/judgeable) across
+    # states, as before; counts are per-state scoped by source+tier so
+    # pill badges describe the loaded scope; tier_counts partitions the
+    # chip scope (state+source+proposals+judgeable) by strongest tier
+    # for chip labels. matched (above) is the exact row denominator.
+    total_all = 0
     counts = {"unresolved": 0, "resolved": 0}
+    tier_counts = {c: 0 for c in TIER_CATEGORIES}
+    tier_counts["other"] = 0
     for f in idx["families"]:
         if source and f.get("source", "") != source:
             continue
-        counts[_family_state(f["id"], verdicts)] += 1
+        st = _family_state(f["id"], verdicts)
+        strongest = _strongest_tier(f.get("tiers", []))
+        if not tier or strongest == tier:
+            counts[st] += 1
+        if proposals and not f.get("proposed_merge"):
+            continue
+        if judgeable and (st != "unresolved" or f.get("proposed_merge")):
+            continue
+        if not tier or strongest == tier:
+            total_all += 1
+        if state == "all" or st == state:
+            tier_counts[strongest or "other"] += 1
     # Cache key (2026-10-08n): index+ledger mtimes. Clients hold the listing
     # in memory keyed by this and skip the refetch on tab return when both
     # are unchanged (same key /status exposes).
@@ -999,7 +1131,8 @@ def families(state: str = "unresolved", cursor: str = "",
     except OSError:
         key = f"{idx_mt}:0.0"
     return {"items": page, "next_cursor": next_cursor,
-            "counts": counts, "total": total_all, "key": key,
+            "counts": counts, "total": total_all, "matched": matched,
+            "tier_counts": tier_counts, "key": key,
             "rehydrated": rehydrated, "archived_hidden": archived_hidden}
 
 
@@ -1195,9 +1328,11 @@ def family_detail(fid: str):
             v["thumb"] = None
             v["jailed"] = True
             v["exists"] = False
-            v["source"] = None
+            v["source"] = {"kind": "none",
+                           "reason": "member path escapes the dupe jail "
+                                     "— cannot resolve a source folder"}
         else:
-            v["source"] = _member_source(p)
+            v["source"] = _member_source(m, p)
             if p.is_file():
                 _fingerprint(v, p)
                 if "exists" not in v:
