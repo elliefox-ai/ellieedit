@@ -72,6 +72,22 @@ _TIER_BY_CODE = {0: TIER_EXACT, 1: TIER_NEAR, 2: TIER_REGIONAL, 3: TIER_STYLE}
 GROUPING_TIERS = frozenset({
     TIER_EXACT, TIER_NEAR, TIER_REGIONAL, TIER_STYLE, "pixel-identical"})
 
+# Attachment pass (2026-12-11): greedy 1:1 pairing can leave a chain
+# loser unmatched even when it plainly belongs to the resulting pair.
+# An unmatched pool image may therefore attach as a LEAF to an existing
+# greedy/exact component, but only on evidence stricter than ordinary
+# family formation: exact/near-identical tier, dhash distance <= 4, or
+# style r >= 0.85. These are deliberately named constants so verdict
+# calibration can tune the rescue bound without touching formation.
+ATTACH_TIERS = frozenset({TIER_EXACT, TIER_NEAR})
+ATTACH_DHASH_MAX = 4
+ATTACH_STYLE_MIN = 0.85
+# Cap the component attachment may produce. Six keeps every member in
+# the listing card's six-member preview; review/commit themselves are
+# member-generic. Pre-existing exact chains may already exceed this —
+# attachment simply adds nothing to them.
+ATTACH_MAX_COMPONENT_SIZE = 6
+
 # Orientation bands for the aspect gate (Change 2, 2026-11-24). Aspect =
 # width/height POST-EXIF-transpose, i.e. the orientation the reviewer
 # sees: portrait < 0.9, square 0.9–1.1, landscape > 1.1. Two images are
@@ -266,12 +282,19 @@ def _popcount(x: np.ndarray) -> np.ndarray:
     return _POP8[b].sum(axis=-1).astype(np.int32)
 
 
-def compute_edges(dh, ph, p63, coarse, *, chunk: int = CH, dims=None):
-    """One chunked distance pass -> (cluster_edges, pair_candidates).
+def _compute_edges_all(dh, ph, p63, coarse, *, chunk: int = CH, dims=None):
+    """One chunked distance pass -> (cluster_edges, pair_candidates,
+    attach_candidates).
 
     cluster_edges: [(i, j, tier_code)] i<j — union-find input. INCLUDES d==0.
     pair_candidates: [(key, i, j, mode, distance, tier)] i<j — greedy-pair
     input. Per-channel ``d >= 1`` (trap a): identical images yield NONE.
+    attach_candidates: same tuple shape, but only pairs passing the
+    stricter attachment bound (ATTACH_* constants). They are computed in
+    this same pass because the pair candidates alone cannot express the
+    bound: exact pairs yield no pair candidate, a near-identical pair
+    with dhash distance 7-8 may yield none either, and a strong style
+    match is suppressed whenever a weaker hash pair exists.
 
     Channels (any one makes a cluster edge):
       primary  T1/T2/exact over 64-bit dhash + 64-bit phash (dupe_scan tiers)
@@ -290,7 +313,7 @@ def compute_edges(dh, ph, p63, coarse, *, chunk: int = CH, dims=None):
     p63 = np.asarray(p63, dtype=np.uint64)
     coarse = np.asarray(coarse, dtype=np.float32).reshape(len(dh), COARSE_DIM)
     n = len(dh)
-    cluster, cands = [], []
+    cluster, cands, attach = [], [], []
     cols = np.arange(n)[None, :]
     if dims is not None:
         _w = np.array([d[0] if d and d[0] else 0 for d in dims], dtype=np.float64)
@@ -351,6 +374,37 @@ def compute_edges(dh, ph, p63, coarse, *, chunk: int = CH, dims=None):
                 mode, dist = "style", round(float(r[a, b]), 4)
                 key, tier = 1.0 + (1.0 - float(r[a, b])), TIER_STYLE
             cands.append((key, gi, gj, mode, dist, tier))
+        # Attachment candidates (2026-12-11): exact/near tier, dhash
+        # <= ATTACH_DHASH_MAX, or style r >= ATTACH_STYLE_MIN. Hash
+        # evidence outranks style in the key, exactly as pair candidates
+        # order it (hash keys < 1 <= style keys), so "best component"
+        # uses the ordering the rest of the engine already trusts. No
+        # STYLE_MAX cap here: r above it is stronger style evidence,
+        # and the hash channels have already had their chance to claim
+        # the pair through the exact/near/dhash arms above.
+        attach_hash = exact | t1 | (dd <= ATTACH_DHASH_MAX)
+        attach_style = r >= ATTACH_STYLE_MIN
+        for a, b in zip(*np.nonzero(upper & _compat &
+                                    (attach_hash | attach_style))):
+            gi, gj = int(a) + i0, int(b)
+            tier = _TIER_BY_CODE[int(code[a, b])]
+            if exact[a, b]:
+                attach.append((0.0, gi, gj, "exact", 0, TIER_EXACT))
+            elif attach_hash[a, b]:
+                attach.append((int(dd[a, b]) / 64.0, gi, gj, "dhash",
+                               int(dd[a, b]), tier))
+            else:
+                attach.append((1.0 + (1.0 - float(r[a, b])), gi, gj,
+                               "style", round(float(r[a, b]), 4), tier))
+    return cluster, cands, attach
+
+
+def compute_edges(dh, ph, p63, coarse, *, chunk: int = CH, dims=None):
+    """(cluster_edges, pair_candidates) — see _compute_edges_all. Kept
+    as the two-value shape existing callers/tests unpack; the scan uses
+    _compute_edges_all directly to also get attachment candidates."""
+    cluster, cands, _attach = _compute_edges_all(
+        dh, ph, p63, coarse, chunk=chunk, dims=dims)
     return cluster, cands
 
 
@@ -390,17 +444,38 @@ def union_find_groups(n: int, cluster_edges) -> list[list[int]]:
                   key=lambda g: g[0])
 
 
-def stored_family_units(cluster_edges, cands, n: int):
-    """Stored edges + their connected components (Bugs 1+2, 2026-11-24).
+def stored_family_units(cluster_edges, cands, n: int, attach_cands=()):
+    """Stored edges + their connected components (Bugs 1+2, 2026-11-24;
+    attachment pass 2026-12-11).
 
-    Returns (stored_edges, components). stored_edges are the greedy pairs
-    plus one edge per exact-duplicate pair (greedy pairing excludes d==0,
-    so exact twins otherwise get no stored edge at all); an exact pair
-    already covered by a greedy pair is not duplicated. Components are the
-    connected components over the stored edges — since greedy pairs are
-    1:1, components are the pairs themselves except where exact edges
-    chain (a 3-way exact set chains into one 3-member family). A member
-    in no stored edge is in no component: it forms no family.
+    Returns (stored_edges, components). Base stored edges are the greedy
+    pairs plus one edge per exact-duplicate pair (greedy pairing excludes
+    d==0, so exact twins otherwise get no stored edge at all); an exact
+    pair already covered by a greedy pair is not duplicated. Base
+    components are the connected components over those edges — since
+    greedy pairs are 1:1, they are the pairs themselves except where
+    exact edges chain (a 3-way exact set chains into one 3-member
+    family).
+
+    Attachment pass: an image in NO base component (a chain loser — its
+    partners were claimed by slightly better pairs) may attach as a leaf
+    to a base component through its strongest qualifying attach
+    candidate (exact/near tier, dhash <= ATTACH_DHASH_MAX, or style
+    r >= ATTACH_STYLE_MIN; see _compute_edges_all). Rules that keep
+    this from re-creating mega-families:
+      * ONE pass, candidates considered strongest-first (the candidate
+        key ordering: hash before style, ascending normalized distance);
+      * the target endpoint must be in a BASE component — an attached
+        leaf never enables further chaining in the same pass;
+      * a component stops accepting leaves at
+        ATTACH_MAX_COMPONENT_SIZE members;
+      * an image that already has a pair/exact edge is never stolen,
+        and two unmatched images never pair up here (that would be new
+        family formation, not attachment).
+    Attached edges are stored like any other (tier/mode/distance) plus
+    ``attached: True`` provenance, so the UI and verdict calibration
+    can tell a rescued leaf from a greedy pair. A member still in no
+    stored edge after the pass is in no component: it forms no family.
     """
     pairs = greedy_pairs(cands)
     _paired = {(min(e["a"], e["b"]), max(e["a"], e["b"])) for e in pairs}
@@ -409,6 +484,37 @@ def stored_family_units(cluster_edges, cands, n: int):
                    for i, j, c in cluster_edges if c == 0
                    and (i, j) not in _paired]
     stored = pairs + exact_edges
+    base_components = union_find_groups(
+        n, [(e["a"], e["b"], 0) for e in stored])
+    if attach_cands:
+        comp_of: dict[int, int] = {}
+        sizes: list[int] = []
+        for ci, comp in enumerate(base_components):
+            sizes.append(len(comp))
+            for i in comp:
+                comp_of[i] = ci
+        attached: set[int] = set()
+        for _key, i, j, mode, dist, tier in sorted(
+                attach_cands, key=lambda c: (c[0], c[1], c[2])):
+            # Exactly one endpoint unmatched (the leaf), the other in a
+            # base component (the anchor). Both-matched would steal or
+            # duplicate; both-unmatched would form a new pair.
+            if i in comp_of and j not in comp_of:
+                anchor, leaf = i, j
+            elif j in comp_of and i not in comp_of:
+                anchor, leaf = j, i
+            else:
+                continue
+            if leaf in attached:
+                continue
+            ci = comp_of[anchor]
+            if sizes[ci] >= ATTACH_MAX_COMPONENT_SIZE:
+                continue
+            attached.add(leaf)
+            sizes[ci] += 1
+            stored.append({"a": min(i, j), "b": max(i, j), "tier": tier,
+                           "mode": mode, "distance": dist,
+                           "attached": True})
     components = union_find_groups(n, [(e["a"], e["b"], 0) for e in stored])
     return stored, components
 
@@ -841,7 +947,7 @@ def scan_incremental(roots: list[dict], dupe_root: Path, dupe_data: Path,
 
     pool.sort(key=lambda it: it["abs"])               # deterministic order
     n = len(pool)
-    cluster_edges, cands = compute_edges(
+    cluster_edges, cands, attach_cands = _compute_edges_all(
         [it["dhash"] for it in pool], [it["phash"] for it in pool],
         [int(it["phash63"]) for it in pool],
         np.array([it["coarse"] for it in pool], dtype=np.float32)
@@ -859,8 +965,12 @@ def scan_incremental(roots: list[dict], dupe_root: Path, dupe_data: Path,
     # it stays unclaimed and is re-pooled on the next scan — EXCEPT
     # singletons that match an existing family, which still become proposal
     # / ambiguity families exactly as before. No silent carry-along rule:
-    # membership requires a stored edge.
-    stored_edges, components = stored_family_units(cluster_edges, cands, n)
+    # membership requires a stored edge. Since 2026-12-11 that stored edge
+    # may also be an attachment leaf edge: a chain loser rescued onto the
+    # pair it plainly belongs to, under the stricter ATTACH_* bound, one
+    # pass, no chaining through leaves, component size capped.
+    stored_edges, components = stored_family_units(
+        cluster_edges, cands, n, attach_cands)
     edged = {i for e in stored_edges for i in (e["a"], e["b"])}
     matches = match_existing(pool, load_existing_members(families_dir, dupe_root))
 
@@ -941,6 +1051,8 @@ def scan_incremental(roots: list[dict], dupe_root: Path, dupe_data: Path,
             "proposals": n_prop, "pairs": len(pairs),
             "exact_edges": sum(1 for e in stored_edges
                                if e["mode"] == "exact"),
+            "attachments": sum(1 for e in stored_edges
+                               if e.get("attached")),
             "rebuild_dropped": dropped,
             "reformed": reform["reformed"],
             "reformed_created": reform["reformed_created"],

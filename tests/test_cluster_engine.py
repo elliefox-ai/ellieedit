@@ -234,20 +234,168 @@ def _fully_edged(fam) -> bool:
     return seen == set(range(len(fam["members"])))
 
 
-def test_stored_edges_define_membership_chain_loser_forms_no_family():
+def test_stored_edges_define_membership_chain_loser_attaches_as_leaf():
     # T4 chain at the formation rule: a-b d=2, b-c d=1 — greedy takes
-    # (b,c); a has a cluster edge to b but no stored edge, so it is in NO
-    # component and forms no family (the old union-find grouping admitted
-    # it unedged). The cluster still spans all three — only the STORED
-    # edges decide membership now.
+    # (b,c) and a is the chain loser. Since the attachment pass
+    # (2026-12-11) a's d=2 edge to b passes the stricter bound
+    # (dhash <= ATTACH_DHASH_MAX), so a attaches as a leaf with a stored
+    # edge of its own — membership still requires a stored edge, never
+    # union-find carry-along (the old grouping admitted it unedged).
     dh = [0b0, 0b11, 0b111]
     ph = [0, 0, 0]
     p63 = [(1 << 40) * 0, (1 << 50) - 1, (1 << 20) - 1]       # far in phash63
-    cl, cands = ce.compute_edges(dh, ph, p63, np.zeros((3, 256), np.float32))
+    cl, cands, attach = ce._compute_edges_all(
+        dh, ph, p63, np.zeros((3, 256), np.float32))
     assert ce.union_find_groups(3, cl) == [[0, 1, 2]]          # cluster: all 3
-    stored, comps = ce.stored_family_units(cl, cands, 3)
+    stored, comps = ce.stored_family_units(cl, cands, 3, attach)
+    assert [(e["a"], e["b"]) for e in stored] == [(1, 2), (0, 1)]
+    assert stored[1]["attached"] is True
+    assert stored[1]["mode"] == "dhash" and stored[1]["distance"] == 2
+    assert comps == [[0, 1, 2]]
+
+
+# Far-apart 64-bit phash patterns (pairwise distance >= 32) so no T1
+# near-identical tier fires unless a test sets it up deliberately.
+_FAR_PH = [0, (1 << 64) - 1, 0xAAAAAAAAAAAAAAAA, 0x5555555555555555,
+           0xCCCCCCCCCCCCCCCC, 0x3333333333333333, 0xF0F0F0F0F0F0F0F0,
+           0x0F0F0F0F0F0F0F0F, 0xFF00FF00FF00FF00]
+
+
+def _bits(*idxs):
+    out = 0
+    for i in idxs:
+        out |= 1 << i
+    return out
+
+
+def test_chain_loser_without_qualifying_edge_forms_no_family():
+    # a-b d=6, a-c d=5, b-c d=1: greedy takes (b,c); a's edges are past
+    # the attachment bound (dhash > 4, no near tier, no style), so a
+    # still forms no family — the bound is stricter than formation.
+    dh = [_bits(1, 2, 3, 4, 5), _bits(0), 0]
+    cl, cands, attach = ce._compute_edges_all(
+        dh, _FAR_PH[:3], _FAR_PH[:3], np.zeros((3, 256), np.float32))
+    stored, comps = ce.stored_family_units(cl, cands, 3, attach)
     assert [(e["a"], e["b"]) for e in stored] == [(1, 2)]
     assert comps == [[1, 2]]                                   # member 0: no family
+
+
+def test_attachment_picks_best_component():
+    # Two pairs; the leaf qualifies for both (d=4 to pair one, d=2 to
+    # pair two) and must land on the stronger match.
+    dh = [0, _bits(0), _bits(1, 2, 3, 4, 5, 6), _bits(1, 2, 3, 4, 5, 6, 7),
+          _bits(1, 2, 3, 4)]
+    cl, cands, attach = ce._compute_edges_all(
+        dh, _FAR_PH[:5], _FAR_PH[:5], np.zeros((5, 256), np.float32))
+    stored, comps = ce.stored_family_units(cl, cands, 5, attach)
+    assert comps == [[0, 1], [2, 3, 4]]
+    leaf_edge, = [e for e in stored if e.get("attached")]
+    assert (leaf_edge["a"], leaf_edge["b"], leaf_edge["distance"]) == (2, 4, 2)
+
+
+def test_attachment_no_chaining_through_leaf():
+    # a attaches to the (b,c) pair at d=2. d matches ONLY a (near tier,
+    # dhash d=7 — no pair candidate, so greedy never pairs them); an
+    # attached leaf must not enable chaining, so d forms no family.
+    dh = [_bits(0, 1, 2), _bits(0), 0,
+          _bits(0, 1, 2, 3, 4, 5, 6, 7, 8, 9)]
+    ph = [0, _FAR_PH[1], _FAR_PH[2], 0]      # a-d phash-identical: T1 near
+    cl, cands, attach = ce._compute_edges_all(
+        dh, ph, _FAR_PH[:4], np.zeros((4, 256), np.float32))
+    stored, comps = ce.stored_family_units(cl, cands, 4, attach)
+    assert comps == [[0, 1, 2]]                                # member 3: no family
+    assert [(e["a"], e["b"]) for e in stored if e.get("attached")] == [(0, 1)]
+
+
+def test_attachment_near_tier_beyond_pair_candidate_gate():
+    # a-b is near-identical (T1) at dhash d=7: too far for a pair
+    # candidate (dhash tol 6), so greedy leaves a unmatched — but the
+    # near tier passes the attachment bound and rescues it.
+    dh = [_bits(0, 1, 2, 3, 4, 5, 6), 0, _bits(0)]
+    ph = [0, 0, _FAR_PH[1]]
+    cl, cands, attach = ce._compute_edges_all(
+        dh, ph, _FAR_PH[:3], np.zeros((3, 256), np.float32))
+    stored, comps = ce.stored_family_units(cl, cands, 3, attach)
+    assert comps == [[0, 1, 2]]
+    leaf_edge, = [e for e in stored if e.get("attached")]
+    assert leaf_edge["tier"] == "near-identical"
+    assert leaf_edge["mode"] == "dhash" and leaf_edge["distance"] == 7
+
+
+def test_attachment_style_bound():
+    # Leaf at style r=0.90 to the pair attaches; leaf at r=0.84 (past
+    # ATTACH_STYLE_MIN, though inside formation's STYLE_MIN) does not.
+    # Hashes are far apart for both leaves — style is the only channel.
+    coarse = np.zeros((4, 256), np.float32)
+    coarse[0, 0] = coarse[1, 0] = 1.0
+    coarse[2, 0], coarse[2, 1] = 0.90, np.sqrt(1 - 0.90 ** 2)
+    coarse[3, 0], coarse[3, 1] = 0.84, -np.sqrt(1 - 0.84 ** 2)
+    dh = [0, _bits(0), _bits(*range(10, 30)), _bits(*range(35, 55))]
+    cl, cands, attach = ce._compute_edges_all(
+        dh, _FAR_PH[:4], _FAR_PH[:4], coarse)
+    stored, comps = ce.stored_family_units(cl, cands, 4, attach)
+    assert comps == [[0, 1, 2]]                                # member 3: no family
+    leaf_edge, = [e for e in stored if e.get("attached")]
+    assert leaf_edge["mode"] == "style" and leaf_edge["distance"] == 0.9
+
+
+def test_attachment_size_cap_strongest_first():
+    # Handcrafted candidates: a pair plus seven qualifying leaves.
+    # The component stops at ATTACH_MAX_COMPONENT_SIZE, strongest
+    # leaves first; the rest form no family.
+    cands = [(1 / 64, 0, 1, "dhash", 1, "regional")]
+    attach = [(leaf / 64, 0, leaf, "dhash", 2, "regional")
+              for leaf in range(2, 9)]                         # leaves 2..8
+    stored, comps = ce.stored_family_units([], cands, 9, attach)
+    assert comps == [list(range(ce.ATTACH_MAX_COMPONENT_SIZE))]
+    assert [e["b"] for e in stored if e.get("attached")] == [2, 3, 4, 5]
+
+
+def test_attachment_never_steals_paired_or_pairs_unmatched():
+    # A qualifying edge between two already-paired images changes
+    # nothing, and a qualifying edge between two unmatched images
+    # forms no pair — attachment is leaf-to-component only.
+    cands = [(1 / 64, 0, 1, "dhash", 1, "regional"),
+             (1 / 64, 2, 3, "dhash", 1, "regional")]
+    attach = [(2 / 64, 0, 2, "dhash", 2, "regional"),
+              (2 / 64, 4, 5, "dhash", 2, "regional")]
+    stored, comps = ce.stored_family_units([], cands, 6, attach)
+    assert comps == [[0, 1], [2, 3]]
+    assert not any(e.get("attached") for e in stored)
+
+
+def test_exact_chain_unchanged_by_attachment():
+    # Exact triangle: all exact edges are already stored, so the
+    # attachment pass adds nothing and marks nothing.
+    cl = [(0, 1, 0), (0, 2, 0), (1, 2, 0)]
+    attach = [(0.0, 0, 1, "exact", 0, "exact"),
+              (0.0, 0, 2, "exact", 0, "exact"),
+              (0.0, 1, 2, "exact", 0, "exact")]
+    stored, comps = ce.stored_family_units(cl, [], 3, attach)
+    assert comps == [[0, 1, 2]] and len(stored) == 3
+    assert not any(e.get("attached") for e in stored)
+
+
+def test_scan_writes_attached_leaf_family(world, monkeypatch):
+    # Wiring: scan_incremental feeds attach candidates through, the
+    # family JSON carries the leaf + its attached edge, and the summary
+    # counts it. Edge computation is stubbed to a known chain shape;
+    # hashing/writing run for real.
+    d = world["dupe"]
+    for name in ("a.png", "b.png", "c.png"):
+        _save(_img(700 + len(name)), d / name)
+    monkeypatch.setattr(
+        ce, "_compute_edges_all",
+        lambda *a, **kw: ([(0, 1, 2), (1, 2, 1)],
+                          [(1 / 64, 1, 2, "dhash", 1, "near-identical")],
+                          [(2 / 64, 0, 1, "dhash", 2, "regional")]))
+    s = _run(world)
+    assert s["families"] == 1 and s["attachments"] == 1
+    fam, = _fams(world).values()
+    assert _names(fam) == {"a.png", "b.png", "c.png"}
+    assert _fully_edged(fam)
+    leaf_edge, = [e for e in fam["edges"] if e.get("attached")]
+    assert leaf_edge["mode"] == "dhash" and leaf_edge["distance"] == 2
 
 
 def test_three_way_exact_set_is_one_fully_edged_family(world):
