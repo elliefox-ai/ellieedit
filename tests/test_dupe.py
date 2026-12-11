@@ -424,6 +424,75 @@ def test_status_cache_invalidated_by_verdict(env, client):
     assert client.get("/api/dupe/status").json()["resolved"] == 1
 
 
+def test_member_source_gallery_bank_vs_dupe_tree(env, client, monkeypatch):
+    """Cheap-wins 2026-12-11: detail members carry their source — a
+    Gallery-bank member (folder-scan shape: absolute path under a bank
+    root) routes to bank+folder; a DupeReview-tree member has none;
+    a Library path is reported as library (no folder route exists)."""
+    from backend.routers import library as library_mod
+    root, _, tmp = env
+    groot = tmp / "gallery"
+    (groot / "sub2").mkdir()
+    _png(groot / "sub2" / "g.png", (10, 20, 30))
+    fam_path = dupe_mod.DUPE_DATA / "families" / "fam-aaaaaaaaaaaa.json"
+    fam = json.loads(fam_path.read_text())
+    fam["members"].append({"path": str(groot / "sub2" / "g.png")})
+    fam_path.write_text(json.dumps(fam))
+    det = client.get("/api/dupe/families/fam-aaaaaaaaaaaa").json()
+    by_name = {m["name"]: m for m in det["members"]}
+    assert by_name["g.png"]["source"] == {
+        "kind": "gallery", "bank": "primary",
+        "path": "sub2/g.png", "dir": "sub2"}
+    assert by_name["a.png"]["source"] is None   # dupe tree: no Gallery home
+    # Library resolution is honest about the obstacle, unit-level (a
+    # library member path is outside the jail allowlist, so detail
+    # would report it jailed with source None).
+    lroot = tmp / "library"
+    lroot.mkdir()
+    monkeypatch.setattr(library_mod, "LIBRARY_ROOT", lroot)
+    assert dupe_mod._member_source(lroot / "tag" / "x.png") == {
+        "kind": "library", "path": "tag/x.png"}
+
+
+def test_families_listing_does_not_compute_death_ghosts(env, client,
+                                                        monkeypatch):
+    """Cheap-wins lag fix: the unresolved listing must not compute death
+    ghosts — rehydration is retired, so the result was discarded, yet the
+    cache key (index:ledger) rebuilt it after every verdict append."""
+    calls = []
+    real = dupe_mod._death_ghosts
+    monkeypatch.setattr(dupe_mod, "_death_ghosts",
+                        lambda v, i: (calls.append(1), real(v, i))[1])
+    r = client.get("/api/dupe/families?state=unresolved")
+    assert r.status_code == 200
+    assert calls == [], "listing computed death ghosts it then discards"
+    # /death-row is the live consumer and still computes them
+    client.get("/api/dupe/death-row")
+    assert calls != []
+
+
+def test_status_freshness_not_rearmed_by_verdict(env, client, monkeypatch):
+    """Cheap-wins lag fix: a ledger append must not re-arm the freshness
+    walk — its cache is keyed on the index mtime only. (Status counts
+    still refresh: the payload key keeps the ledger mtime.)"""
+    dupe_mod._status_cache = None
+    dupe_mod._freshness_cache = None
+    client.get("/api/dupe/status")                        # first: walk happens
+    walked = []
+    real_walk = dupe_mod._freshness_walk
+    monkeypatch.setattr(dupe_mod, "_freshness_walk",
+                        lambda m: (walked.append(1), real_walk(m))[1])
+    client.post("/api/dupe/families/fam-aaaaaaaaaaaa/verdict",
+                json={"members": {"a.png": "kept", "b.png": "kept",
+                                  "sub/c.png": "kept"}})
+    dupe_mod._status_cache = None   # force payload recompute, keep freshness
+    s = client.get("/api/dupe/status")
+    assert s.status_code == 200 and s.json()["resolved"] == 1
+    assert walked == [], "verdict append re-armed the freshness walk"
+    dupe_mod._status_cache = None
+    dupe_mod._freshness_cache = None
+
+
 def test_families_cheap_jail_flags_without_resolve(env, client):
     """Traversal-shaped member paths are flagged jailed in listings without a
     per-request resolve of the real tree."""

@@ -103,7 +103,7 @@ export function createTagFilterRow({ names, active, onToggle }) {
 }
 
 // Per-image picker sheet. Existing tags render as removable chips (click =
-// confirm, then remove — dropping a tag discards a recorded intention);
+// remove, no confirm — Alexander 2026-12-11);
 // the named set renders as add buttons (already-carried tags disabled).
 // Click-only; Escape or ✕ closes. onChanged(tags) fires after each change.
 export async function openTagPicker({ path, bank, names, current, onChanged }) {
@@ -131,11 +131,12 @@ export async function openTagPicker({ path, bank, names, current, onChanged }) {
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.textContent = `✕ ${t}`;
-      chip.title = 'Remove this tag (asks first — removing discards a recorded intention)';
+      chip.title = 'Remove this tag';
       chip.style.cssText = 'min-height:44px;min-width:44px;font-size:13px;background:#4a3a4a;' +
         'border:1px solid #7a5a7a;border-radius:8px;color:#f0d8f0;cursor:pointer;';
       chip.addEventListener('click', async () => {
-        if (!confirm(`Remove work tag "${t}" from this image?`)) return;
+        // No confirm (Alexander, 2026-12-11): removal is one tap.
+        // Flow otherwise unchanged — DELETE, then re-render on success.
         try {
           await removeTag(path, t, bank);
           have.delete(t);

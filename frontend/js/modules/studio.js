@@ -880,7 +880,19 @@ export function mountStudio(panel, jobbar) {
     syncRefImage(); syncPinBtn();
     say('baseline unpinned');
   }
+  // Belt-and-braces (cheap-wins 2026-12-11): Pinned selected but no
+  // applicable pin (none stored, or pinned for another workflow
+  // configuration) falls back to Result — the toggle must never stay
+  // lit with nothing behind it. Returns true when it reset.
+  function resetRefModeIfPinGone() {
+    if (refMode === 'pinned' && (!pin || pin.key !== pinKey())) {
+      refMode = 'result'; splitOn = false;
+      return true;
+    }
+    return false;
+  }
   function syncPinBtn() {
+    resetRefModeIfPinGone();
     // Pinnable = a Result with a server path is displayed — the viewed
     // stack entry OR a candidate preview (bug fix 2026-12-09: a fresh
     // render previews without promoting, so stack-only gating hid Pin).
@@ -990,6 +1002,7 @@ export function mountStudio(panel, jobbar) {
     syncComparer(); syncPinBtn();
   }
   function syncComparer() {
+    resetRefModeIfPinGone();
     const s = stack;
     // Split engages only when a real reference exists: Result selected
     // has nothing to split against (the toggle is disabled then).
@@ -1151,7 +1164,10 @@ export function mountStudio(panel, jobbar) {
       } catch { /* fall through to the single-entry stack */ }
       const prevStack = stack;
       stack = seeded || createStack(outEntry);
-      splitOn = false; cmpPct = 100;
+      // New working image: selector back to Result (cheap-wins
+      // 2026-12-11 — this reset omitted refMode, so Pinned stayed lit
+      // and the pinned baseline painted full-view over the new image).
+      refMode = 'result'; splitOn = false; cmpPct = 100;
       zoomScale = 1; zoomTx = 0; zoomTy = 0;
       captureLastMask(); maskCanvas = null; maskPainted = false; maskUndoStack = [];
       clearPreview();
@@ -2277,12 +2293,18 @@ Uncheck any that are addressed; the save keeps the rest.`;
     const editId = v && v[wfModel] && v[wfModel].edit;
     if (!editId || !wfDefs.some(w => w.id === editId && w.available)) wfEdit = false;
     renderVariants();
+    // Model switch changes the composed workflow id the pin is keyed
+    // to — re-sync so a now-inapplicable pin un-lights Pinned.
+    loadPinForCurrentWf();
+    if (stack || previewUrl) syncRefImage();
   });
   el['seg-edit'].addEventListener('click', e => {
     const b = e.target.closest('button[data-e]');
     if (!b || b.disabled) return;
     wfEdit = b.dataset.e === '1';
     renderVariants();
+    loadPinForCurrentWf();
+    if (stack || previewUrl) syncRefImage();
     say(wfEdit ? 'edit mode — working image will be used as the source'
                : 'generate mode — fresh t2i');
   });
@@ -2976,6 +2998,11 @@ Uncheck any that are addressed; the save keeps the rest.`;
     renderLoras();
     setDenoise(st.denoise);
     setScale(st.scale_mode);   // absent in states saved before the Scale toggle -> default Rescale
+    // Programmatic workflow changes (preset/ReUse/restore) never fired
+    // el.wf's change event, so the previous family's pin survived into
+    // a family that has none (cheap-wins 2026-12-11). Reload + repaint.
+    loadPinForCurrentWf();
+    if (stack || previewUrl) syncRefImage();
   }
   let savedPresets = [];
   async function loadPresets() {

@@ -1633,7 +1633,9 @@ def test_compare_bar_rework_selector_pins():
     # same-URL guard: drag-time syncComparer calls must not reload img-b
     assert "getAttribute('src') !== topUrl" in studio
     # each new-Result landing resets the selector to Result
-    assert studio.count("refMode = 'result'; splitOn = false; cmpPct = 100;") == 3
+    # 4th site: openWorking's new-working-image reset (cheap-wins
+    # 2026-12-11 — it omitted refMode, so Pinned stayed lit on a new image)
+    assert studio.count("refMode = 'result'; splitOn = false; cmpPct = 100;") == 4
     # pinning ONLY records the baseline: savePin/unpin never repaint the
     # canvas (the old showCurrent() call nulled the preview and swapped
     # the canvas to the source image)
@@ -1651,6 +1653,13 @@ def test_compare_bar_rework_selector_pins():
     assert "el.cmpbar.style.display = (s || previewUrl) ? 'flex' : 'none';" in studio
     # Pinned select button + Restore button exist only while a pin exists
     assert "pinBtn.hidden = !pin;" in studio
+    # cheap-wins 2026-12-11: Pinned with no applicable pin falls back to
+    # Result in both sync paths; programmatic workflow changes reload
+    # the pin (applyState + model/edit segment handlers)
+    assert "function resetRefModeIfPinGone()" in studio
+    assert "if (refMode === 'pinned' && (!pin || pin.key !== pinKey()))" in studio
+    assert studio.count("resetRefModeIfPinGone();") == 2
+    assert studio.count("loadPinForCurrentWf();") >= 4
     assert "pinBtn.disabled = !pin || pin.key !== pinKey();" in studio
     assert "el.restorepin.hidden = !pin;" in studio
     # Restore button: a button (not a menu item), Alexander's label, next
@@ -1836,7 +1845,9 @@ def test_stage4_canvas_preview_pins():
     # the preview always lands in all three paths (run completion,
     # candidate tap, mask run) — via showResult, resetting the selector
     assert studio.count("showResult();") >= 4
-    assert studio.count("refMode = 'result'; splitOn = false; cmpPct = 100;") == 3
+    # 4th site: openWorking's new-working-image reset (cheap-wins
+    # 2026-12-11 — it omitted refMode, so Pinned stayed lit on a new image)
+    assert studio.count("refMode = 'result'; splitOn = false; cmpPct = 100;") == 4
     assert "if (!compareOn) {" not in studio   # candidate gates gone; the
     # filter preview that shared the flag went with the filters section
     assert "previewed = collected[0]" in studio   # first candidate is the viewed one

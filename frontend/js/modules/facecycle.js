@@ -211,7 +211,10 @@ function panelHTML() {
       <button class="ee-btn" data-act="meld-cancel" style="min-height:40px">✕ Cancel</button>
     </div>
     <div class="fc-canvas-wrap" data-id="canvas-container"></div>
-    <button class="ee-btn fc-drawer-toggle" data-act="toggle-thumbs" aria-expanded="false" style="align-self:flex-start" title="Show/hide the media strip (drop images here too)">🎞 Media</button>
+    <div style="display:flex;gap:8px;align-items:center;align-self:flex-start">
+      <button class="ee-btn fc-drawer-toggle" data-act="toggle-thumbs" aria-expanded="false" title="Show/hide the media strip (drop images here too)">🎞 Media</button>
+      <button class="ee-btn" data-act="cycle-base" disabled title="Make the next image the Base (per-region selections are untouched)">Base: A →</button>
+    </div>
     <div class="fc-drawer" data-id="thumbs-drawer" hidden>
     <div class="fc-mediarow">
     <div class="fc-thumbs" data-id="thumbnail-strip"></div>
@@ -238,7 +241,7 @@ export class FaceCycle {
       replaceBtn: act('replace-sources'), toolsDrawer: $('tools-drawer'),
       queueDrawer: $('queue-drawer'), queueList: $('queue-list'),
       queueBadge: $('queue-badge'),
-      thumbsDrawer: $('thumbs-drawer'),
+      thumbsDrawer: $('thumbs-drawer'), cycleBaseBtn: act('cycle-base'),
       removeAllBtn: act('remove-all'),
       drawBoxBtn: act('draw-box'), drawMaskBtn: act('draw-mask'),
       brushControls: $('brush-controls'), brushSizeSlider: $('brush-size'),
@@ -379,6 +382,12 @@ export class FaceCycle {
     // Drawers: toggling flips `hidden` on wrappers only — never canvas state.
     pq('[data-act="toggle-tools"]').addEventListener('click', e => this.toggleDrawer(this.el.toolsDrawer, e.currentTarget));
     pq('[data-act="toggle-thumbs"]').addEventListener('click', e => this.toggleDrawer(this.el.thumbsDrawer, e.currentTarget));
+    // Cycle Base from the media bar header (Alexander, 2026-12-11):
+    // no need to open the media drawer just to advance the base.
+    this.el.cycleBaseBtn.addEventListener('click', () => {
+      if (this.state.images.length < 2) return;
+      this.setBase((this.state.baseVariant + 1) % this.state.images.length);
+    });
     pq('[data-act="toggle-queue"]').addEventListener('click', e => {
       const open = this.toggleDrawer(this.el.queueDrawer, e.currentTarget);
       if (open) this.loadQueue();
@@ -670,14 +679,28 @@ export class FaceCycle {
         tag.title = 'Replace sources writes the result into this image\'s folder';
         thumb.appendChild(tag);
       }
-      thumb.addEventListener('click', () => {
-        this.state.baseVariant = idx;
-        this.renderThumbnails();
-        this.render();
-      });
+      thumb.addEventListener('click', () => this.setBase(idx));
       this.el.thumbnailStrip.appendChild(thumb);
     });
     this.paintReplaceBar();
+    this.paintCycleBase();
+  }
+
+  // The one base-change path (thumbnail click + media-bar cycle button).
+  // Per-region selections are untouched; the Replace-sources destination
+  // follows via paintReplaceBar inside renderThumbnails.
+  setBase(idx) {
+    this.state.baseVariant = idx;
+    this.renderThumbnails();
+    this.render();
+  }
+
+  paintCycleBase() {
+    if (!this.el.cycleBaseBtn) return;
+    const n = this.state.images.length;
+    this.el.cycleBaseBtn.disabled = n < 2;
+    this.el.cycleBaseBtn.textContent =
+      `Base: ${String.fromCharCode(65 + this.state.baseVariant)} →`;
   }
 
   removeImage(index) {
