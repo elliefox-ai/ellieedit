@@ -25,7 +25,8 @@ import { registerModule } from '../shell.js';
 import { isTypingTarget } from '../key-guards.js';
 import { sigIsOverride, sigChipText } from './dupe-signals.js';
 import { zoomMembers, orderBySimilarity, twinInfo, nextUnhandled,
-         TWIN_NEAR, listCacheDecision, listQuery, stragglerChips,
+         TWIN_NEAR, listCacheDecision, listQuery, listCacheKey,
+         TIER_CHIPS, tierChipLabel, stragglerChips,
          proposalChip, proposalPanelHtml, groupByDate,
          stragglerProgressText, proposalResultText, PROPOSAL_MOVE_LABEL,
          REVIEW_KEYMAP, REVIEW_HINT_TEXT, reviewAction, reviewStep,
@@ -433,6 +434,8 @@ registerModule({
         </span>
         <button class="ee-btn" id="dupe-mass-toggle" aria-pressed="false"
           title="mass-resolve: select whole families on this screen, then submit them all Odd or Approve">☑ Mass resolve</button>
+        <span class="seg" id="dupe-tierseg"
+          title="filter by strongest tier — each family in exactly one category (exact &gt; near-identical &gt; regional &gt; style; pixel-identical counts as exact). Style = style is the best evidence they belong together"></span>
         <span class="status" id="dupe-status"></span>
       </div>
       <div class="dupe-scroll" id="dupe-scroll">
@@ -483,8 +486,10 @@ registerModule({
       massApprove: panel.querySelector('#dupe-mass-approve'),
       massClear: panel.querySelector('#dupe-mass-clear'),
       massExit: panel.querySelector('#dupe-mass-exit'),
+      tierSeg: panel.querySelector('#dupe-tierseg'),
     };
     let viewMode = 'families';   // 'families' | 'dates' (inc.3: pure regrouping)
+    let tierFilter = '';         // strongest-tier category ('' = all tiers)
     // Mass-resolve mode (2026-12-11): listing-level bulk triage. The
     // family is the unit; selection is by family id (grouping-agnostic).
     let massMode = false;
@@ -958,7 +963,19 @@ registerModule({
     let listKey = null;                 // last server key seen
     let listDirty = false;              // a commit landed → refetch next time
     let detailPending = false;          // a renderDetail is in flight
-    const listCache = new Map();        // filter -> {items, next_cursor, counts, total}
+    // keyed by listCacheKey(filter, tier, judgeable) — scopes must not
+    // cross-contaminate (2026-12-11 tier filter + mass-view judgeable)
+    const listCache = new Map();        // scope -> {items, next_cursor, counts, total, matched, tier_counts}
+    function familiesUrl(cursor) {
+      const q = listQuery(filter, { tier: tierFilter, judgeable: massMode });
+      return `/families?state=${q.state}&source=${q.source}` +
+        `&proposals=${q.proposals || 0}&tier=${q.tier || ''}` +
+        `&judgeable=${q.judgeable || 0}` +
+        `&cursor=${encodeURIComponent(cursor || '')}`;
+    }
+    function cacheScope() {
+      return listCacheKey(filter, tierFilter, massMode);
+    }
 
     function job(text, cls = '') {
       jobbar.querySelectorAll('.badge.dupe').forEach(b => b.remove());
@@ -1003,8 +1020,11 @@ registerModule({
       if (on && !massFilterEligible()) return;
       massMode = on;
       if (!on) { massSel.clear(); massAnchor = null; }
-      if (lastListData && !current)
-        renderCards(shownItems.slice(), lastListData, false);
+      // Mass view is server-scoped (judgeable=1: ineligible families —
+      // proposals, resolved — are not rendered at all, Alexander
+      // 2026-12-11), so entering/exiting refetches; the composite
+      // list cache makes re-entry instant when nothing changed.
+      if (!current) renderList();
       paintMass();
     }
     function toggleMassCard(f, e) {
@@ -1073,6 +1093,31 @@ registerModule({
     }
     el.massToggle.addEventListener('click', () => setMassMode(!massMode));
     el.massExit.addEventListener('click', () => setMassMode(false));
+    // Tier filter chips (2026-12-11): strongest-tier partition, counts
+    // from the payload's tier_counts. A tier change replaces the
+    // visible set, so it clears the mass selection like a pill change.
+    const tierChips = TIER_CHIPS.map(chip => {
+      const b = document.createElement('span');
+      b.className = 'seg-btn' + (chip.tier === tierFilter ? ' active' : '');
+      b.dataset.tier = chip.tier;
+      b.textContent = chip.label;
+      b.addEventListener('click', () => {
+        if (tierFilter === chip.tier) return;
+        tierFilter = chip.tier;
+        massSel.clear(); massAnchor = null;
+        paintTierChips(lastListData);
+        paintMass();
+        renderList();
+      });
+      el.tierSeg.appendChild(b);
+      return { chip, el: b };
+    });
+    function paintTierChips(data) {
+      for (const { chip, el: b } of tierChips) {
+        b.classList.toggle('active', chip.tier === tierFilter);
+        b.textContent = tierChipLabel(chip, data && data.tier_counts);
+      }
+    }
     el.massClear.addEventListener('click', () => {
       massSel.clear(); massAnchor = null;
       paintMassSelection(); paintMass();
@@ -1093,6 +1138,7 @@ registerModule({
     // Gallery queued a folder scan and finished: open its families here.
     window.addEventListener('ellieedit:dupe-folder-review', () => {
       filter = 'folder';
+      tierFilter = '';   // land on the scan results unfiltered by tier
       listDirty = true;
       renderList();
     });
@@ -1224,8 +1270,12 @@ registerModule({
     }
 
     function renderCountLine(shown, data) {
-      // "showing 40 of 627 families" (2026-10-08n pagination UI)
-      const target = (filter === 'all' || filter === 'straggler' || filter === 'proposals') ? data.total
+      // "showing 40 of 627 families" (2026-10-08n pagination UI).
+      // matched (2026-12-11) is the exact denominator for the loaded
+      // scope (state + source/tier/judgeable narrowings); fall back to
+      // the historical total/counts derivation for older payloads.
+      const target = data.matched != null ? data.matched
+        : (filter === 'all' || filter === 'straggler' || filter === 'proposals') ? data.total
         : (data.counts ? data.counts[filter] : null);
       el.count.textContent = (target != null && target !== shown)
         ? `showing ${shown} of ${target} families`
@@ -1289,6 +1339,7 @@ registerModule({
       if (el.pills[3]) el.pills[3].textContent = pills.straggler;
       const pPill = el.pills.find(p => p.dataset.f === 'proposals');
       if (pPill) pPill.textContent = pills.proposals;
+      paintTierChips(data);
       renderCountLine(shownItems.length, data);
       paintMass();
     }
@@ -1300,18 +1351,19 @@ registerModule({
       // renderDetail is in flight — a plain renderList() here races the
       // user's next card tap and cancels the detail render (2026-10-08n).
       try {
-        const q = listQuery(filter);
+        const scope = cacheScope();
         const [s, data] = await Promise.all([
           api('/status'),
-          api(`/families?state=${q.state}&source=${q.source}&proposals=${q.proposals || 0}&cursor=`),
+          api(familiesUrl('')),
         ]);
         if (seq !== viewSeq) return;      // user did something since — drop
         const freshKey = s.key || null;
         if (!freshKey || !listKey || freshKey === listKey) return;
         listKey = freshKey;
-        listCache.set(filter, { items: data.items,
+        listCache.set(scope, { items: data.items,
           next_cursor: data.next_cursor || '',
-          counts: data.counts, total: data.total });
+          counts: data.counts, total: data.total,
+          matched: data.matched, tier_counts: data.tier_counts });
         if (!current && !detailPending &&
             !el.detail.classList.contains('open')) {
           renderCards(data.items, data, false);
@@ -1347,7 +1399,7 @@ registerModule({
       // which must never sit in front of the paint). Revalidation runs in
       // the background: unchanged key → nothing; changed key → refetch.
       if (firstPage) {
-        const cached = listCache.get(filter);
+        const cached = listCache.get(cacheScope());
         if (cached && listCacheDecision(listKey, listKey, listDirty) === 'reuse') {
           trace('renderList: cache hit');
           renderCards(cached.items, cached, false);
@@ -1362,19 +1414,21 @@ registerModule({
       }
       job(firstPage ? 'loading families…' : 'loading more…');
       try {
-        const q = listQuery(filter);
-        const data = await api(`/families?state=${q.state}&source=${q.source}&proposals=${q.proposals || 0}&cursor=${encodeURIComponent(nextCursor)}`);
+        const scope = cacheScope();
+        const data = await api(familiesUrl(nextCursor));
         if (seq !== viewSeq) { trace(`renderList(${seq}) stale — a newer render won`); return; }
         if (data.key) listKey = data.key;
         if (firstPage) listDirty = false;
-        const cached = listCache.get(filter) ||
+        const cached = listCache.get(scope) ||
           { items: [], next_cursor: '', counts: data.counts, total: data.total };
         if (firstPage) cached.items = [];
         cached.items = cached.items.concat(data.items);
         cached.next_cursor = data.next_cursor || '';
         cached.counts = data.counts;
         cached.total = data.total;
-        listCache.set(filter, cached);
+        cached.matched = data.matched;
+        cached.tier_counts = data.tier_counts;
+        listCache.set(scope, cached);
         renderCards(data.items, data, !firstPage);
         cursor = data.next_cursor || '';
         exhausted = !data.next_cursor;
@@ -2022,10 +2076,11 @@ registerModule({
       oddsBtn.title = 'odds — not a duplicate, excluded from this family · tap again to clear';
       // Back to source folder (Alexander, 2026-12-11): acts on the
       // member currently shown; paint() re-aims it on every member
-      // change. Only Gallery-bank members have a folder to go back to
-      // (folder-scan families, or a bank rooted over the dupe tree);
-      // DupeReview/gather members and Library paths get a disabled
-      // button whose title says why — never a broken half-route.
+      // change. Backend resolution chain: bank containment, then an
+      // existence-checked twin at the same relative path under a bank
+      // (dupe/gather members whose image also lives in Gallery);
+      // otherwise disabled with the backend's reason in the title —
+      // never a broken half-route, never a silent dead state.
       const sourceBtn = document.createElement('button');
       sourceBtn.className = 'ee-btn';
       sourceBtn.style.minHeight = '44px';
@@ -2159,15 +2214,20 @@ registerModule({
         if (src && src.kind === 'gallery') {
           sourceBtn.disabled = false;
           sourceBtn.textContent = '📁 Gallery';
-          sourceBtn.title = `open source folder in Gallery: ${src.dir || '(bank root)'}`;
+          sourceBtn.title = `open source folder in Gallery: ${src.dir || '(bank root)'}` +
+            (src.via === 'twin' ? ' (matched twin in Gallery bank)' : '');
         } else if (src && src.kind === 'library') {
           sourceBtn.disabled = true;
           sourceBtn.textContent = '📁 Library';
-          sourceBtn.title = 'in Library — its flat tag listing has no folder to open';
+          sourceBtn.title = src.reason ||
+            'in Library — its flat tag listing has no folder to open';
         } else {
+          // never a silent disabled state: the backend reason names
+          // the stored path form and why no Gallery route resolved
           sourceBtn.disabled = true;
           sourceBtn.textContent = '📁 Gallery';
-          sourceBtn.title = 'not in a Gallery bank (dupe/gather tree) — no source folder in Gallery';
+          sourceBtn.title = (src && src.reason) ||
+            'not in a Gallery bank (dupe/gather tree) — no source folder in Gallery';
         }
         pickBtn.onclick = () => {
           const fresh = !v;
@@ -3325,7 +3385,11 @@ registerModule({
       try {
         let cursor = '';
         for (;;) {
-          const data = await api(`/families?state=unresolved&cursor=${encodeURIComponent(cursor)}`);
+          // tier filter threads through advance (2026-12-11): browsing
+          // one tier exclusively must not advance out of it. (Source /
+          // proposals scope still not threaded — snapshot advance is
+          // the later phase that fixes ordering wholesale.)
+          const data = await api(`/families?state=unresolved&tier=${tierFilter}&cursor=${encodeURIComponent(cursor)}`);
           const next = data.items.find(it =>
             it.id !== fid && !deferredFamilies.has(it.id));
           if (next) { await renderDetail(next.id); return; }

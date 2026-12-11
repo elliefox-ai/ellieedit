@@ -526,8 +526,9 @@ def test_status_cache_invalidated_by_verdict(env, client):
 def test_member_source_gallery_bank_vs_dupe_tree(env, client, monkeypatch):
     """Cheap-wins 2026-12-11: detail members carry their source — a
     Gallery-bank member (folder-scan shape: absolute path under a bank
-    root) routes to bank+folder; a DupeReview-tree member has none;
-    a Library path is reported as library (no folder route exists)."""
+    root) routes to bank+folder; a DupeReview-tree member with no bank
+    twin reports kind none WITH the reason (never a silent disabled
+    state); a Library path is reported as library (no folder route)."""
     from backend.routers import library as library_mod
     root, _, tmp = env
     groot = tmp / "gallery"
@@ -541,16 +542,183 @@ def test_member_source_gallery_bank_vs_dupe_tree(env, client, monkeypatch):
     by_name = {m["name"]: m for m in det["members"]}
     assert by_name["g.png"]["source"] == {
         "kind": "gallery", "bank": "primary",
-        "path": "sub2/g.png", "dir": "sub2"}
-    assert by_name["a.png"]["source"] is None   # dupe tree: no Gallery home
+        "path": "sub2/g.png", "dir": "sub2", "via": "bank"}
+    # dupe tree, no twin under the bank: kind none, reason names the form
+    assert by_name["a.png"]["source"]["kind"] == "none"
+    assert "dupe-tree path 'a.png'" in by_name["a.png"]["source"]["reason"]
     # Library resolution is honest about the obstacle, unit-level (a
     # library member path is outside the jail allowlist, so detail
-    # would report it jailed with source None).
+    # would report it jailed with a kind-none reason).
     lroot = tmp / "library"
     lroot.mkdir()
     monkeypatch.setattr(library_mod, "LIBRARY_ROOT", lroot)
-    assert dupe_mod._member_source(lroot / "tag" / "x.png") == {
-        "kind": "library", "path": "tag/x.png"}
+    src = dupe_mod._member_source({"path": str(lroot / "tag" / "x.png")},
+                                  lroot / "tag" / "x.png")
+    assert src["kind"] == "library" and src["path"] == "tag/x.png"
+    assert "Library" in src["reason"]
+
+
+def test_member_source_twin_reinterpretation(env, client, monkeypatch):
+    """2026-12-11 follow-up: the 📁 button never lit up because most of
+    the queue is v2-straggler families (also chipped 'folder scan')
+    whose members store dupe-relative or gather-absolute paths — never
+    physically under a bank root. The chain now falls back to an
+    existence-checked twin at the same relative path under a bank."""
+    root, _, tmp = env
+    groot = tmp / "gallery"
+    # dupe-relative member sub/c.png with a Gallery twin at sub/c.png
+    (groot / "sub").mkdir()
+    _png(groot / "sub" / "c.png", (1, 2, 3))
+    # gather-absolute member with a twin at its gather-relative path
+    gather = tmp / "gather"
+    (gather / "batch").mkdir(parents=True)
+    _png(gather / "batch" / "h.png", (4, 5, 6))
+    (groot / "batch").mkdir()
+    _png(groot / "batch" / "h.png", (4, 5, 6))
+    monkeypatch.setattr(dupe_mod, "DUPE_MEMBER_ROOTS", [root, gather])
+    fam_path = dupe_mod.DUPE_DATA / "families" / "fam-aaaaaaaaaaaa.json"
+    fam = json.loads(fam_path.read_text())
+    fam["members"].append({"path": str(gather / "batch" / "h.png")})
+    fam_path.write_text(json.dumps(fam))
+    det = client.get("/api/dupe/families/fam-aaaaaaaaaaaa").json()
+    by_name = {m["name"]: m for m in det["members"]}
+    assert by_name["c.png"]["source"] == {
+        "kind": "gallery", "bank": "primary",
+        "path": "sub/c.png", "dir": "sub", "via": "twin"}
+    assert by_name["h.png"]["source"] == {
+        "kind": "gallery", "bank": "primary",
+        "path": "batch/h.png", "dir": "batch", "via": "twin"}
+    # no twin anywhere: still none, reason intact
+    assert by_name["a.png"]["source"]["kind"] == "none"
+
+
+def test_member_source_chain_order_and_ambiguity(env, client, monkeypatch):
+    """Containment beats twin; abs_path containment counts; a twin in
+    two banks resolves to the longest bank root."""
+    root, _, tmp = env
+    groot = tmp / "gallery"
+    # abs_path under the bank while stored path is dupe-relative
+    _png(groot / "abs.png", (7, 8, 9))
+    src = dupe_mod._member_source(
+        {"path": "abs.png", "abs_path": str(groot / "abs.png")},
+        root / "abs.png")
+    assert src["kind"] == "gallery" and src["via"] == "bank"
+    assert src["path"] == "abs.png"
+    # containment beats a twin in another bank
+    other = tmp / "otherbank"
+    (other / "sub2").mkdir(parents=True)
+    _png(other / "sub2" / "g.png", (10, 20, 30))
+    (groot / "sub2").mkdir(exist_ok=True)
+    _png(groot / "sub2" / "g.png", (10, 20, 30))
+    monkeypatch.setenv("ELLIEEDIT_GALLERY_BANKS", json.dumps(
+        [{"label": "Other", "root": str(other)}]))
+    src = dupe_mod._member_source(
+        {"path": str(groot / "sub2" / "g.png")}, groot / "sub2" / "g.png")
+    assert src["bank"] == "primary" and src["via"] == "bank"
+    # twin in two banks: longest root wins (nested bank root)
+    nested = groot / "nested"
+    (nested / "deep").mkdir(parents=True)
+    _png(nested / "deep" / "t.png", (11, 12, 13))
+    (groot / "deep").mkdir(exist_ok=True)
+    _png(groot / "deep" / "t.png", (11, 12, 13))
+    monkeypatch.setenv("ELLIEEDIT_GALLERY_BANKS", json.dumps(
+        [{"label": "Nested", "root": str(nested)}]))
+    src = dupe_mod._member_source({"path": "deep/t.png"},
+                                  root / "deep" / "t.png")
+    assert src["kind"] == "gallery" and src["via"] == "twin"
+    assert src["bank"] == "nested" and src["path"] == "deep/t.png"
+
+
+def _install_index(root, rows):
+    """Replace the fixture index with custom rows (+ minimal family
+    files so previews render). rows: [{id, tiers, size?, source?,
+    proposed_merge?}]"""
+    fams = root / ".dupes" / "families"
+    for r in rows:
+        fam = {"format": "dupe-analyzer.family", "version": 1,
+               "id": r["id"], "root": str(root), "authored": False,
+               "source": r.get("source", ""), "tiers": r.get("tiers", []),
+               "members": [{"path": "a.png", "size": 10, "mtime": 1},
+                           {"path": "b.png", "size": 10, "mtime": 2}],
+               "edges": []}
+        if r.get("proposed_merge"):
+            fam["proposed_merge"] = r["proposed_merge"]
+        (fams / f"{r['id']}.json").write_text(json.dumps(fam))
+    (root / ".dupes" / "index.json").write_text(json.dumps({
+        "version": 1, "generated": "2026-12-11T00:00:00-08:00",
+        "families": [{"id": r["id"], "size": r.get("size", 2),
+                      "tiers": r.get("tiers", []),
+                      "first_member": "a.png", "authored": False,
+                      "source": r.get("source", ""),
+                      **({"proposed_merge": r["proposed_merge"]}
+                         if r.get("proposed_merge") else {})}
+                     for r in rows],
+        "stats": {}}))
+
+
+def test_families_tier_filter_strongest_partition(env, client):
+    """2026-12-11 tier filter: STRONGEST tier partitions the queue —
+    exact > near-identical > regional > style, pixel-identical folds
+    into exact, related/empty belong to no category (All tiers only).
+    Counts scope with the tier; tier_counts partitions the chip scope."""
+    root, _, _ = env
+    _install_index(root, [
+        {"id": "fam-111111111111", "tiers": ["style", "near-identical"]},
+        {"id": "fam-222222222222", "tiers": ["style"]},
+        {"id": "fam-333333333333", "tiers": ["pixel-identical", "style"]},
+        {"id": "fam-444444444444", "tiers": ["regional"], "size": 1},
+        {"id": "fam-555555555555", "tiers": ["related"]},
+        {"id": "fam-666666666666", "tiers": []},
+    ])
+    def ids(q):
+        return [i["id"] for i in
+                client.get(f"/api/dupe/families?{q}").json()["items"]]
+    assert ids("tier=style") == ["fam-222222222222"]
+    assert ids("tier=near-identical") == ["fam-111111111111"]
+    assert ids("tier=exact") == ["fam-333333333333"]
+    assert ids("tier=regional") == ["fam-444444444444"]
+    assert len(ids("")) == 6                      # All tiers: everything
+    lst = client.get("/api/dupe/families?tier=style").json()
+    assert lst["matched"] == 1 and lst["total"] == 1
+    assert lst["counts"] == {"unresolved": 1, "resolved": 0}
+    assert lst["items"][0]["tier"] == "style"
+    # chip counts partition the whole unresolved scope, tier or not
+    assert lst["tier_counts"] == {"exact": 1, "near-identical": 1,
+                                  "regional": 1, "style": 1, "other": 2}
+    assert client.get("/api/dupe/families?tier=nope").status_code == 400
+
+
+def test_families_judgeable_excludes_proposals_and_resolved(env, client):
+    """2026-12-11 mass view: judgeable=1 keeps only unresolved,
+    non-proposal families, server-side before pagination so pages
+    stay dense (proposal first in index order must not eat page 1)."""
+    root, _, tmp = env
+    _install_index(root, [
+        {"id": "fam-111111111111", "tiers": ["style"],
+         "proposed_merge": {"family_id": "fam-222222222222",
+                            "distance": 3}},
+        {"id": "fam-222222222222", "tiers": ["style"]},
+        {"id": "fam-333333333333", "tiers": ["near-identical"]},
+    ])
+    # resolve fam-333… via the ledger
+    (tmp / "verdicts.jsonl").write_text(json.dumps(
+        {"ts": "2026-12-11T00:00:00-08:00", "family": "fam-333333333333",
+         "members": {"a.png": "kept", "b.png": "kept"}, "note": ""}) + "\n")
+    plain = client.get("/api/dupe/families?state=all").json()
+    assert len(plain["items"]) == 3
+    lst = client.get("/api/dupe/families?state=all&judgeable=1").json()
+    assert [i["id"] for i in lst["items"]] == ["fam-222222222222"]
+    assert lst["matched"] == 1 and lst["total"] == 1
+    # dense pagination: limit=1 still lands the judgeable family
+    page = client.get(
+        "/api/dupe/families?state=unresolved&judgeable=1&limit=1").json()
+    assert [i["id"] for i in page["items"]] == ["fam-222222222222"]
+    # composes with tier
+    both = client.get(
+        "/api/dupe/families?judgeable=1&tier=near-identical").json()
+    assert both["items"] == [] and both["matched"] == 0
+    both = client.get("/api/dupe/families?judgeable=1&tier=style").json()
+    assert [i["id"] for i in both["items"]] == ["fam-222222222222"]
 
 
 def test_families_listing_does_not_compute_death_ghosts(env, client,

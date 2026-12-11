@@ -160,12 +160,46 @@ export function listCacheDecision(cachedKey, freshKey, dirty) {
 
 // filter -> {state, source} query params. The straggler pill browses the
 // provenance-marked import batch over BOTH states; every other filter is
-// the plain state query with no source narrowing.
-export function listQuery(filter) {
-  if (filter === "straggler") return { state: "all", source: "straggler" };
-  if (filter === "folder") return { state: "unresolved", source: "cluster-engine-v2" };
-  if (filter === "proposals") return { state: "unresolved", source: "", proposals: 1 };
-  return { state: filter, source: "" };
+// the plain state query with no source narrowing. opts (2026-12-11):
+// tier = strongest-tier category filter, judgeable = mass-view scope
+// (unresolved, non-proposal only). Keys appear only when set, so plain
+// calls keep their historical shape.
+export function listQuery(filter, opts = {}) {
+  let q;
+  if (filter === "straggler") q = { state: "all", source: "straggler" };
+  else if (filter === "folder") q = { state: "unresolved", source: "cluster-engine-v2" };
+  else if (filter === "proposals") q = { state: "unresolved", source: "", proposals: 1 };
+  else q = { state: filter, source: "" };
+  if (opts.tier) q.tier = opts.tier;
+  if (opts.judgeable) q.judgeable = 1;
+  return q;
+}
+
+// Tier filter chips (2026-12-11): STRONGEST tier partitions the queue
+// (exact > near-identical > regional > style; pixel-identical folds
+// into exact) — each family in exactly one category, so "Style" is
+// the pile where style is the best evidence they belong together.
+export const TIER_CHIPS = [
+  { tier: "", label: "All tiers" },
+  { tier: "exact", label: "Exact" },
+  { tier: "near-identical", label: "Near-identical" },
+  { tier: "regional", label: "Regional" },
+  { tier: "style", label: "Style" },
+];
+
+export function tierChipLabel(chip, tierCounts) {
+  if (!tierCounts) return chip.label;
+  const n = chip.tier
+    ? (tierCounts[chip.tier] || 0)
+    : Object.values(tierCounts).reduce((a, b) => a + b, 0);
+  return `${chip.label} (${n})`;
+}
+
+// List-cache key (2026-12-11): the cached listing payload is scoped by
+// pill filter AND tier filter AND mass-view judgeable scope — keying
+// by filter alone would cross-contaminate payloads between scopes.
+export function listCacheKey(filter, tier, judgeable) {
+  return `${filter}|${tier || ""}|${judgeable ? 1 : 0}`;
 }
 
 // Honest pill badges (2026-12-10): every count comes from the filter whose
