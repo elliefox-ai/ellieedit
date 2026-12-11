@@ -461,27 +461,25 @@ def start_background_refresh(roots) -> bool:
     return True
 
 
-def build_index(roots) -> dict:
+def build_index(roots, block=True) -> dict | None:
     """The index over the roots: {"entries", "indexed", "files"}.
-    Entries are keyed by sha256; each carries its locations
-    [{bank, path}], the winning record, and where it came from.
-
-    A search NEVER walks. Once a snapshot exists it is served as-is
-    until it is older than INDEX_TTL_S; past the TTL a background
-    rebuild is kicked off and the stale snapshot keeps answering
-    meanwhile. A refresh in progress owns the rebuild: a search
-    serves the last published snapshot instead of starting a second
-    walk — the snapshot is stale-but-consistent by construction (it
-    is only ever replaced wholesale, under _index_lock). A search
-    that arrives with no snapshot at all (cold start) starts a
-    background rebuild and waits for it; if one is already running
-    it waits for that one instead. The event is always set in the
-    rebuild's finally, even on failure, so the wait is bounded by
-    the rebuild itself; a failed rebuild with still no snapshot
-    falls through to an inline build, exactly as a search would have
-    without it. Staleness is the trade, stated plainly: search
-    results may be up to INDEX_TTL_S old; POST /refresh rebuilds
-    on demand."""
+    With block=True (the default, for direct callers like tests and
+    scripts) the cold start waits for the first snapshot and falls
+    back to an inline build. With block=False (the search path)
+    a cold start starts the background rebuild and returns None at
+    once: the caller answers "warming". Either way a search NEVER
+    walks while a snapshot exists: it is served as-is until it is
+    older than INDEX_TTL_S; past the TTL a background rebuild is
+    kicked off and the stale snapshot keeps answering meanwhile. A
+    refresh in progress owns the rebuild: a search serves the last
+    published snapshot instead of starting a second walk — the
+    snapshot is stale-but-consistent by construction (it is only
+    ever replaced wholesale, under _index_lock). Waiting inline for
+    the first walk blocked the endpoint thread for minutes
+    (2026-12-11: a cold search over ~99k files hung the suite);
+    the search path no longer waits. is_refreshing()/
+    wait_refresh_finished() remain the way to observe the first
+    build."""
     with _index_lock:
         snap = _index_cache
         if _refreshing:
@@ -507,14 +505,22 @@ def build_index(roots) -> dict:
         start_background_refresh(roots)  # no-op when one runs already
         if stale is not None:
             return stale
+        # Cold start: block callers that asked to; the search path
+        # (block=False) answers None (warming) at once.
+        if not block:
+            return None
         need_wait = True
     if need_wait:
         _refresh_finished.wait()
         with _index_lock:
             if _index_cache is not None:
                 return _index_cache["index"]
-        # The refresh failed before publishing: fall through and
-        # build inline, exactly as a search would have without it.
+        if not block:
+            # The refresh failed before publishing: report warming
+            # rather than blocking on an inline build.
+            return None
+        # Fall through and build inline, exactly as a blocking
+        # caller would have without the background attempt.
     t0 = time.time()
     fingerprint, index = _build_fresh(roots)
     _publish(fingerprint, index, time.time() - t0)
@@ -615,7 +621,11 @@ def search(roots, q: str | None = None, seed: int | None = None,
            limit: int = 50) -> dict:
     """Global search over the index. Empty query + no filters browses
     the most recent records. Returns {"results", "count", "indexed"}."""
-    index = build_index(roots)
+    index = build_index(roots, block=False)
+    if index is None:
+        # Cold start, first walk still running: answer at once so the
+        # endpoint thread is never held by the initial build.
+        return {"results": [], "count": 0, "indexed": 0, "warming": True}
     q = (q or "").strip().lower() or None
     lora = (lora or "").strip().lower() or None
     workflow = (workflow or "").strip().lower() or None

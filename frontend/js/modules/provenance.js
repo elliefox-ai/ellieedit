@@ -320,6 +320,12 @@ export function renderProvenanceSearch(container, opts = {}) {
       const data = await r.json();
       if (t !== token) return;
       results.innerHTML = '';
+      if (data.warming) {
+        status.textContent = 'Index is warming up — first build after a restart takes a minute. Try again shortly.';
+        resultCount = 0;
+        syncToggle();
+        return;
+      }
       const rows = Array.isArray(data.results) ? data.results : [];
       status.textContent = rows.length
         ? `${data.count} result${data.count === 1 ? '' : 's'} · ${data.indexed} indexed`

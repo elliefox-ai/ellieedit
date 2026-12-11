@@ -96,6 +96,10 @@ def _seed(env):
     _embed(library, "wisp2.png", "another wisp, same market", 43,
            workflow="krea-base")
     (gallery / "plain.png").write_bytes(_png_bytes())
+    # Warm the snapshot: a cold search answers "warming" instead of
+    # blocking (2026-12-11), so tests that assert results build first.
+    from backend.routers.provenance import _roots
+    pidx.refresh(_roots())
     return gallery, library
 
 
@@ -272,8 +276,8 @@ def test_refresh_second_post_returns_running_job(env, monkeypatch):
         assert release.wait(timeout=10)
         return orig_refresh(roots)
 
+    _seed(env)  # warm before the stub: the seed's snapshot build must use the real refresh
     monkeypatch.setattr(pidx, "refresh", _blocked_refresh)
-    _seed(env)
     c = TestClient(app, raise_server_exceptions=False)
     try:
         r1 = c.post("/api/provenance/refresh")

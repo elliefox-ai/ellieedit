@@ -41,6 +41,16 @@ app.include_router(worktags.router)
 @app.on_event("startup")
 def _heap_debug():
     maybe_start()
+    # Warm the provenance index in the background so the first search
+    # after a restart is served, never blocked by the cold walk
+    # (2026-12-11: a cold search held the endpoint for minutes).
+    try:
+        from backend.provenance_index import start_background_refresh
+        from backend.routers.provenance import _roots
+        start_background_refresh(_roots())
+    except Exception:
+        logging.getLogger("ellieedit").exception(
+            "provenance index warm start failed")
 
 
 def _tmp_sweep():

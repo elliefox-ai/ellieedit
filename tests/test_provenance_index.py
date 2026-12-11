@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -129,10 +130,12 @@ def test_build_serves_stale_snapshot_within_ttl(roots, prov_path):
 
 
 def test_search_twice_after_one_snapshot_walks_once(roots, prov_path, monkeypatch):
-    """A search never walks once a snapshot exists: two searches
-    over an unchanged tree walk exactly once (the cold build).
-    Fails on the old code (every search walked to check the
-    fingerprint)."""
+    """A search never walks or blocks once a snapshot exists: the
+    cold start kicks off the background build and answers "warming"
+    at once (2026-12-11: the old cold search waited on the whole
+    first walk, hanging the endpoint for minutes). After the first
+    build lands, two searches over an unchanged tree walk exactly
+    once."""
     gallery, library = roots
     _embed(gallery, "a.png", "first", 1)
     _embed(gallery, "b.png", "second", 2)
@@ -145,10 +148,45 @@ def test_search_twice_after_one_snapshot_walks_once(roots, prov_path, monkeypatc
         yield from orig_iter(roots)
 
     monkeypatch.setattr(pidx, "_iter_images", _counting)
+    warming = pidx.search(r, q="first")
+    assert warming["warming"] is True and warming["count"] == 0
+    assert pidx.wait_refresh_finished(timeout=30)
+    assert calls["n"] == 1  # the walk ran in the background, started at once
+    assert pidx.wait_refresh_finished(timeout=30)
     assert pidx.search(r, q="first")["count"] == 1
-    assert calls["n"] == 1  # cold build walked once
+    assert calls["n"] == 1  # served the snapshot: no second walk
     assert pidx.search(r, q="second")["count"] == 1
-    assert calls["n"] == 1  # second search served the snapshot
+    assert calls["n"] == 1
+
+
+def test_cold_search_never_blocks_on_first_walk(roots, prov_path, monkeypatch):
+    """The warming answer arrives before the first walk finishes:
+    a deliberately slow cold build cannot hold the search endpoint.
+    Fails on the pre-2026-12-11 cold path (wait_refresh_finished
+    inline)."""
+    import threading
+    gallery, library = roots
+    _embed(gallery, "a.png", "first", 1)
+    r = _roots_list(gallery, library)
+    walk_started = threading.Event()
+    release_walk = threading.Event()
+    orig_iter = pidx._iter_images
+
+    def _slow(roots):
+        walk_started.set()
+        release_walk.wait(timeout=30)
+        yield from orig_iter(roots)
+
+    monkeypatch.setattr(pidx, "_iter_images", _slow)
+    t0 = time.monotonic()
+    out = pidx.search(r, q="first")
+    elapsed = time.monotonic() - t0
+    assert out["warming"] is True
+    assert elapsed < 5.0  # answered without waiting on the walk
+    assert pidx.is_refreshing() is True
+    release_walk.set()
+    assert pidx.wait_refresh_finished(timeout=30)
+    assert pidx.search(r, q="first")["count"] == 1
 
 
 def test_ttl_expiry_kicks_off_background_rebuild_and_serves_stale(roots, prov_path, monkeypatch):
@@ -159,6 +197,10 @@ def test_ttl_expiry_kicks_off_background_rebuild_and_serves_stale(roots, prov_pa
     gallery, library = roots
     _embed(gallery, "a.png", "first", 1)
     r = _roots_list(gallery, library)
+    # Warm the snapshot: the cold search no longer blocks (returns
+    # "warming"), so the first build must be done before the TTL
+    # arithmetic below means anything.
+    assert pidx.refresh(r)["indexed"] == 1
     assert pidx.search(r, q="first")["count"] == 1
     builds = {"n": 0}
     orig_build = pidx._build_fresh
@@ -507,7 +549,11 @@ def _seeded(roots, prov_path):
            workflow="foxden-repaint")
     _embed(library, "wisp2.png", "another wisp, same market", 43,
            workflow="krea-base")
-    return _roots_list(gallery, library)
+    r = _roots_list(gallery, library)
+    # Warm the snapshot: a cold search answers "warming" instead of
+    # blocking (2026-12-11), so tests that assert results build first.
+    pidx.refresh(r)
+    return r
 
 
 def test_search_prompt_substring_case_insensitive(roots, prov_path):
@@ -607,8 +653,10 @@ def test_file_cache_byte_budget_evicts_oldest(roots, monkeypatch):
     assert (str(p2), st2.st_mtime_ns, st2.st_size) in pidx._file_cache
     assert pidx._file_cache_bytes <= pidx._FILE_CACHE_MAX_BYTES
     # Search still finds both files: the evicted entry is re-read.
-    assert pidx.search(_roots_list(gallery, library), q="first")["count"] == 1
-    assert pidx.search(_roots_list(gallery, library), q="second")["count"] == 1
+    r = _roots_list(gallery, library)
+    assert pidx.refresh(r)["indexed"] == 2  # warm: cold search warms, not resolves
+    assert pidx.search(r, q="first")["count"] == 1
+    assert pidx.search(r, q="second")["count"] == 1
 
 
 # ------------------------------------------- async refresh (2026-12-05)
