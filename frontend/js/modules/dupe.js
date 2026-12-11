@@ -3026,11 +3026,12 @@ registerModule({
       }
       const ok = await commitFamily();
       if (!ok) return;
-      // COMMIT-ADVANCE FLASH: ~800ms visible confirmation before advancing.
+      // COMMIT-ADVANCE FLASH: brief confirmation (2026-12-10: 800ms -> 200ms
+      // — Alexander: the new flow makes state obvious, speed preferred).
       el.commit.textContent = '✓ committed — family cleared';
       el.commit.style.background = '#2e7d46';
       el.commit.style.borderColor = '#2e7d46';
-      await new Promise(r => setTimeout(r, 800));
+      await new Promise(r => setTimeout(r, 200));
       await advanceToNextFamily(fid);
     }
 
@@ -3099,7 +3100,7 @@ registerModule({
           el.commit.textContent = '✓ committed — family cleared';
           el.commit.style.background = '#2e7d46';
           el.commit.style.borderColor = '#2e7d46';
-          await new Promise(r => setTimeout(r, 800));
+          await new Promise(r => setTimeout(r, 200));
           await advanceToNextFamily(sfid);
         } else {
           job('meld saved — rejects still need Commit & next', 'ok');
