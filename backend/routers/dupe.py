@@ -483,8 +483,11 @@ def _verdicts() -> dict:
                         # map, so it must not replace the real latest
                         # verdict — it only flags it. The next real entry
                         # (commit / re-open) replaces the whole record and
-                        # the flag with it.
-                        out[fam] = {**out[fam], "death_row_dismissed": True}
+                        # the flag with it. The tombstone's signal rides
+                        # along (#66: "ghost" vs operator "dismissed" —
+                        # reconciliation must tell them apart).
+                        out[fam] = {**out[fam], "death_row_dismissed": True,
+                                    "signal": e.get("signal")}
                     else:
                         out[fam] = e
     except FileNotFoundError:
@@ -786,6 +789,184 @@ def _proposal_decisions(verdicts: dict | None = None) -> dict[str, str]:
     return out
 
 
+# -------------------------------------- deletion reconciliation (#66 Phase A)
+# Scan-time sweep (cluster_engine.reconcile_existing) + the ledger
+# appends and relational bystanders that are this router's business:
+#   ghost     -> {"ts","family","death_row_dismissed":true,
+#                 "signal":"ghost"} — the death-row tombstone primitive;
+#                 _family_state resolves it, only a real entry revives.
+#   dissolved -> {"ts","family","dissolved":true,"signal":"dissolved"}
+#                 with NO members map: empty-map = re-open semantics if
+#                 the id ever re-forms, and survivors stay un-barred.
+#   reformed  -> {"ts","family","members":{},"signal":"reformed"} —
+#                 NOT a revival (Alexander: tombstoned families never
+#                 revive, no placeholders). Family ids are deterministic
+#                 over membership, so returned files re-forming the same
+#                 family land on the tombstoned id; this entry clears
+#                 the tombstone so the NEW family can be judged fresh.
+# Append-only, one entry per family, fid order, single write. Shapes
+# are byte-disciplined: calibration + v3 boundary training read this
+# ledger (dupe_calibrate mirrors _verdicts incl. the signal carry).
+
+def _kick_provenance_refresh():
+    """Provenance locations are walk-assembled, so a dead location drops
+    on the next refresh and history (the jsonl) is never touched. Kick
+    the background rebuild after a prune so the dead location goes now
+    instead of at TTL. Guarded: reconciliation must not fail a scan."""
+    try:
+        from backend import provenance_index as _pidx
+        from . import library as _library_mod
+        roots = [(b["id"], b["root"]) for b in _gallery_mod.get_banks()]
+        roots.append(("library", _library_mod.LIBRARY_ROOT))
+        _pidx.start_background_refresh(roots)
+    except Exception as e:
+        log.warning("provenance refresh kick failed: %s", e)
+
+
+def _prune_fingerprint_caches(dead_members: list[dict]) -> int:
+    """Invalidate cache.db fingerprint rows for dead members (#66 item
+    4). Keys are ``<root-label>:<rel>``; derivable exactly when the
+    stored path is relative (dupe-root members). Absolute members'
+    scan-time rel is not recorded, so their rows stay — size+mtime
+    validation makes a stale row inert unless the file returns with
+    identical size+mtime. Returns rows removed across both tables."""
+    keys = set()
+    for m in dead_members:
+        path = str(m.get("path", "")).replace("\\", "/")
+        if path and not Path(path).is_absolute():
+            keys.add(f"{m.get('root') or 'dupe'}:{path}")
+    if not keys:
+        return 0
+    from backend import cluster_engine as ce
+    from backend import dupe_scan as engine
+    removed = 0
+    for store in (engine.HashStore(DUPE_DATA / "cache.db"),
+                  ce.StoreV2(DUPE_DATA / "cache.db")):
+        try:
+            for k in sorted(keys):
+                removed += store.delete(k)
+            store.commit()
+        finally:
+            store.close()
+    return removed
+
+
+def _known_member_roots() -> list[Path]:
+    """Roots a family member can live under, for the absence guard:
+    dupe member roots + gallery banks + library. A member absent under
+    a present root is deleted; under an absent root, unknowable."""
+    roots = list(DUPE_MEMBER_ROOTS)
+    try:
+        roots += [b["root"] for b in _gallery_mod.get_banks()]
+    except Exception:
+        pass
+    try:
+        from . import library as _library_mod
+        roots.append(_library_mod.LIBRARY_ROOT)
+    except Exception:
+        pass
+    return roots
+
+
+def _clear_reformed_tombstones() -> int:
+    """Clear ghost tombstones whose family id has re-formed with live
+    members (returned files, same membership, deterministic id). The
+    old family never revives — its file/row were removed at tombstone
+    time; this only makes the fresh formation judgeable instead of
+    stillborn-resolved. Idempotent: after the entry, the latest record
+    carries no tombstone flag. Returns entries appended."""
+    try:
+        idx = _index()
+    except HTTPException:
+        return 0
+    verdicts = _verdicts()
+    ghost = {fid for fid, v in verdicts.items()
+             if v.get("death_row_dismissed") and v.get("signal") == "ghost"}
+    if not ghost:
+        return 0
+    from backend import cluster_engine as ce
+    lines = []
+    ts = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    for r in idx.get("families", []):
+        fid = r.get("id")
+        if fid not in ghost:
+            continue
+        try:
+            fam = json.loads(
+                (DUPE_DATA / "families" / f"{fid}.json").read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        live = any(Path(ce._abs_of(m, DUPE_ROOT)).is_file()
+                   for m in fam.get("members", []) if isinstance(m, dict)
+                   and ce._abs_of(m, DUPE_ROOT))
+        if live:
+            lines.append({"ts": ts, "family": fid,
+                          "members": {}, "signal": "reformed"})
+    if lines:
+        LEDGER.parent.mkdir(parents=True, exist_ok=True)
+        with LEDGER.open("a") as fh:      # append-only by design
+            fh.write("".join(json.dumps(e, ensure_ascii=False) + "\n"
+                             for e in lines))
+    return len(lines)
+
+
+def _reconcile_deletions() -> dict:
+    """Run the deletion sweep (pre-scan, or immediately after an
+    explicit in-app delete); append ledger entries for ghost/dissolved
+    actions; prune bystanders; clear re-formed tombstones. No index
+    yet -> nothing to reconcile (the scan creates it)."""
+    from backend import cluster_engine as ce
+    try:
+        idx = _index()
+    except HTTPException:
+        return {"ghost": 0, "dissolved": 0, "pruned": 0, "reformed": 0}
+    verdicts = _verdicts()
+    state_by_id = {r["id"]: _family_state(r["id"], verdicts)
+                   for r in idx.get("families", []) if r.get("id")}
+    out = ce.reconcile_existing(
+        DUPE_ROOT, DUPE_DATA, idx, state_by_id=state_by_id,
+        library_paths=set(_library_lookup()),
+        known_roots=_known_member_roots())
+    ts = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    lines = []
+    for a in out["actions"]:
+        if a["kind"] == "ghost":
+            lines.append({"ts": ts, "family": a["family"],
+                          "death_row_dismissed": True, "signal": "ghost"})
+        elif a["kind"] == "dissolved":
+            lines.append({"ts": ts, "family": a["family"],
+                          "dissolved": True, "signal": "dissolved"})
+    if lines:
+        LEDGER.parent.mkdir(parents=True, exist_ok=True)
+        with LEDGER.open("a") as fh:      # append-only by design
+            fh.write("".join(json.dumps(e, ensure_ascii=False) + "\n"
+                             for e in lines))
+    cache_pruned = _prune_fingerprint_caches(out["dead_members"])
+    if out["dead_members"]:
+        _kick_provenance_refresh()
+    return {"ghost": out["ghost"], "dissolved": out["dissolved"],
+            "pruned": out["pruned"],
+            "reformed": _clear_reformed_tombstones(),
+            "dead_members": len(out["dead_members"]),
+            "dangling_stripped": out["dangling_stripped"],
+            "skipped_root_absent": out["skipped_root_absent"],
+            "cache_rows_pruned": cache_pruned}
+
+
+def reconcile_after_explicit_delete() -> dict | None:
+    """Explicit-delete hook (#66): pending-confirm endpoints call this
+    after unlinking, so families referencing the deleted files
+    reconcile immediately instead of at next scan. Guarded — a
+    reconciliation failure must never fail the delete that already
+    happened. Full sweep: existence-checked, so only families whose
+    members actually vanished change."""
+    try:
+        return _reconcile_deletions()
+    except Exception as e:
+        log.warning("post-delete reconciliation failed: %s", e)
+        return None
+
+
 def _run_cluster_v2(roots: list[dict]) -> dict:
     """v2 incremental pass. Ledger knowledge is read HERE and handed to the
     engine as plain data; the engine itself never touches the ledger."""
@@ -818,6 +999,7 @@ def scan_stragglers_ep(body: StragglerBody):
     def run():
         _straggler_state.update(running=True, progress=None, last=None)
         try:
+            reconciled = _reconcile_deletions()
             summary = {}
             if body.engine in ("v1", "both"):
                 summary = engine.scan_stragglers(
@@ -826,6 +1008,10 @@ def scan_stragglers_ep(body: StragglerBody):
                     progress=lambda p: _straggler_state.update(progress=p))
             if body.engine in ("v2", "both"):
                 summary["v2"] = _run_cluster_v2(roots)
+            # returned files may have re-formed a tombstoned id in this
+            # very scan: clear it so the fresh family is judgeable
+            reconciled["reformed"] += _clear_reformed_tombstones()
+            summary["reconciled"] = reconciled
             _straggler_state["last"] = summary
         except Exception as e:
             log.exception("straggler scan failed")
@@ -903,6 +1089,7 @@ def scan_folder_ep(body: FolderScanBody):
         _folder_scan_state.update(running=True, progress=None, last=None,
                                   folder=str(folder))
         try:
+            reconciled = _reconcile_deletions()
             merged = ce.apply_decisions(DUPE_ROOT, DUPE_DATA,
                                         _proposal_decisions())
             skip = engine.ledger_paths(LEDGER, DUPE_ROOT)
@@ -910,6 +1097,8 @@ def scan_folder_ep(body: FolderScanBody):
                 [{"label": label, "root": str(folder)}],
                 DUPE_ROOT, DUPE_DATA, skip_paths=skip,
                 progress=lambda p: _folder_scan_state.update(progress=p))
+            reconciled["reformed"] += _clear_reformed_tombstones()
+            summary["reconciled"] = reconciled
             summary["merged"] = merged["merged"]
             summary["bank"] = body.bank
             summary["dir"] = body.dir

@@ -1370,7 +1370,13 @@ def pending_confirm():
             bytes_freed += size
         except OSError as e:
             log.warning("library pending confirm: could not unlink %s: %s", f, e)
-    return {"deleted": deleted, "bytes": bytes_freed}
+    out = {"deleted": deleted, "bytes": bytes_freed}
+    if deleted:
+        # Deletion reconciliation (#66): dupe families whose member was
+        # promoted here and is now destroyed reconcile immediately.
+        from .dupe import reconcile_after_explicit_delete
+        out["reconciled"] = reconcile_after_explicit_delete()
+    return out
 
 
 @router.get("/thumb")

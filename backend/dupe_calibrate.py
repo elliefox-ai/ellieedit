@@ -23,7 +23,11 @@ Formats (read from the code, not guessed):
     kept|rejected|melded|deferred|odds. Append-only, latest entry per
     family wins; a death-row dismissal tombstone (flag, no members)
     flags the previous entry instead of replacing it (mirrors
-    routers.dupe._verdicts).
+    routers.dupe._verdicts). Deletion reconciliation (#66) adds
+    memberless entries: ghost tombstone (flag + signal "ghost"),
+    dissolve (signal "dissolved"), reformed clearing (empty members,
+    signal "reformed") — all parse through the same latest-wins path;
+    a ghost-tombstoned family counts as retired, not deferred.
   * Proposal rulings are NOT an explicit ledger field. They are
     derived exactly as routers.dupe._proposal_decisions derives them:
     a proposed_merge family whose latest verdicts contain melded was
@@ -182,7 +186,10 @@ def load_ledger(path: Path) -> dict[str, dict]:
             fam = e["family"]
             if e.get("death_row_dismissed") and not e.get("members") \
                     and fam in out:
-                out[fam] = {**out[fam], "death_row_dismissed": True}
+                # signal rides along (#66 ghost vs operator dismissal),
+                # mirroring routers.dupe._verdicts
+                out[fam] = {**out[fam], "death_row_dismissed": True,
+                            "signal": e.get("signal")}
             else:
                 out[fam] = e
     return out
@@ -227,11 +234,18 @@ def family_outcome(fam: dict, entry: dict | None) -> dict:
         verdicts = {str(p).replace("\\", "/"): v
                     for p, v in (entry.get("members") or {}).items()}
     vals = [verdicts.get(p) for p in members]
+    # #66: a tombstone with no verdict map (ghost family, files deleted)
+    # is retired, not deferred — nobody is being asked to rule on it.
+    # A dissolve entry (also memberless) is NOT retired this way: if the
+    # family id re-formed, it genuinely awaits review.
+    retired = bool(entry and entry.get("death_row_dismissed")
+                   and not entry.get("members"))
     return {
         "has_odds": any(v == "odds" for v in vals),
         "fully_affirmed": bool(members) and all(v in AFFIRMED for v in vals),
-        "deferred_unresolved": entry is None or not members or any(
-            v is None or v == "deferred" for v in vals),
+        "deferred_unresolved": not retired and (
+            entry is None or not members or any(
+                v is None or v == "deferred" for v in vals)),
         "has_entry": entry is not None,
     }
 
