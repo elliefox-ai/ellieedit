@@ -22,26 +22,50 @@ export async function fetchNames() {
 }
 
 // One round trip for a view/filter or the Studio save check. Missing or
-// unresolvable paths come back with [] so one stray row never breaks a grid.
+// unresolvable paths come back with [] plus the server's `unresolved`
+// marker (carried on the map value as {tags, unresolved} — callers that
+// only need tags can read .tags). On HTTP failure this THROWS so callers
+// can distinguish "no tags" from "read failed" — a failed read must never
+// be silently treated as an empty tag list (work-tag erasure, 2026-12-12).
 export async function fetchTagsBatch(paths) {
   const list = [...new Set(paths.filter(Boolean))];
   if (!list.length) return new Map();
-  try {
-    const r = await fetch('/api/worktags/batch', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ paths: list }) });
-    if (!r.ok) return new Map(list.map(p => [p, []]));
-    const d = await r.json();
-    return new Map((d.results || []).map(x => [x.path, x.tags || []]));
-  } catch {
-    return new Map(list.map(p => [p, []]));
-  }
+  const r = await fetch('/api/worktags/batch', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ paths: list }) });
+  if (!r.ok) throw new Error(`batch read failed: ${r.status}`);
+  const d = await r.json();
+  return new Map((d.results || []).map(x => [x.path,
+    { tags: x.tags || [], unresolved: !!x.unresolved }]));
 }
 
+// Read-failed-safe map helper for callers that just want path -> tags[].
+// Unresolved or unreadable paths map to [] — never for writes.
+export function tagsOfBatch(batchMap, path) {
+  const v = batchMap.get(path);
+  return v ? (Array.isArray(v) ? v : v.tags) : [];
+}
+
+// Merge-on-write (work-tag erasure fix, 2026-12-12): immediately before
+// writing, re-fetch the path's current tags via the SINGLE get endpoint —
+// never the batch cache — and union with the intended list client-side.
+// A stale batch read can then never produce an erasing write, and the
+// server ALSO unions (set default merge) as a second layer.
 export async function setTags(path, tags, bank) {
+  let intended = tags;
+  try {
+    const q = bank ? `&bank=${encodeURIComponent(bank)}` : '';
+    const r = await fetch(`/api/worktags?path=${encodeURIComponent(path)}${q}`);
+    if (r.ok) {
+      const cur = (await r.json()).tags || [];
+      intended = [...new Set([...cur, ...tags])];
+    }
+    // A failed pre-read does NOT abort the write: the server-side merge
+    // still protects existing tags.
+  } catch { /* server merge is the backstop */ }
   const r = await fetch('/api/worktags', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path, tags, bank: bank || null }) });
+    body: JSON.stringify({ path, tags: intended, bank: bank || null }) });
   if (!r.ok) throw new Error(((await r.json().catch(() => ({}))).detail) || `set failed: ${r.status}`);
 }
 

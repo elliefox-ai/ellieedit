@@ -56,6 +56,13 @@ byte-stable contracts:
 - ghost tombstone: `{ts, family, death_row_dismissed:true, signal:"ghost"}`
 - dissolve: `{ts, family, dissolved:true, signal:"dissolved"}`
 - reformed: `{ts, family, members:{}, signal:"reformed"}`
+- Work-tags ledger (data/work-tags.jsonl, same append-only/latest-wins
+  conventions) carries `set` entries that record the MERGED result:
+  a set unions with the current tags unless the caller passes explicit
+  `replace:true` (PR #71 change 4, 2026-12-12 erasure bug). No calibrate
+  reader exists for this ledger (verified — dupe_calibrate reads no
+  tags); any future reader must fold merge-default `set` entries
+  honestly, latest-entry-wins.
 
 Rules: append-only (never rewrite), one write per batch, fid-sorted, every
 new signal must be folded into `_verdicts`/`_family_state` AND

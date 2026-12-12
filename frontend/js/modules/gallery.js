@@ -835,7 +835,7 @@ export class Gallery {
     const missing = [...new Set(this.items.map(i => keyOf(i)))].filter(k => !this.wtByPath.has(k));
     if (missing.length) {
       const got = await fetchTagsBatch(missing);
-      for (const [k, tags] of got) this.wtByPath.set(k, tags);
+      for (const [k, v] of got) this.wtByPath.set(k, v.tags);
     }
     const keys = filterKeys(this.items.map(i => keyOf(i)), this.wtActive, this.wtByPath);
     const keep = new Set(keys);

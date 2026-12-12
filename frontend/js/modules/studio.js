@@ -1531,8 +1531,18 @@ export function mountStudio(panel, jobbar) {
   //                          design note: "This image carries: X, Y. Remove
   //                          any?" — checkboxes default ON, one Confirm click.
   async function resolveWorkTagCarry(...paths) {
-    const byPath = await fetchTagsBatch(paths);
-    const found = collectLineageTags(byPath);
+    // fetchTagsBatch throws on read failure (work-tag erasure fix): a
+    // failed lineage read must not read as "no tags to carry". Show it,
+    // abort the save — the operator can retry.
+    let byPath;
+    try {
+      byPath = await fetchTagsBatch(paths);
+    } catch (err) {
+      say(`work-tag read failed: ${err.message}`, true);
+      return null;
+    }
+    const tagsByPath = new Map([...byPath].map(([p, v]) => [p, v.tags]));
+    const found = collectLineageTags(tagsByPath);
     if (!found.length) return { found: [], kept: [] };   // zero new UI
     const kept = new Set(found);
     const msg = `This image carries: ${found.join(', ')}.

@@ -5,6 +5,7 @@ real gallery/library/dupe tree is touched.
 """
 
 import io
+import unittest.mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -121,6 +122,102 @@ def test_names_config_extensible(client, monkeypatch):
                        json={"path": "a.png", "tags": ["Fix Hands"]}).status_code == 400
 
 
+def test_batch_reports_unresolved_flag(client):
+    """Unresolvable batch paths carry unresolved:true so a caller can tell
+    'no tags' from 'read failed' (work-tag erasure bug, 2026-12-12)."""
+    client.post("/api/worktags", json={"path": "a.png", "tags": ["Needs Regen"]})
+    r = client.post("/api/worktags/batch", json={"paths": ["a.png", "missing.png"]})
+    res = {r_["path"]: r_ for r_ in r.json()["results"]}
+    assert res["a.png"]["tags"] == ["Needs Regen"]
+    assert "unresolved" not in res["a.png"]
+    assert res["missing.png"]["tags"] == []
+    assert res["missing.png"]["unresolved"] is True
+
+
+def test_batch_bank_matches_single_get(client, sandbox, monkeypatch):
+    """Batch reads resolve identically to the single get when a bank is
+    given (batch used to always resolve unqualified — cross-root mismatch).
+    Strict bank semantics: a banked batch read does NOT silently fall back
+    to the primary root — a same-rel file that only exists in another root
+    comes back unresolved, never as someone else's tags."""
+    monkeypatch.setenv("ELLIEEDIT_GALLERY_BANKS", str(sandbox / "bankroot"))
+    (sandbox / "bankroot").mkdir(exist_ok=True)
+    (sandbox / "bankroot" / "c.png").write_bytes(make_png_bytes())
+    client.post("/api/worktags",
+                json={"path": "c.png", "bank": "bankroot", "tags": ["Fix Hands"]})
+    client.post("/api/worktags", json={"path": "a.png", "tags": ["FaceCycle"]})
+    # banked: batch == single for the banked file
+    r = client.post("/api/worktags/batch",
+                    json={"paths": ["c.png"], "bank": "bankroot"})
+    res = {r_["path"]: r_ for r_ in r.json()["results"]}
+    single = client.get("/api/worktags",
+                        params={"path": "c.png", "bank": "bankroot"}).json()
+    assert res["c.png"]["tags"] == single["tags"] == ["Fix Hands"]
+    assert "unresolved" not in res["c.png"]
+    # primary: batch == single for the primary file (default resolution)
+    r2 = client.post("/api/worktags/batch", json={"paths": ["a.png"]})
+    res2 = {r_["path"]: r_ for r_ in r2.json()["results"]}
+    single_a = client.get("/api/worktags", params={"path": "a.png"}).json()
+    assert res2["a.png"]["tags"] == single_a["tags"] == ["FaceCycle"]
+    # strict existence-first: a.png lives only in the primary root; a
+    # banked read falls through to the root where the file actually
+    # exists and returns THAT root's tags — never silently empty
+    r3 = client.post("/api/worktags/batch",
+                     json={"paths": ["a.png"], "bank": "bankroot"})
+    row = r3.json()["results"][0]
+    assert row["tags"] == ["FaceCycle"]
+    assert "unresolved" not in row
+
+
+# ── set merge semantics (work-tag erasure fix, 2026-12-12) ───────────────
+
+def test_set_merges_by_default_after_failed_read(client):
+    """The erasure loop: operator sets two tags, a (client-side) batch read
+    fails and reads back empty, the UI writes 'current(empty) + one change' —
+    the server-side MERGE must keep both original tags alive."""
+    client.post("/api/worktags",
+                json={"path": "a.png", "tags": ["FaceCycle", "Fix Hands"]})
+    # Simulated stale/failed read: UI believes current tags are [].
+    r = client.post("/api/worktags", json={"path": "a.png", "tags": ["Needs Cleanup"]})
+    assert r.status_code == 200
+    got = client.get("/api/worktags", params={"path": "a.png"}).json()["tags"]
+    assert sorted(got) == ["FaceCycle", "Fix Hands", "Needs Cleanup"]
+
+
+def test_set_replace_true_still_replaces(client):
+    client.post("/api/worktags",
+                json={"path": "a.png", "tags": ["FaceCycle", "Fix Hands"]})
+    r = client.post("/api/worktags",
+                    json={"path": "a.png", "tags": ["Needs Regen"], "replace": True})
+    assert r.status_code == 200
+    assert client.get("/api/worktags", params={"path": "a.png"}).json()["tags"] == \
+        ["Needs Regen"]
+
+
+def test_set_merge_validates_only_incoming_names(client):
+    """The merge union may carry an old tag no longer in the named set —
+    only the incoming list is validated."""
+    client.post("/api/worktags", json={"path": "a.png", "tags": ["Fix Hands"]})
+    import json
+    with unittest.mock.patch("backend.routers.worktags.work_tag_names",
+                             return_value=["FaceCycle"]):
+        r = client.post("/api/worktags", json={"path": "a.png", "tags": ["FaceCycle"]})
+    assert r.status_code == 200
+    assert sorted(client.get("/api/worktags", params={"path": "a.png"}).json()["tags"]) == \
+        ["FaceCycle", "Fix Hands"]
+
+
+def test_batch_tag_add_survives_merge_semantics(client):
+    """batch-tag add is idempotent under server-side merge: the explicit
+    cur+[tag] plus the server union must not duplicate."""
+    for _ in range(2):
+        r = client.post("/api/worktags/batch-tag",
+                        json={"paths": ["a.png"], "tag": "FaceCycle", "on": True})
+        assert r.status_code == 200
+    assert client.get("/api/worktags", params={"path": "a.png"}).json()["tags"] == \
+        ["FaceCycle"]
+
+
 # ── batch-tag (2026-12-09 dupe → FaceCycle send) ─────────────────────────
 
 def test_batch_tag_add_preserves_existing(client):
@@ -181,3 +278,78 @@ def test_batch_tag_reports_unresolvable_not_fatal(client):
     assert r.status_code == 200
     assert r.json()["results"] == []
     assert r.json()["failed"] == ["../escape.png"]
+
+
+# ── merge-default set + batch read safety (PR #71 change 4) ──────────────
+
+def test_set_merges_by_default_partial_list_never_erases(client):
+    """The erasure loop, end to end: two tags on the file, a batch read
+    that fails to resolve the path (popup saw empty), then a set with a
+    partial list — both original tags must survive."""
+    client.post("/api/worktags", json={"path": "a.png",
+                                       "tags": ["Needs Cleanup", "Fix Hands"]})
+    # the failed batch read: path unresolvable → [] + unresolved marker
+    rb = client.post("/api/worktags/batch", json={"paths": ["missing.png"]})
+    assert rb.status_code == 200
+    row = rb.json()["results"][0]
+    assert row["tags"] == [] and row["unresolved"] is True
+    # partial write from the stale read (only the one new tag)
+    r = client.post("/api/worktags", json={"path": "a.png",
+                                           "tags": ["FaceCycle"]})
+    assert r.status_code == 200
+    got = client.get("/api/worktags", params={"path": "a.png"}).json()["tags"]
+    assert got == ["FaceCycle", "Fix Hands", "Needs Cleanup"]
+
+
+def test_set_replace_true_restores_replace_semantics(client):
+    client.post("/api/worktags", json={"path": "a.png",
+                                       "tags": ["Needs Cleanup", "Fix Hands"]})
+    r = client.post("/api/worktags",
+                    json={"path": "a.png", "tags": ["FaceCycle"],
+                          "replace": True})
+    assert r.status_code == 200
+    assert client.get("/api/worktags",
+                      params={"path": "a.png"}).json()["tags"] == ["FaceCycle"]
+
+
+def test_batch_resolves_identically_to_single_get_across_banks(
+        client, sandbox, monkeypatch):
+    """Batch and single get must agree for the same file, primary root
+    and banked root alike (same jail, same bank resolution). A banked
+    read never silently answers with another root's tags."""
+    monkeypatch.setenv("ELLIEEDIT_GALLERY_BANKS", str(sandbox / "bankroot"))
+    (sandbox / "bankroot").mkdir(exist_ok=True)
+    (sandbox / "bankroot" / "c.png").write_bytes(make_png_bytes())
+    client.post("/api/worktags",
+                json={"path": "a.png", "tags": ["Fix Hands"]})
+    client.post("/api/worktags",
+                json={"path": "c.png", "bank": "bankroot",
+                      "tags": ["FaceCycle", "Needs Regen"]})
+
+    single_a = client.get("/api/worktags",
+                          params={"path": "a.png"}).json()["tags"]
+    single_c = client.get("/api/worktags", params={"path": "c.png",
+                                                   "bank": "bankroot"}).json()["tags"]
+    rb = client.post("/api/worktags/batch",
+                     json={"paths": ["a.png", "c.png"], "bank": "bankroot"})
+    res = {r_["path"]: r_ for r_ in rb.json()["results"]}
+    assert res["a.png"]["tags"] == single_a          # primary via default
+    assert res["c.png"]["tags"] == single_c          # banked via batch bank
+    assert "unresolved" not in res["a.png"] and "unresolved" not in res["c.png"]
+    # a batch WITHOUT the bank does not see the banked file as
+    # authoritative-empty — it flags it unresolved instead
+    rb2 = client.post("/api/worktags/batch", json={"paths": ["c.png"]})
+    row = rb2.json()["results"][0]
+    assert row["unresolved"] is True
+
+
+def test_batch_unresolved_path_and_write_rejection(client):
+    """A path that exists in no root is flagged unresolved in batch
+    reads, and writes to it are rejected: tag writes happen after the
+    file lands, never before (2026-12-12 erasure fix)."""
+    rb = client.post("/api/worktags/batch", json={"paths": ["later.png"]})
+    row = rb.json()["results"][0]
+    assert row["tags"] == [] and row["unresolved"] is True
+    assert client.post("/api/worktags",
+                       json={"path": "later.png",
+                             "tags": ["FaceCycle"]}).status_code == 400

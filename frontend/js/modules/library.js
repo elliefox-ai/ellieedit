@@ -726,7 +726,7 @@ class LibraryView {
     const missing = [...new Set(this.items.map(i => i.path))].filter(k => !this.wtByPath.has(k));
     if (missing.length) {
       const got = await fetchTagsBatch(missing);
-      for (const [k, tags] of got) this.wtByPath.set(k, tags);
+      for (const [k, v] of got) this.wtByPath.set(k, v.tags);
     }
     const keep = new Set(filterKeys(this.items.map(i => i.path), this.wtActive, this.wtByPath));
     for (const c of this.el.grid.children) {
