@@ -556,12 +556,26 @@ def _preview_member(m: dict) -> dict:
     """ONE resolution pass per member (2026-10-08n): cheap jail string check,
     then a single jailed()+stat that doubles as the missing-file check AND
     the thumb fingerprint source. Replaces _missing_member's separate
-    resolve for the listing path."""
+    resolve for the listing path.
+    2026-12-12: a _jailed_cheap "bad" no longer nulls the thumb on its own —
+    the string allowlist knows DUPE_MEMBER_ROOTS only, so foxden members
+    under the /mnt/e/comfyui/output bank (alive, detail-served fine) were
+    blank-carded as jail escapees. A cheap-bad now confirms through the
+    full resolve-based jailed() before the member is declared jailed."""
     v = _member_view(m)
     if _jailed_cheap(v["path"]):
-        v["thumb"] = None
-        v["jailed"] = True
-        v["exists"] = False
+        try:
+            p = jailed(v["path"])
+        except HTTPException:
+            v["thumb"] = None
+            v["jailed"] = True
+            v["exists"] = False
+            return v
+        if not p.is_file():
+            v["thumb"] = None
+            v["exists"] = False
+        else:
+            _fingerprint(v, p)
         return v
     try:
         p = jailed(v["path"])

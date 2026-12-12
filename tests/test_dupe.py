@@ -808,6 +808,30 @@ def test_jail_cache_evicts_oldest():
         dupe_mod._jail_cache.clear()
 
 
+def test_preview_member_cheap_jail_bad_falls_back_to_full_resolve(tmp_path, monkeypatch):
+    """2026-12-12 regression: a _jailed_cheap 'bad' must not null the thumb
+    on its own. The string allowlist knows DUPE_MEMBER_ROOTS only, so live
+    members under bank roots outside that list (foxden families under
+    /mnt/e/comfyui/output) were blank-carded in the listing while the
+    detail endpoint's full jailed() served them fine. A cheap-bad now
+    confirms through the full resolve before the thumb is nulled."""
+    img = tmp_path / "bank-member.png"
+    Image.new("RGB", (8, 8)).save(img)
+    m = {"path": str(img)}
+    monkeypatch.setattr(dupe_mod, "_jailed_cheap", lambda rel: True)
+    monkeypatch.setattr(dupe_mod, "jailed", lambda rel: Path(rel))
+    v = dupe_mod._preview_member(m)
+    assert v["thumb"], "live member mis-flagged by the cheap jail lost its thumb"
+    assert not v.get("jailed") and v.get("exists") is not False
+
+    def _reject(rel):
+        raise dupe_mod.HTTPException(400, "outside the dupe jail")
+
+    monkeypatch.setattr(dupe_mod, "jailed", _reject)
+    v2 = dupe_mod._preview_member(m)
+    assert v2["thumb"] is None and v2["jailed"] is True and v2["exists"] is False
+
+
 def test_preview_cache_evicts_oldest(env):
     dupe_mod._preview_cache.clear()
     try:
