@@ -1,0 +1,112 @@
+# ARCHITECTURE.md — EllieEdit, with emphasis on the Dupe subsystem
+
+**Purpose: the knowledge that is not in the code.** Written for contributors
+working from a local clone (Echo, 2026-12-12): the invariants, contracts, and
+trap history that code-reading alone will not surface. Most review-round bugs
+of 2026-12-11/12 were "didn't know a non-obvious invariant existed." This file
+exists so that never costs a round again. Keep it current — it is a contract,
+not documentation.
+
+## Repo map
+
+- `backend/routers/dupe.py` — the HTTP surface: families listing (cached,
+  paginated), family detail, verdicts (single + bulk), bulk-resolve/release,
+  manual-link, scan-stragglers, provenance of members. Owns `_preview_member`,
+  `_family_preview`, `_jailed_cheap`, `_member_source`, `_family_state`.
+- `backend/cluster_engine.py` — the v2 cluster engine + `reconcile_existing`
+  (deletion sweep, #66). **Do not modify v2 to prototype v3** — v3
+  (`cluster_engine_v3.py`, medoid) is a separate engine by spec.
+- `backend/dupe_scan.py` — straggler/import scan (v1) and the v2 wiring.
+- `backend/dupe_calibrate.py` — READ-ONLY tool over ledger + family files;
+  Alexander's calibration data lives here; future v3 boundary training reads
+  it too.
+- `backend/provenance_index.py` — provenance search index (snapshot+TTL,
+  never walks on search; cold start answers "warming", never blocks).
+- `frontend/js/modules/dupe.js` — the whole Dupe UI (takeover shell, verdict
+  rail, Grid/Rows). Survey/sift/review-mode/spread were deleted in #68 — do
+  not resurrect references to them.
+- `tests/` — pytest + node --test. Pins are era-scoped by design: a new
+  score length gets its own test, old pins never stretch.
+
+## The ledger is a public contract
+
+Append-only JSONL, latest-entry-wins, consumed by THREE readers: the router,
+`dupe_calibrate`, and future v3 boundary training. Entry shapes are
+byte-stable contracts:
+
+- verdict: `{ts, family, members:{path:verdict}, note?}` (verdicts: kept,
+  rejected, melded, deferred, odds)
+- release: `{ts, family, members:{path:"released"}, signal:"release"}`
+- manual-link edges carry `signal:"manual"`; separate materialisation writes
+  `separated_from`
+- ghost tombstone: `{ts, family, death_row_dismissed:true, signal:"ghost"}`
+- dissolve: `{ts, family, dissolved:true, signal:"dissolved"}`
+- reformed: `{ts, family, members:{}, signal:"reformed"}`
+
+Rules: append-only (never rewrite), one write per batch, fid-sorted, every
+new signal must be folded into `_verdicts`/`_family_state` AND
+`dupe_calibrate` in the same change. `deferred` never bars a member from
+re-pooling; `kept/rejected/melded/odds` bar (odds also via release-cancellation,
+see `ledger_barring`). Absolute stored paths must bar on their ABSOLUTE key —
+the 2026-12-11 #67 bug was relative-key joins silently un-barring every
+gather/gallery member.
+
+## Invariants (breaking any of these is a review reject)
+
+1. **Queue-hardening:** `_family_state` is the SOLE resolved-vs-unresolved
+   truth. Every listing/count/status goes through it. Never re-derive.
+2. **Stored-edges invariant:** every member of every formed family has a
+   stored edge by construction. Pruning must remap edges in BOTH dialects
+   (integer-indexed and dupelib path-keyed).
+3. **Under-2 dissolve with born-singleton protection:** families falling
+   below 2 live members dissolve — except proposal/ambiguity born-singletons.
+4. **Root-presence guard:** absence of a member is trustworthy only under a
+   present+readable containing root. An offline drive must never mass-
+   tombstone. (Slow-mount empty-dir race is a known accepted gap.)
+5. **No revival, no placeholders:** a tombstoned id never revives; returned
+   files re-pool fresh via the `reformed` clearing entry.
+6. **Determinism:** sorted iteration everywhere; same disk state → same
+   tombstone/dissolve/formation set. Seeded rng in pages, never Math.random.
+7. **Calibrate-safe:** any ledger write must leave `dupe_calibrate` able to
+   read the ledger honestly. Test this on fixtures containing ALL signal
+   shapes.
+8. **Cheap jail is advisory:** `_jailed_cheap` is a string-prefix allowlist
+   that knows DUPE_MEMBER_ROOTS only. A cheap-"bad" MUST be confirmed by the
+   full `jailed()` before any thumb is nulled or member declared jailed
+   (2026-12-12 bug: foxden members under the /mnt/e/comfyui/output bank were
+   blank-carded alive).
+9. **`_index()` returns shared read-only data** — deep-copy before mutating
+   (reconciliation does; every new consumer must).
+10. **Odds means never-pair-again; release is the only un-bar, and it
+    cancels odds only.** Kept/rejected/melded claims survive release.
+
+## Trap history (each cost a real round — do not re-earn)
+
+- Proposal ids are minted from staging paths the same way family ids are:
+  any "mint a new id from these paths" pattern collides with the proposal id
+  (`fid == pid`). #68's separate-materialisation now materialises in place.
+- `declined = []` resets only in `startPerf`: the Meeting strike outlasts the
+  act — it is a receipt, not a cost token. Same question for any v0.3 token.
+- FastAPI logs requests at COMPLETION: a hung endpoint is invisible in
+  journals. Provenance search must never block on a walk (cold start answers
+  "warming"); the service warms the index at startup.
+- Walk-budget-exceeded indexes must mark themselves partial. A silently
+  truncated index rendered as ghost cards and cost an evening (2026-12-12).
+- Listing thumbs come from `_family_preview` (mtime+60s cache) — a family
+  file untouched by a sweep keeps a stale cached preview. Thumb=None in the
+  listing is NOT evidence a file is dead; check detail/disk.
+- Watchdog-style probes: page fetches over tailnet + /mnt stat fan-out
+  dominate perceived latency. Measure on the box before caching roots.
+- `createPainted`+`createLife` (pixelcore pages) silently drop imported
+  sprite art — direct PixelBuf writes are the working path.
+- test_frontend string-pins go stale on UI refactors — update pins in the
+  same PR that moves the strings, or the suite lies.
+
+## Process contract with the reviewer (Ellie)
+
+- Every PR is gated adversarially before merge: full gates run independently,
+  invariants re-verified, ledger-shape changes checked against calibrate.
+- PR bodies must state: base commit, file overlap with recent PRs, and every
+  behavior change. Unrendered UI work is merged only with the rendered check
+  as the first post-merge action.
+- Anything reading the ledger is a public-contract change: say so in the body.
