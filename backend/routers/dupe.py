@@ -879,6 +879,9 @@ def _family_preview(fid: str) -> list[dict]:
 # background thread (the real 6k+ /mnt pool), a status endpoint, and the
 # 'source' filter on /families. The ledger stays read-only from the scan.
 
+# Serialises the split commit critical section (staged temp renames →
+# index → ledger) so concurrent splits never interleave write phases.
+_split_commit_lock = threading.Lock()
 _straggler_lock = threading.Lock()
 _straggler_state: dict = {"running": False, "progress": None, "last": None}
 
@@ -2629,25 +2632,49 @@ def _similar_badge(ap: str, stored: str, exists: bool, universe: dict,
 
 
 @router.get("/similar")
-def similar(path: str, limit: int = 60):
+def similar(path: str, limit: int = 60, bank: str = ""):
     """Nearest neighbors of one image across the fingerprinted
     universe, Odds-barred included. The query image itself is
     excluded; same-file entries dedupe by resolved path in the
     universe merge. Dead files are dropped after an overfetch and
-    counted in coverage.dropped_missing."""
+    counted in coverage.dropped_missing.
+
+    Query forms: a stored member path (dupe-relative or absolute
+    under a member root), a cache key (lib:<rel> for a Library
+    final — searchable as query, never linkable as member), or a
+    gallery bank-relative path with bank=<id> (Gallery viewer entry
+    point, 2026-12-12). The response carries query.stored_path —
+    the member-path form include-query/manual-link must use."""
     from backend import cluster_engine as ce
     from backend import dupe_scan as engine
     if limit < 1:
         raise HTTPException(400, "limit must be >= 1")
     limit = min(limit, 200)
     universe = _similar_universe()
-    # query fingerprint: universe first, else hash the file itself
+    if bank:
+        # Gallery viewer: path is bank-relative; resolve it under the
+        # named bank root, then let the normal jail discipline judge
+        # the absolute form (bank roots are member roots).
+        b = _gallery_mod.bank_by_id(bank)
+        if b is None:
+            raise HTTPException(404, f"unknown gallery bank: {bank}")
+        rel = str(path).replace("\\", "/")
+        if Path(rel).is_absolute() or ".." in rel.split("/"):
+            raise HTTPException(400, "path escapes the gallery bank")
+        path = str((Path(b["root"]) / rel.lstrip("/")).resolve())
+    # query fingerprint: universe first, else hash the file itself.
+    # Cache-key forms (lib:/dupe:/gather:<rel>) resolve through the
+    # key map FIRST — jailed() would otherwise read "lib:lib.png" as
+    # a dupe-relative filename and miss the universe entirely.
     q_abs = None
-    try:
-        q_abs = str(jailed(path).resolve())
-    except HTTPException:
-        q_abs = _cache_key_abs(path) or str(Path(path).resolve()) \
-            if Path(path).is_absolute() else None
+    if ":" in str(path) and not Path(path).is_absolute():
+        q_abs = _cache_key_abs(path)
+    if q_abs is None:
+        try:
+            q_abs = str(jailed(path).resolve())
+        except HTTPException:
+            q_abs = _cache_key_abs(path) or str(Path(path).resolve()) \
+                if Path(path).is_absolute() else None
     q = None
     q_idx = -1
     via = None
@@ -2661,7 +2688,9 @@ def similar(path: str, limit: int = 60):
         try:
             p = jailed(path)
         except HTTPException:
-            raise HTTPException(400, f"path escapes the dupe jail: {path}")
+            raise HTTPException(
+                400, "query image is not fingerprinted and not "
+                     f"reachable in the dupe jail: {path}")
         if not p.is_file():
             raise HTTPException(
                 404, "query image is not fingerprinted and not on disk")
@@ -2719,6 +2748,7 @@ def similar(path: str, limit: int = 60):
         })
     return {
         "query": {"path": path, "abs_path": q_abs,
+                  "stored_path": _stored_form(q_abs) if q_abs else path,
                   "fingerprinted_via": via},
         "results": results,
         "coverage": {**universe["coverage"],
@@ -3078,6 +3108,452 @@ def manual_link(body: ManualLinkBody):
             "source_families": source_report,
             "manual_edges": manual_edges}
 
+
+# ------------------------------------------------- split mode (2026-12-12)
+# A large family can be several true families chained together by the
+# style channel (Alexander's 46-member colorhold family: subgroups
+# adjacent in grid order, merged by weak style edges). Split mode
+# breaks it into true families in one pass: the reviewer assigns
+# members to groups in the Grid, each group >= 2 materialises as its
+# own family, and the unassigned remainder stays in the original
+# family (shrunk in place, same id) or is released to the pool.
+#
+# Suggest rule (pinned): connected components over the family's
+# STORED edges that pass the attachment bound (cluster_engine
+# ATTACH_*: exact/near-identical tier, dhash distance <= 4, or style
+# r >= 0.85) — the same stricter-than-formation evidence the
+# attachment pass trusts. Manual edges (human-asserted) also qualify.
+# Everything else — regional/style formation edges, related links,
+# proposal links, legacy edges whose distance cannot be checked
+# against the bound — does NOT suggest a grouping: those weak edges
+# are exactly what chained the subgroups together. Members with no
+# qualifying edge stay unassigned. Suggestion only fills the
+# assignment; the reviewer adjusts by tapping before committing.
+#
+# Ledger: signal "split" on every side, plain latest-wins (mirrors
+# manual-link; dupe_calibrate parses it as such). New group families
+# land kept (his eye judged) or as an empty map (send to queue). The
+# original family's entry preserves its latest verdict map restricted
+# to a staying remainder, or an empty map when it retires/dissolves.
+# Implied Odds releases (grouped or pool-released members) are
+# recorded first, exactly as manual-link does; kept/rejected/melded
+# claims are never released by a split (invariant 10).
+
+SPLIT_MAX_GROUPS = 26          # A..Z in the Grid group selector
+
+
+def _split_edge_qualifies(ed: dict) -> bool:
+    """Stored edge -> does it pass the split-suggest bound? See the
+    pinned rule above. Distance is checked only in the channel the
+    edge itself claims (mode); a phash63-mode edge qualifies only via
+    its tier, because the attachment bound has no phash63 arm."""
+    from backend import cluster_engine as ce
+    tier = ed.get("tier")
+    mode = ed.get("mode")
+    dist = ed.get("distance")
+    if tier == "related" or mode == "proposal":
+        return False                   # cross-family links, not evidence
+    if mode == "manual" or tier == "manual":
+        return True                    # human-asserted grouping
+    if tier in ce.ATTACH_TIERS or tier == "pixel-identical":
+        return True
+    if mode == "exact":
+        return True
+    if mode == "dhash" and isinstance(dist, (int, float)) \
+            and not isinstance(dist, bool):
+        return dist <= ce.ATTACH_DHASH_MAX
+    if mode == "style" and isinstance(dist, (int, float)) \
+            and not isinstance(dist, bool):
+        return dist >= ce.ATTACH_STYLE_MIN
+    return False
+
+
+def _split_suggest_groups(fam: dict) -> tuple[list[list[str]], list[str]]:
+    """(suggested groups as member-path lists, unassigned paths).
+    Components over qualifying stored edges; groups of >= 2 only,
+    members in family order, groups ordered by first member
+    (deterministic — invariant 6)."""
+    members = [str(m.get("path", "")).replace("\\", "/")
+               for m in fam.get("members", []) if isinstance(m, dict)]
+    parent = list(range(len(members)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for ed in fam.get("edges") or []:
+        if not isinstance(ed, dict) or not _split_edge_qualifies(ed):
+            continue
+        pair = _edge_members(ed, members)
+        if not pair:
+            continue
+        ra, rb = find(members.index(pair[0])), find(members.index(pair[1]))
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+    comps: dict[int, list[int]] = {}
+    for i in range(len(members)):
+        comps.setdefault(find(i), []).append(i)
+    groups = [[members[i] for i in idxs]
+              for idxs in sorted(comps.values(), key=lambda g: g[0])
+              if len(idxs) >= 2]
+    grouped = {p for g in groups for p in g}
+    unassigned = [p for p in members if p not in grouped]
+    return groups, unassigned
+
+
+@router.get("/families/{fid}/split-suggest")
+def split_suggest(fid: str):
+    """Suggested split groups for one family (read-only): components
+    over stored edges passing the attachment bound. Proposal
+    families are ruled individually, never split."""
+    from backend import cluster_engine as ce
+    fam = _load_family(fid)
+    if fam.get("proposed_merge"):
+        raise HTTPException(409, "proposal families are ruled individually")
+    groups, unassigned = _split_suggest_groups(fam)
+    return {"family_id": fid, "groups": groups,
+            "unassigned": unassigned,
+            "rule": {"tiers": sorted(ce.ATTACH_TIERS) + ["pixel-identical",
+                                                         "manual"],
+                     "dhash_max": ce.ATTACH_DHASH_MAX,
+                     "style_min": ce.ATTACH_STYLE_MIN}}
+
+
+class SplitBody(BaseModel):
+    groups: list[list[str]]      # member paths per new family
+    remainder: str = "stay"      # stay (shrink in place) | release (pool)
+    landing: str = "kept"        # kept (his eye judged) | queue
+
+
+def _split_member_edges(members: list[dict], edges: list[dict],
+                        keep_idx: set[int]) -> list[dict]:
+    """Edges for a split-off (or staying-remainder) member subset:
+    the original stored edges internal to the subset, remapped, plus
+    synthesised manual edges wherever the subset would otherwise be
+    disconnected or a member edgeless — the stored-edges invariant
+    (every member has an edge) and reform-proofing (grouping tiers
+    only) both hold by construction. Synthesised edges carry
+    mode "manual" (calibrate-excluded) + signal "split", with the
+    measured hash distances recorded for provenance."""
+    from backend import cluster_engine as ce
+    from backend import dupe_scan as engine
+    kept, kept_edges = ce._prune_members(members, edges, keep_idx)
+    paths = [str(m.get("path", "")).replace("\\", "/") for m in kept]
+    parent = list(range(len(kept)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for ed in kept_edges:
+        if ed.get("tier") not in ce.GROUPING_TIERS \
+                and ed.get("mode") != "manual":
+            continue                   # related etc: not grouping evidence
+        pair = _edge_members(ed, paths)
+        if not pair:
+            continue
+        ra, rb = find(paths.index(pair[0])), find(paths.index(pair[1]))
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+    comps: dict[int, list[int]] = {}
+    for i in range(len(kept)):
+        comps.setdefault(find(i), []).append(i)
+    if len(comps) <= 1:
+        return kept_edges
+
+    def hashes(m: dict):
+        out = []
+        for k in ("dhash", "phash", "phash63"):
+            try:
+                out.append(int(str(m.get(k)), 16))
+            except (TypeError, ValueError):
+                out.append(None)
+        return out
+
+    anchor = 0
+    ah = hashes(kept[anchor])
+    for root in sorted(comps, key=lambda r: comps[r][0]):
+        if anchor in comps[root]:
+            continue
+        i = comps[root][0]
+        mh = hashes(kept[i])
+        dd = (engine.hamming(mh[0], ah[0])
+              if mh[0] is not None and ah[0] is not None else None)
+        pd64 = (engine.hamming(mh[1], ah[1])
+                if mh[1] is not None and ah[1] is not None else None)
+        p63d = (bin(mh[2] ^ ah[2]).count("1")
+                if mh[2] is not None and ah[2] is not None else None)
+        kept_edges.append({
+            "a": anchor, "b": i,
+            "tier": _manual_tier(dd, pd64, p63d, None),
+            "mode": "manual", "channel": "dhash" if dd is not None
+            else "manual",
+            "distance": dd, "signal": "split"})
+    return kept_edges
+
+
+@router.post("/families/{fid}/split")
+def split_family(fid: str, body: SplitBody):
+    """Split one family into reviewer-assigned groups. Each group of
+    >= 2 becomes its own content-derived family (members verbatim,
+    internal stored edges carried, synthesised manual edges only
+    where connectivity needs them); singleton groups are treated as
+    unassigned and reported. Unassigned remainder: "stay" shrinks the
+    original in place (same id; a 1-member remainder dissolves per
+    #66, a 0-member remainder retires it), "release" retires the
+    original and returns the remainder to the pool (Odds barring
+    released; kept/rejected/melded claims stand). Works on unresolved
+    and committed families; proposals excluded. Atomic validation:
+    every group is checked before anything is written."""
+    from backend import cluster_engine as ce
+    from backend import dupe_scan as engine
+    if body.landing not in ("kept", "queue"):
+        raise HTTPException(400, "landing must be kept|queue")
+    if body.remainder not in ("stay", "release"):
+        raise HTTPException(400, "remainder must be stay|release")
+    if not body.groups:
+        raise HTTPException(400, "no groups to split into")
+    if len(body.groups) > SPLIT_MAX_GROUPS:
+        raise HTTPException(
+            400, f"too many groups (max {SPLIT_MAX_GROUPS} per split)")
+    idx = copy.deepcopy(_index())
+    idx_ids = {f["id"] for f in idx["families"]}
+    if fid not in idx_ids:
+        _load_family(fid)              # 400 bad id / 404 no file
+        raise HTTPException(404, "unknown family")
+    fam = _load_family(fid)
+    if fam.get("proposed_merge"):
+        raise HTTPException(409, "proposal families are ruled individually")
+    members = [m for m in fam.get("members", [])
+               if isinstance(m, dict) and m.get("path")]
+    paths = [str(m["path"]).replace("\\", "/") for m in members]
+    pos = {p: i for i, p in enumerate(paths)}
+    if len(members) < 3:
+        raise HTTPException(400, "a family of under 3 cannot split")
+
+    # ---- atomic validation: nothing below writes until all pass
+    blocked: list[str] = []
+    seen: set[str] = set()
+    groups: list[list[str]] = []
+    singletons: list[str] = []
+    for gi, raw_group in enumerate(body.groups):
+        group: list[str] = []
+        for raw in raw_group:
+            p = str(raw).replace("\\", "/")
+            if p not in pos:
+                blocked.append(f"{p} (not a member of this family)")
+            elif p in seen:
+                blocked.append(f"{p} (assigned to more than one group)")
+            else:
+                seen.add(p)
+                group.append(p)
+        if len(group) == 1:
+            singletons.append(group[0])     # treated as unassigned
+        elif group:
+            # family order, whatever order the taps arrived in
+            groups.append(sorted(group, key=lambda p: pos[p]))
+    if blocked:
+        raise HTTPException(400, "split blocked: " + "; ".join(blocked))
+    if not groups:
+        raise HTTPException(
+            400, "no group of 2 or more — nothing to split off")
+    grouped = {p for g in groups for p in g}
+    remainder_paths = [p for p in paths if p not in grouped]
+    if len(groups) == 1 and not remainder_paths:
+        raise HTTPException(
+            400, "one group covering every member is not a split")
+    new_fids: list[str] = []
+    for group in groups:
+        abs_paths = [ce._abs_of(members[pos[p]], DUPE_ROOT) for p in group]
+        new_fid = ce._family_id(abs_paths)
+        if new_fid == fid or new_fid in idx_ids or new_fid in new_fids or \
+                (DUPE_DATA / "families" / f"{new_fid}.json").exists():
+            raise HTTPException(
+                409, f"that exact family already exists: {new_fid}")
+        new_fids.append(new_fid)
+
+    verdicts = _verdicts()
+    latest = dict(verdicts.get(fid, {}).get("members") or {})
+    barring = engine.ledger_barring(LEDGER, DUPE_ROOT)
+    ts = datetime.now(timezone.utc).astimezone().isoformat(
+        timespec="seconds")
+    edges = fam.get("edges") or []
+
+    # ---- atomic split write-phase (PR #71 review): every disk write —
+    # new family files, the shrunk/retired original, the index, the
+    # ledger — is staged to unique temp names first, then committed in
+    # one critical section under _split_commit_lock. Any failure rolls
+    # back: temp files removed, new family files unlinked, touched
+    # pre-existing files restored byte-for-byte — a crash mid-split
+    # leaves no partial new families.
+    staged: list[tuple[Path, Path, str]] = []   # (tmp, final, content)
+    preserved: list[tuple[Path, bytes | None]] = []  # (path, prior bytes)
+    retire_original = False
+
+    def _stage_write(final: Path, content: str) -> None:
+        final.parent.mkdir(parents=True, exist_ok=True)
+        prior = final.read_bytes() if final.exists() else None
+        preserved.append((final, prior))
+        tmp = final.with_name(
+            f"{final.name}.tmp-{os.getpid()}-{time.time_ns()}")
+        tmp.write_text(content)
+        staged.append((tmp, final, content))
+
+    def materialise(new_fid: str, group: list[str]) -> dict:
+        keep_idx = {pos[p] for p in group}
+        group_members = [dict(members[pos[p]]) for p in group]
+        group_edges = _split_member_edges(members, edges, keep_idx)
+        tiers = sorted({e["tier"] for e in group_edges if e.get("tier")})
+        if not tiers:
+            tiers = ["manual"]
+        new_fam = {"format": "dupe-analyzer.family", "version": 1,
+                   "id": new_fid, "created": ts, "root": str(DUPE_ROOT),
+                   "authored": True, "source": "split",
+                   "library_matches": sum(
+                       1 for m in group_members if m.get("library_match")),
+                   "tiers": tiers, "members": group_members,
+                   "edges": group_edges,
+                   "split": {"from_family": fid, "landing": body.landing}}
+        _stage_write(DUPE_DATA / "families" / f"{new_fid}.json",
+                     json.dumps(new_fam, indent=1))
+        return {"id": new_fid, "size": len(group_members),
+                "tiers": tiers,
+                "first_member": group_members[0].get("path", ""),
+                "authored": True, "source": "split",
+                "library_matches": new_fam["library_matches"]}
+
+    entries: list[dict] = []
+    # implied Odds releases first (grouped members + pool-released
+    # remainder), so the barring fold sees release-then-decision —
+    # the manual-link ordering. Kept/rejected/melded never release.
+    released_odds: list[str] = []
+    release_candidates = sorted(grouped) + (
+        remainder_paths if body.remainder == "release" else [])
+    for p in release_candidates:
+        ap = ce._abs_of(members[pos[p]], DUPE_ROOT)
+        if "odds" not in barring.get(ap, set()):
+            continue
+        entries.append({"ts": ts, "family": fid,
+                        "members": {p: "released"},
+                        "signal": "release",
+                        "note": "odds released by split"})
+        released_odds.append(p)
+
+    new_rows = [materialise(new_fid, group)
+                for new_fid, group in zip(new_fids, groups)]
+
+    # ---- the original family / remainder
+    remainder_report: dict = {"mode": body.remainder,
+                              "members": remainder_paths,
+                              "remaining": 0, "dissolved": False,
+                              "retired": False}
+    original_row = None
+    if body.remainder == "stay" and len(remainder_paths) >= 2:
+        keep_idx = {pos[p] for p in remainder_paths}
+        remaining, _ = ce._prune_members(members, edges, keep_idx)
+        rem_edges = _split_member_edges(members, edges, keep_idx)
+        tiers = sorted({e["tier"] for e in rem_edges if e.get("tier")})
+        shrunk = {**fam, "members": remaining, "edges": rem_edges,
+                  "tiers": tiers,
+                  "library_matches": sum(
+                      1 for m in remaining if m.get("library_match")),
+                  "split_members": list(fam.get("split_members") or [])
+                  + sorted(grouped)}
+        _stage_write(DUPE_DATA / "families" / f"{fid}.json",
+                     json.dumps(shrunk, indent=1))
+        original_row = {"id": fid, "size": len(remaining),
+                        "tiers": tiers,
+                        "first_member": remaining[0].get("path", ""),
+                        "authored": shrunk.get("authored", False),
+                        "source": shrunk.get("source", ""),
+                        "library_matches": shrunk["library_matches"]}
+        remainder_report["remaining"] = len(remaining)
+        entries.append({
+            "ts": ts, "family": fid,
+            # preserve the standing ruling on the remainder; moved
+            # members' verdicts now live on their new families
+            "members": {p: latest[p] for p in remainder_paths
+                        if p in latest},
+            "signal": "split",
+            "split": {"moved_to": new_fids,
+                      "members": sorted(grouped),
+                      "remainder": "stay"},
+            "note": "family split by eye — remainder stays"})
+    else:
+        retire_original = True
+        # retire the original: remainder released to the pool, or a
+        # staying remainder under 2 (1 dissolves per #66 — pruned
+        # below 2, not a born singleton; 0 is fully assigned out)
+        dissolved = body.remainder == "stay" and len(remainder_paths) == 1
+        remainder_report["dissolved"] = dissolved
+        remainder_report["retired"] = True
+        entry = {"ts": ts, "family": fid, "members": {},
+                 "signal": "split",
+                 "split": {"moved_to": new_fids,
+                           "members": sorted(grouped),
+                           "remainder": body.remainder,
+                           "released": remainder_paths
+                           if body.remainder == "release" else []},
+                 "note": "family split by eye — original retired"}
+        if dissolved:
+            entry["dissolved"] = True
+            entry["note"] = ("family split by eye — 1-member remainder "
+                             "dissolved, member re-pools")
+        entries.append(entry)
+
+    # ---- landing entries on the new families
+    for new_fid, group in zip(new_fids, groups):
+        entries.append({
+            "ts": ts, "family": new_fid,
+            "members": ({p: "kept" for p in group}
+                        if body.landing == "kept" else {}),
+            "signal": "split",
+            "split": {"from_family": fid, "landing": body.landing},
+            "note": "split from a larger family by eye"})
+
+    ce._replace_index_row(
+        idx, fid,
+        ([original_row] if original_row else []) + new_rows)
+    with _split_commit_lock:
+        try:
+            for tmp, final, _content in staged:
+                tmp.replace(final)
+            if retire_original:
+                orig = _family_path(fid)
+                prior = orig.read_bytes() if orig.exists() else None
+                preserved.append((orig, prior))
+                try:
+                    orig.unlink()
+                except OSError:
+                    pass
+            ce._write_index(DUPE_DATA, idx)
+            _append_ledger(entries)
+        except BaseException:
+            for path, prior in preserved:
+                if prior is None:
+                    try:
+                        path.unlink()
+                    except OSError:
+                        pass
+                else:
+                    path.write_bytes(prior)
+            for tmp, _, _ in staged:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+            raise
+    return {"ok": True, "family_id": fid, "landing": body.landing,
+            "new_families": [{"id": new_fid, "size": len(group),
+                              "members": group}
+                             for new_fid, group in zip(new_fids, groups)],
+            "remainder": remainder_report,
+            "singletons_unassigned": singletons,
+            "released_odds": released_odds}
 
 
 def _apply_proposal(fid: str, fam: dict, move_into_family: bool) -> dict:

@@ -24,30 +24,79 @@ router = APIRouter(prefix="/api/worktags", tags=["worktags"])
 
 
 def _resolve_anywhere(rel: str, bank: str | None) -> Path:
-    """Jail a rel path under gallery (any bank) / dupe / library roots.
-    Returns the absolute path for the ledger. Raises 400 on jail escape.
-    File existence is NOT required: tags may be set on a path the operator
-    is about to create (Studio lineage carry writes the file right after)."""
+    """WRITES: resolve a rel path to its absolute ledger key, existence-
+    required so a tag write always lands on a real file: with a bank
+    given only that bank is consulted; without, the first root where the
+    file EXISTS wins (primary, dupe, library). Raises 400 (unresolved)
+    when the file is on no disk or the path escapes every jail — a failed
+    read can never become a write to an unknown location (work-tag
+    erasure fix, 2026-12-12). READS use _resolve_for_read, which keeps a
+    ledger fallback for entries that pre-date this rule."""
     rel = str(rel or "")
     errors = []
-    # Gallery (primary + banks) — read-only banks still resolve; writing a
-    # tag is ledger-only and never touches the file bytes.
-    try:
-        return _gallery_mod.bank_jailed(bank, rel)
-    except HTTPException as e:
-        errors.append(e.detail)
-    except Exception as e:  # bank list unavailable in sandboxed tests
-        errors.append(str(e))
-    for jail, root_name in (
-            (_dupe_mod.jailed, "dupe"),
-            (_library_mod.library_jailed, "library")):
+    resolvers = []
+    if bank:
+        resolvers.append((f"bank:{bank}",
+                          lambda r: _gallery_mod.bank_jailed(bank, r)))
+    else:
+        resolvers.append(("gallery",
+                          lambda r: _gallery_mod.bank_jailed(None, r)))
+        resolvers.append(("dupe", _dupe_mod.jailed))
+        resolvers.append(("library", _library_mod.library_jailed))
+    for label, jail in resolvers:
         try:
-            return jail(rel)
+            p = jail(rel)
         except HTTPException as e:
-            errors.append(f"{root_name}: {e.detail}")
-        except Exception as e:
-            errors.append(f"{root_name}: {e}")
-    raise HTTPException(400, "path escapes all known roots (" + "; ".join(errors) + ")")
+            errors.append(f"{label}: {e.detail}")
+            continue
+        except Exception as e:  # bank list unavailable in sandboxed tests
+            errors.append(f"{label}: {e}")
+            continue
+        if p.exists():
+            return p
+        errors.append(f"{label}: not found")
+    raise HTTPException(400, "path unresolved in all known roots (" +
+                        "; ".join(errors) + ")")
+
+
+def _resolve_for_read(rel: str, bank: str | None):
+    """READS: resolve like the single get must — existence-FIRST across
+    roots (the named bank, when given, is consulted first; a same-rel
+    file that only exists in another root answers with THAT root's tags,
+    never silently empty and never unresolved when a real root has the
+    file). Returns (abs_path, on_disk). When the file is on no disk the
+    jail-legal candidate is still returned (its ledger entry may pre-date
+    the file — Studio lineage carry) and on_disk is False; the batch
+    endpoint surfaces that as "unresolved": true."""
+    rel = str(rel or "")
+    errors = []
+    fallback = None
+    resolvers = []
+    if bank:
+        resolvers.append((f"bank:{bank}",
+                          lambda r: _gallery_mod.bank_jailed(bank, r)))
+    resolvers.extend((
+        ("gallery", lambda r: _gallery_mod.bank_jailed(None, r)),
+        ("dupe", _dupe_mod.jailed),
+        ("library", _library_mod.library_jailed)))
+    for label, jail in resolvers:
+        try:
+            p = jail(rel)
+        except HTTPException as e:
+            errors.append(f"{label}: {e.detail}")
+            continue
+        except Exception as e:  # bank list unavailable in sandboxed tests
+            errors.append(f"{label}: {e}")
+            continue
+        if p.exists():
+            return p, True
+        if fallback is None:
+            fallback = p
+        errors.append(f"{label}: not found")
+    if fallback is not None:
+        return fallback, False
+    raise HTTPException(400, "path unresolved in all known roots (" +
+                        "; ".join(errors) + ")")
 
 
 def _validate_names(names: list[str]) -> list[str]:
@@ -62,6 +111,11 @@ class TagSetBody(BaseModel):
     path: str
     tags: list[str]
     bank: str | None = None
+    # merge-default (PR #71 change 4): a set UNIONS with the current
+    # tags unless the caller explicitly asks to replace the whole set.
+    # A partial list from a stale read must never erase live tags.
+    replace: bool = False  # default MERGE (union with current); replace=True
+    # restores old replace-whole-set semantics for explicit callers.
 
 
 class TagRemoveBody(BaseModel):
@@ -72,6 +126,9 @@ class TagRemoveBody(BaseModel):
 
 class BatchBody(BaseModel):
     paths: list[str]
+    # resolve every path under this bank (same semantics as the single
+    # GET's bank query); default None = same resolution as the single get
+    bank: str | None = None
 
 
 class BatchTagBody(BaseModel):
@@ -88,7 +145,7 @@ def tag_names():
 
 @router.get("")
 def get_tags(path: str = Query(...), bank: str | None = Query(None)):
-    abs_path = str(_resolve_anywhere(path, bank))
+    abs_path, _on_disk = _resolve_for_read(path, bank)
     out = _tags.get(abs_path)
     return {"path": path, "bank": bank, "tags": out["tags"]}
 
@@ -96,15 +153,26 @@ def get_tags(path: str = Query(...), bank: str | None = Query(None)):
 @router.post("/batch")
 def get_tags_batch(body: BatchBody):
     """One round trip for views rendering chips/filter rows over many paths.
-    Unresolvable paths come back with an empty tag list, not an error, so
-    one stray row never blanks a whole grid filter."""
+    Resolution is identical to the single get (_resolve_for_read). Paths
+    whose file is on no disk — or that fail resolution entirely — come
+    back with "unresolved": true (tags still shown when a ledger entry
+    pre-dates the file), so a caller can tell "no tags" from "read
+    failed" (work-tag erasure bug, 2026-12-12)."""
     out = []
     for p in body.paths:
         try:
-            abs_path = str(_resolve_anywhere(p, None))
-            out.append({"path": p, "tags": _tags.get(abs_path)["tags"]})
+            abs_path, on_disk = _resolve_for_read(p, body.bank)
+            row = {"path": p, "tags": _tags.get(abs_path)["tags"]}
+            if not on_disk:
+                # resolves, but the file isn't on disk under the SAME
+                # root/bank the view uses: a ledger-only read can't be
+                # trusted as an authoritative view read — flag it so a
+                # caller can tell "no tags" from "read failed"
+                # (work-tag erasure bug, 2026-12-12).
+                row["unresolved"] = True
+            out.append(row)
         except HTTPException:
-            out.append({"path": p, "tags": []})
+            out.append({"path": p, "tags": [], "unresolved": True})
     return {"results": out}
 
 
@@ -134,9 +202,19 @@ def batch_tag(body: BatchTagBody):
 
 @router.post("")
 def set_tags(body: TagSetBody):
+    """Merge by default: the written set is the union of the intended tags
+    and the tags already on the path. A stale/partial client write (e.g. a
+    failed batch read followed by 'current + one change') can no longer
+    silently erase the operator's real tags (live erasure, 2026-12-12).
+    replace=True keeps explicit replace semantics for callers that mean it."""
     _validate_names(body.tags)
     abs_path = str(_resolve_anywhere(body.path, body.bank))
-    out = _tags.set(abs_path, body.tags)
+    if body.replace:
+        intended = body.tags
+    else:
+        cur = _tags.get(abs_path)["tags"]
+        intended = sorted(set(cur) | set(body.tags))  # sorted union
+    out = _tags.set(abs_path, intended)
     return {"path": body.path, "bank": body.bank, "tags": out["tags"]}
 
 

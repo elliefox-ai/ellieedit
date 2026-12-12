@@ -19,6 +19,7 @@ import { planMarkBatch, toggleMark, markRangeKeys } from './marking-batch.js';
 import { loadBookmarks, saveBookmarks, toggleBookmark, loadLastDir, saveLastDir } from '../components/folder-memory.js';
 import { crumbsFor, joinDir, isBrowsableDir } from './gallery-path.js';
 import { bindViewerZoom } from './zoom-viewer.js';
+import { openSimilarOverlay, SIMILAR_CSS } from './similar-overlay.js';
 import { diffManifest, planManifestChange, pickSurvivor, scrollDeltaFor } from './gallery-scroll.js';
 import { galleryDetails } from './viewer-details.js';
 import { copyImageToClipboard } from './image-clipboard.js';
@@ -30,6 +31,9 @@ import { fetchNames, fetchTagsBatch, filterKeys, createTagFilterRow, openTagPick
 function panelHTML() {
   return `
   <style>
+${SIMILAR_CSS}
+    .gal-viewer .ss-overlay { touch-action: auto; }
+    .gal-viewer .ss-grid-cells { touch-action: pan-y; }
     .gal-header {
       padding: 10px 20px; background: #161628; border-bottom: 1px solid #2a2a44;
       display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
@@ -262,6 +266,7 @@ function panelHTML() {
          placeholders crowd the zoomed image on a phone — compact the
          section and hide the placeholder lines (body is already closed
          by default; ▾ expands). */
+      .gal-viewer .bar { flex-wrap: wrap; gap: 6px; padding: 8px 10px; }
       .gal-viewer [data-id="viewer-prov"] .ee-prov { border-top: none; margin: 0; padding: 2px 16px 4px; }
       .gal-viewer [data-id="viewer-prov"] .ee-prov > .quiet { display: none; }
       .gal-viewer [data-id="viewer-prov"] .psummary { display: none; }
@@ -346,6 +351,7 @@ function panelHTML() {
       <button class="ee-btn" data-act="to-update" title="Set as the Studio working image and open Studio (Refine view)">🎨 Studio</button>
       <button class="ee-btn danger" data-act="viewer-delete" title="Mark for deletion (Delete key) — nothing is deleted until you confirm in the Deletion view">🗑 Delete</button>
       <button class="ee-btn" data-act="viewer-data" title="Show or hide the Prompt/data panel — collapsed by default so the image fills the viewer">ℹ️ Data</button>
+      <button class="ee-btn" data-act="viewer-similar" title="Find similar — nearest fingerprinted neighbors (Odds-barred included); select and link into a true family by your eye">◎ Similar</button>
     <button class="ee-btn" data-act="viewer-zoom-out" title="Zoom out">−</button>
       <button class="ee-btn" data-act="viewer-zoom-in" title="Zoom in">＋</button>
       <button class="ee-btn" data-act="viewer-zoom-fit" title="Reset zoom to fit">Fit</button>
@@ -829,7 +835,7 @@ export class Gallery {
     const missing = [...new Set(this.items.map(i => keyOf(i)))].filter(k => !this.wtByPath.has(k));
     if (missing.length) {
       const got = await fetchTagsBatch(missing);
-      for (const [k, tags] of got) this.wtByPath.set(k, tags);
+      for (const [k, v] of got) this.wtByPath.set(k, v.tags);
     }
     const keys = filterKeys(this.items.map(i => keyOf(i)), this.wtActive, this.wtByPath);
     const keep = new Set(keys);
@@ -2119,6 +2125,22 @@ export class Gallery {
     // version back" path — the sheet names the file, takes a paste or
     // a browse, and writes nothing before Confirm.
     act('viewer-replace').addEventListener('click', () => this.replaceFromViewer());
+    // Find similar from any Gallery image (2026-12-12): the shared
+    // overlay (similar-overlay.js) over this viewer; Esc/back returns
+    // here with folder, scroll, and open image untouched. No context
+    // family in Gallery — Form-new-family is the primary act. Query
+    // is bank-relative; the server resolves + hashes on demand.
+    act('viewer-similar').addEventListener('click', () => {
+      const item = this.items[this.viewIdx];
+      if (!item) return;
+      openSimilarOverlay({
+        mount: this.el.viewer,
+        name: item.name,
+        queryPath: relOf(item),
+        bank: item.bank || 'primary',
+        report: (m, cls) => { if (m) toast(m, cls === 'err'); },
+      });
+    });
     // Stage 1 working-image store (design doc §4): loads the lightboxed
     // image into the store — Update (and later Studio) picks it up. Never
     // touches Ladder state (decision #4).
@@ -2171,6 +2193,7 @@ export class Gallery {
     });
     this.onKey = e => {
       if (this.el.viewer.style.display !== 'flex') return;
+      if (this.el.viewer.querySelector('#ss-similar')) return;  // overlay owns keys (Esc closes it first)
       if (isReplaceSheetOpen()) return;   // the sheet owns the keys while open
       if (isTypingTarget(e)) return;   // shared guard (key-guards.js)
       if (e.key === 'Escape') this.closeViewer();

@@ -37,6 +37,14 @@ Formats (read from the code, not guessed):
     same date) carry ordinary kept verdicts (or an empty map for
     send-to-queue) and parse as plain latest-wins; manual edges
     (mode "manual") are excluded from buckets like "related" links.
+    Split entries (signal "split", 2026-12-12) likewise parse as
+    plain latest-wins: a split-off group lands kept (or empty for
+    send-to-queue), a staying remainder keeps its prior verdict map
+    restricted to the remainder, a retired original carries an empty
+    map and its family file is gone. Synthesised split edges carry
+    mode "manual" and are excluded from buckets; carried-over stored
+    edges keep their channels — a kept split group affirming its
+    subgroup edges is honest signal, same as manual-link.
   * Proposal rulings are NOT an explicit ledger field. They are
     derived exactly as routers.dupe._proposal_decisions derives them:
     a proposed_merge family whose latest verdicts contain melded was

@@ -8,9 +8,17 @@ import { similarStateLabel, similarDistanceLabel, gridTapVerdict }
 
 const dupe = readFileSync(
   new URL('../../frontend/js/modules/dupe.js', import.meta.url), 'utf8');
+// Overlay extracted to similar-overlay.js (2026-12-12, shared with
+// Gallery/Library viewers) — overlay pins read that file now.
+const overlay = readFileSync(new URL(
+  '../../frontend/js/modules/similar-overlay.js', import.meta.url), 'utf8');
 const pin = (needle, label) => {
   test(label, () => assert.ok(dupe.includes(needle),
     `missing in dupe.js: ${needle}`));
+};
+const opin = (needle, label) => {
+  test(label, () => assert.ok(overlay.includes(needle),
+    `missing in similar-overlay.js: ${needle}`));
 };
 
 test('state labels: every badge state in plain words', () => {
@@ -50,27 +58,38 @@ test('entry points: ⋯ menu, grid tap-action, committed detail', () => {
 });
 
 test('overlay: ranked grid, badges, coverage note, multi-select', () => {
-  pin("ov.id = 'ss-similar';", 'overlay id');
-  pin('`/similar?path=${encodeURIComponent(queryPath)}&limit=60`',
+  opin("ov.id = 'ss-similar';", 'overlay id');
+  opin('`/similar?path=${encodeURIComponent(queryPath)}` +',
     'search endpoint');
-  pin('similarDistanceLabel(r)', 'distance badge');
-  pin('similarStateLabel(r)', 'state badge');
-  pin('data.coverage.note', 'coverage limit stated');
-  pin("cell.classList.toggle('sim-selected', sel.has(r.path));",
+  opin("`&bank=${encodeURIComponent(bank)}`", 'gallery bank query');
+  opin('similarDistanceLabel(r)', 'distance badge');
+  opin('similarStateLabel(r)', 'state badge');
+  opin('data.coverage.note', 'coverage limit stated');
+  opin("cell.classList.toggle('sim-selected', sel.has(r.path));",
     'selection paint');
-  pin('cannot link ${r.name}: ${r.link_block_reason}',
+  opin('cannot link ${r.name}: ${r.link_block_reason}',
     'blocked reason surfaced');
 });
 
 test('link acts: add-to-current, new family, landing choice', () => {
-  pin("addBtn.id = 'ss-similar-add';", 'add button');
-  pin("newBtn.id = 'ss-similar-new';", 'new family button');
-  pin("includeBox.id = 'ss-similar-include-query';", 'include query');
-  pin("[['kept', 'Land kept'],", 'landing kept default');
-  pin("['queue', 'Send to queue']]", 'landing queue option');
-  pin("const d = await api('/manual-link', {", 'link endpoint');
-  pin('anchor_path: queryPath, landing', 'anchor + landing sent');
+  opin("addBtn.id = 'ss-similar-add';", 'add button');
+  opin("newBtn.id = 'ss-similar-new';", 'new family button');
+  opin("includeBox.id = 'ss-similar-include-query';", 'include query');
+  opin("[['kept', 'Land kept'],", 'landing kept default');
+  opin("['queue', 'Send to queue']]", 'landing queue option');
+  opin("const d = await api('/manual-link', {", 'link endpoint');
+  opin('anchor_path: queryStored, landing', 'anchor + landing sent');
+  opin('data.query.stored_path', 'stored query form used');
   pin('renderDetail(d.family_id);', 'lands on the linked family');
+});
+
+test('dupe delegates to the shared overlay, no fork', () => {
+  pin("import { openSimilarOverlay, SIMILAR_CSS } from './similar-overlay.js';",
+    'shared overlay import');
+  pin('mount: el.detail,', 'overlay mounts over detail');
+  pin('contextFid,', 'add-to context passed');
+  test('no overlay body left in dupe.js', () =>
+    assert.ok(!dupe.includes("ov.id = 'ss-similar';")));
 });
 
 test('esc closes similar first; verdict keys inert behind it', () => {

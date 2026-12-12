@@ -671,3 +671,96 @@ export function similarDistanceLabel(r) {
   if (r.channel === 'phash63') return `phash63 Δ${r.distance}`;
   return `dhash Δ${r.distance}`;
 }
+
+// ── SPLIT MODE (2026-12-12) ─────────────────────────────────────────
+// Pure group-assignment logic for breaking a large family into true
+// families in the Grid. Assignments are a plain {path: groupIndex}
+// map; groups are lettered A..Z with a fixed color each. Suggestion
+// comes from the server (components over stored edges passing the
+// attachment bound) and only fills this map — the reviewer adjusts
+// by tapping. Nothing here touches verdicts: split assignments and
+// draft marks are independent, and entering/leaving split mode
+// preserves marks exactly as they were.
+export const SPLIT_GROUP_COLORS = [
+  '#e8c37a', '#7de08a', '#7ab8e8', '#e87ab8', '#b9a8e8', '#e88a5a',
+  '#5ad8c8', '#d85a5a', '#a8d85a', '#5a8ae8', '#e8e05a', '#c85ae8',
+];
+export const SPLIT_MAX_GROUPS = 26;
+
+export function splitGroupLabel(i) {
+  return i >= 0 && i < SPLIT_MAX_GROUPS
+    ? String.fromCharCode(65 + i) : '?';
+}
+
+export function splitGroupColor(i) {
+  return SPLIT_GROUP_COLORS[
+    ((i % SPLIT_GROUP_COLORS.length) + SPLIT_GROUP_COLORS.length)
+      % SPLIT_GROUP_COLORS.length];
+}
+
+// Tap semantics: assigning a member to the active group; tapping a
+// member already in the active group unassigns it; tapping a member
+// of another group moves it. Returns a NEW map (never mutates).
+export function splitAssign(assign, path, group) {
+  const next = { ...(assign || {}) };
+  if (next[path] === group) delete next[path];
+  else next[path] = group;
+  return next;
+}
+
+// Shift-click range: every member in [a, b] (display order) joins
+// the active group — range assign never toggles off.
+export function splitRangeAssign(members, assign, a, b, group) {
+  const next = { ...(assign || {}) };
+  const [lo, hi] = [Math.min(a, b), Math.max(a, b)];
+  (members || []).slice(lo, hi + 1).forEach(m => {
+    if (m && m.path) next[m.path] = group;
+  });
+  return next;
+}
+
+// Server suggestion ([[path, ...], ...]) -> assignment map + count.
+export function splitSuggestAssign(groups) {
+  const assign = {};
+  (groups || []).forEach((g, gi) => {
+    (g || []).forEach(p => { assign[p] = gi; });
+  });
+  return { assign, groupCount: (groups || []).length };
+}
+
+// What a commit would do, for the bar copy + button state: valid
+// groups (>= 2) become families, singleton groups are treated as
+// unassigned (server reports them back), the rest is the remainder.
+export function splitSummary(members, assign, groupCount) {
+  const counts = Array.from({ length: groupCount || 0 }, () => 0);
+  let assigned = 0;
+  for (const m of members || []) {
+    const g = assign ? assign[m.path] : undefined;
+    if (typeof g === 'number' && g >= 0 && g < counts.length) {
+      counts[g]++;
+      assigned++;
+    }
+  }
+  const valid = counts.filter(c => c >= 2).length;
+  const singletons = counts.filter(c => c === 1).length;
+  const grouped = counts.filter(c => c >= 2)
+    .reduce((s, c) => s + c, 0);
+  return {
+    counts, assigned, valid, singletons, grouped,
+    unassigned: (members || []).length - grouped,
+    canCommit: valid >= 1 &&
+      !(valid === 1 && grouped === (members || []).length),
+  };
+}
+
+// POST body groups in group order (empty/singleton groups ride along
+// so the server can report singletons; it treats them as unassigned).
+export function splitGroupsPayload(members, assign, groupCount) {
+  const groups = Array.from({ length: groupCount || 0 }, () => []);
+  for (const m of members || []) {
+    const g = assign ? assign[m.path] : undefined;
+    if (typeof g === 'number' && g >= 0 && g < groups.length)
+      groups[g].push(m.path);
+  }
+  return groups.filter(g => g.length);
+}
