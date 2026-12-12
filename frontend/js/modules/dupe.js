@@ -27,8 +27,11 @@ import { zoomMembers, orderBySimilarity, twinInfo, nextUnhandled,
          nextQueueIndex, extendQueueSnapshot, queuePositionText,
          restoreQueueFid, strongestTierFromEdges,
          clampZoomScale, wheelZoomScale, zoomToward,
-         doubleTapZoomScale, similarStateLabel,
-         similarDistanceLabel } from './dupe-view.js';
+         doubleTapZoomScale, splitGroupLabel, splitGroupColor,
+         splitAssign, splitRangeAssign, splitSuggestAssign,
+         splitSummary, splitGroupsPayload,
+         SPLIT_MAX_GROUPS } from './dupe-view.js';
+import { openSimilarOverlay, SIMILAR_CSS } from './similar-overlay.js';
 
 const api = (p, opts) => fetch(`/api/dupe${p}`, opts).then(r => {
   if (!r.ok) return r.json().then(e => Promise.reject(new Error(e.detail || r.status)));
@@ -57,6 +60,7 @@ registerModule({
   mount(panel, jobbar) {
     panel.innerHTML = `
     <style>
+${SIMILAR_CSS}
       .dupe-wrap { display:flex; flex-direction:column; height:100%; overflow:hidden; }
       .dupe-top { display:flex; gap:8px; align-items:center; padding:8px 12px;
                   border-bottom:1px solid #2a2a44; flex-wrap:wrap; flex-shrink:0; }
@@ -244,8 +248,6 @@ registerModule({
       /* iPad thumb-reach (2026-10-08p): bottom-bar controls ≥44px tall */
       .dupe-bottom .ee-btn { min-height:44px; }
       .back { margin-right:auto; }
-      .ss-overlay { position:absolute; inset:0; z-index:40; background:#0c0c16;
-                    display:flex; flex-direction:column; }
       /* Bug 5 (2026-11-24): the zoom overlay takes every touch gesture
          itself — a pinch starting anywhere inside it (top bar, tools,
          nav zones) must never reach the browser's page pinch-zoom, which
@@ -257,11 +259,6 @@ registerModule({
       .ss-ov-top { display:flex; gap:8px; align-items:center; padding:8px 12px;
                    border-bottom:1px solid #2a2a44; flex-shrink:0; font-size:12px;
                    color:#8a8aaa; flex-wrap:wrap; }
-      .ss-grid-cells { flex:1; overflow:auto; padding:10px; display:grid;
-                        grid-template-columns:repeat(auto-fill,minmax(120px,1fr));
-                        gap:8px; align-content:start; }
-      .ss-cell { background:#161628; border:2px solid #2a2a44; border-radius:8px;
-                 overflow:hidden; cursor:pointer; position:relative; }
       .ss-cell.pick { border-color:#2f8a4f; }
       .ss-cell.reject { border-color:#8a2f2f; }
       .ss-cell.odds { border-color:#4a3a6c; }
@@ -278,9 +275,6 @@ registerModule({
         border:2px solid #2f5a8a; border-radius:8px; background:#0f0f1a; }
       .ss-meld-result .tag { background:#1d2a3a; color:#7ab8e8; font-size:11px;
         font-weight:700; padding:2px 10px; border-radius:8px; letter-spacing:0.5px; }
-      .ss-cell img { width:100%; height:110px; object-fit:cover; background:#0f0f1a; display:block; }
-      .ss-cell .nm { font-size:9px; color:#8a8aaa; padding:2px 4px; white-space:nowrap;
-                     overflow:hidden; text-overflow:ellipsis; }
       /* Phase A containment (2026-12-11): clip the stage like the
          Gallery/Library stages do, and give the stage images a definite
          box — a pinch-scaled image must crop at the stage edge, never
@@ -312,22 +306,6 @@ registerModule({
                       justify-content:center; gap:12px; padding:20px; }
       .ss-committed .big { font-size:16px; color:#7de08a; }
       .ss-committed .sum { font-size:12px; color:#8a8aaa; }
-      /* Find-similar results (2026-12-12): ranked grid, distance +
-         state badges, multi-select for manual linking */
-      .ss-similar-bar { display:flex; gap:8px; align-items:center;
-        flex-wrap:wrap; padding:8px 10px; border-top:1px solid #2a2a44; }
-      .ss-similar-bar .note { font-size:11px; color:#8a8aaa; flex:1;
-        min-width:160px; }
-      .ss-similar-bar .ee-btn { min-height:44px; }
-      .ss-cell .sim-badge { display:block; font-size:10px;
-        color:#b0b0d0; padding:1px 4px; overflow:hidden;
-        text-overflow:ellipsis; white-space:nowrap; }
-      .ss-cell .sim-badge.odds-barred { color:#b9a8e8; }
-      .ss-cell .sim-badge.rejected { color:#e87a7a; }
-      .ss-cell .sim-badge.library { color:#9fd0ae; }
-      .ss-cell.sim-selected { border-color:#e8c37a;
-        box-shadow:0 0 0 2px #e8c37a; }
-      .ss-cell.sim-blocked { opacity:0.5; cursor:default; }
       .dupe-detail .err { color:#e87a7a; }
 
       /* ── GRID / ROWS (2026-12-12) — mass-mark surface. Rejected/odds
@@ -360,6 +338,24 @@ registerModule({
       #ss-grid-bar .ee-btn.sweep { background:#3a1d1d; border-color:#6a2f2f;
         color:#e87a7a; min-height:44px; }
       #ss-grid-bar .ee-btn.sweep:hover:not(:disabled) { background:#5a2a2a; }
+      /* ── SPLIT MODE (2026-12-12) — group assignment in the Grid.
+         Colored letter badge + ring per group; verdict dimming is
+         suppressed while assigning (the group is the signal). */
+      .ss-cell .split-badge { position:absolute; top:4px; right:4px;
+        color:#14141f; font-size:12px; font-weight:800; border-radius:6px;
+        padding:1px 7px; pointer-events:none; z-index:2; }
+      .ss-cell.split-assigned { border-width:2px; border-style:solid; }
+      #ss-split-bar { display:flex; flex-wrap:wrap; gap:6px; align-items:center;
+        padding:8px 10px; border-top:1px solid #2a2a44; background:#14141f; }
+      #ss-split-bar .split-chip { min-width:44px; min-height:44px;
+        border-radius:10px; border:2px solid #2a2a44; background:#1d1d33;
+        color:#d4d4e0; font-weight:700; cursor:pointer; }
+      #ss-split-bar .split-chip.active { color:#14141f; }
+      #ss-split-bar .note { font-size:11px; color:#8a8aaa; flex:1;
+        min-width:180px; }
+      #ss-split-bar .ee-btn { min-height:44px; }
+      #ss-grid-split.active { background:#5b4a8a; border-color:#7a6aaa;
+        color:#fff; }
 
       /* twin loop (2026-10-08m): zoom badges — big CURRENT / PINNED #n
          overlays; the stage border goes amber while the pinned twin shows */
@@ -1501,6 +1497,13 @@ registerModule({
       const similar = el.detail.querySelector('#ss-similar');
       if (similar) { similar.querySelector('#ss-similar-back')?.click(); return; }
       const grid = el.detail.querySelector('#ss-grid');
+      if (grid && splitMode) {
+        // Esc exits split mode without writing; assignments are kept
+        // for re-entry on this family, marks untouched throughout.
+        exitSplitMode();
+        openGrid(gridFocus);
+        return;
+      }
       if (grid) { grid.querySelector('#ss-grid-back')?.click(); return; }
       const zoom = el.detail.querySelector('#ss-zoom');
       if (zoom) { zoom.querySelector('#ss-zoom-back')?.click(); return; }
@@ -1528,6 +1531,23 @@ registerModule({
         if (grid) {                       // GRID level: harmonized keys
           if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'j', 'k'].includes(k)) {
             gridStepKey(k); e.preventDefault(); return;
+          }
+          if (splitMode) {
+            // assignment keys only — verdict letters must not mark
+            // members behind split mode
+            if (/^[1-9]$/.test(k)) {
+              const g = Number(k) - 1;
+              if (g < splitGroupCount) {
+                splitActive = g;
+                renderGridBody();
+              }
+            } else if (k === ' ') {
+              const m = current.members[gridFocus];
+              if (m) gridTap(m, gridFocus, null);
+            } else if (k === '?') {
+              grid.querySelector('.ss-legend-btn')?.click();
+            } else return;
+            e.preventDefault(); return;
           }
           if (k === 'a') gridMarkFocused('kept');
           else if (k === 'f') gridMarkFocused('rejected');
@@ -1904,6 +1924,10 @@ registerModule({
             const m = list[idx];
             if (m) openSimilar(m, current.id);
           }, !list.length),
+          mk('✂ Split family into groups', () => {
+            enterSplitMode();
+            openGrid(current.members.indexOf(list[idx]));
+          }, !!current.proposed_merge || current.members.length < 3),
           mk('Defer family (mark unhandled → deferred)', doDeferFamily, false),
           mk('Reject family remainder', doRejectRemainder, false));
         if (sourceReason) {
@@ -2665,6 +2689,34 @@ registerModule({
     let gridAction = 'inspect';   // inspect|kept|rejected|odds|deferred|meld
     let gridFocus = 0;
     let gridAnchor = null;        // shift-click range anchor (member index)
+    // SPLIT MODE (2026-12-12): group assignment over the same Grid.
+    // Assignments are independent of draft verdict marks — entering
+    // or leaving split mode preserves marks exactly (state choice:
+    // preserve, never clear). Esc exits split without writing.
+    let splitMode = false;
+    let splitAssignMap = {};      // path -> group index
+    let splitGroupCount = 2;
+    let splitActive = 0;
+    let splitRemainder = 'stay';  // stay | release
+    let splitLanding = 'kept';    // kept | queue
+    let splitFamilyId = null;     // assignments belong to one family
+
+    function enterSplitMode() {
+      if (splitFamilyId !== current.id) {
+        splitAssignMap = {};
+        splitGroupCount = 2;
+        splitActive = 0;
+        splitRemainder = 'stay';
+        splitLanding = 'kept';
+        splitFamilyId = current.id;
+      }
+      splitMode = true;
+      gridAnchor = null;
+    }
+    function exitSplitMode() {
+      splitMode = false;
+      gridAnchor = null;
+    }
 
     function openGrid(focusIdx) {
       closeMenu();
@@ -2682,12 +2734,16 @@ registerModule({
       const back = document.createElement('button');
       back.className = 'ee-btn';
       back.id = 'ss-grid-back';
-      back.textContent = '‹ Review';
-      back.title = 'back to the review surface (Esc / G)';
+      back.textContent = committed ? '‹ Committed' : '‹ Review';
+      back.title = committed
+        ? 'back to the committed family view (Esc)'
+        : 'back to the review surface (Esc / G)';
       back.dataset.kbd = 'Esc';
       back.addEventListener('click', () => {
+        if (splitMode) { exitSplitMode(); openGrid(gridFocus); return; }
         ov.remove();
-        openZoom(gridFocus, 'review');
+        if (committed) renderCommitted(commitSummary);
+        else openZoom(gridFocus, 'review');
       });
       const info = document.createElement('span');
       info.id = 'ss-grid-info';
@@ -2732,7 +2788,26 @@ registerModule({
       commitBtn.textContent = 'Commit & next ›';
       commitBtn.title = 'commit the draft, then open the next family (C)';
       commitBtn.addEventListener('click', () => commitAndNext());
-      top.append(back, info, densitySeg, actionSeg, sessionPos, commitBtn,
+      const splitBtn = document.createElement('button');
+      splitBtn.className = 'ee-btn' + (splitMode ? ' active' : '');
+      splitBtn.id = 'ss-grid-split';
+      splitBtn.textContent = '✂ Split';
+      splitBtn.title = current.proposed_merge
+        ? 'proposal families are ruled individually — no split'
+        : 'split this family into true families: assign members to ' +
+          'groups, each group becomes its own family';
+      splitBtn.disabled = !!current.proposed_merge ||
+        current.members.length < 3;
+      splitBtn.addEventListener('click', () => {
+        if (splitMode) exitSplitMode(); else enterSplitMode();
+        openGrid(gridFocus);
+      });
+      if (splitMode || committed) {
+        actionSeg.style.display = 'none';
+        commitBtn.style.display = 'none';
+      }
+      top.append(back, info, densitySeg, actionSeg, splitBtn,
+        sessionPos, commitBtn,
         kbdLegendBtn([
           ['A / F / Q / D', 'keep / reject / odds / defer focused'],
           ['←/→/↑/↓ · j/k', 'move focus'],
@@ -2740,6 +2815,7 @@ registerModule({
           ['Space', 'apply tap-action to focused'],
           ['Shift-click', 'apply tap-action to a range'],
           ['C', 'commit & next family'],
+          ['Split: 1–9', 'select group · Space assign focused · Esc exit split'],
           ['?', 'this legend'],
           ['G / Esc', 'back to review'],
         ]));
@@ -2771,7 +2847,13 @@ registerModule({
       hint.className = 'note';
       hint.textContent = 'marks save as you go · rejected stay visible, dimmed';
       bar.append(meldGo, sweep, hint);
-      ov.append(top, body, bar);
+      const splitBar = document.createElement('div');
+      splitBar.id = 'ss-split-bar';
+      splitBar.style.display = splitMode ? '' : 'none';
+      // meld/sweep bar is review-only: never in split mode, and
+      // never behind a committed family (split is its only act)
+      if (splitMode || committed) bar.style.display = 'none';
+      ov.append(top, body, bar, splitBar);
       el.detail.appendChild(ov);
       if (fcFamily !== current.id) refreshFacecycle(); else updateFacecycleBtn();
       renderGridBody();
@@ -2785,14 +2867,201 @@ registerModule({
         (v === 'rejected' || v === 'odds' ? ' dimmed' : '');
     }
 
+    function renderSplitBar() {
+      const bar = el.detail.querySelector('#ss-split-bar');
+      if (!bar) return;
+      bar.innerHTML = '';
+      const sum = splitSummary(current.members, splitAssignMap,
+        splitGroupCount);
+      for (let g = 0; g < splitGroupCount; g++) {
+        const chip = document.createElement('button');
+        chip.className = 'split-chip' + (g === splitActive ? ' active' : '');
+        chip.dataset.group = g;
+        chip.textContent = `${splitGroupLabel(g)} · ${sum.counts[g]}`;
+        chip.title = `assign taps to group ${splitGroupLabel(g)}` +
+          (sum.counts[g] === 1
+            ? ' (1 member — treated as unassigned at commit)' : '');
+        chip.style.borderColor = splitGroupColor(g);
+        if (g === splitActive)
+          chip.style.background = splitGroupColor(g);
+        chip.addEventListener('click', () => {
+          splitActive = g;
+          renderGridBody();
+        });
+        bar.appendChild(chip);
+      }
+      const addBtn = document.createElement('button');
+      addBtn.className = 'ee-btn';
+      addBtn.id = 'ss-split-add-group';
+      addBtn.textContent = '+ group';
+      addBtn.disabled = splitGroupCount >= SPLIT_MAX_GROUPS;
+      addBtn.addEventListener('click', () => {
+        if (splitGroupCount < SPLIT_MAX_GROUPS) {
+          splitActive = splitGroupCount;
+          splitGroupCount++;
+          renderGridBody();
+        }
+      });
+      const suggestBtn = document.createElement('button');
+      suggestBtn.className = 'ee-btn';
+      suggestBtn.id = 'ss-split-suggest';
+      suggestBtn.textContent = 'Suggest groups';
+      suggestBtn.title = 'cluster by stored edges at the strict bound ' +
+        '(exact/near-identical, dhash Δ≤4, style r≥0.85) — weak style ' +
+        'edges that chained subgroups together do not suggest';
+      suggestBtn.addEventListener('click', doSplitSuggest);
+      const remSeg = document.createElement('span');
+      remSeg.className = 'seg';
+      remSeg.id = 'ss-split-remainder';
+      for (const [val, label, title] of [
+        ['stay', 'remainder stays',
+         'unassigned members stay in this family (shrunk in place)'],
+        ['release', 'remainder → pool',
+         'unassigned members return to the pool for the next scan ' +
+         '(Odds barring released; kept/rejected claims stand)']]) {
+        const b = document.createElement('span');
+        b.className = 'seg-btn' + (splitRemainder === val ? ' active' : '');
+        b.dataset.val = val;
+        b.textContent = label;
+        b.title = title;
+        b.addEventListener('click', () => {
+          splitRemainder = val;
+          renderGridBody();
+        });
+        remSeg.appendChild(b);
+      }
+      const landSeg = document.createElement('span');
+      landSeg.className = 'seg';
+      landSeg.id = 'ss-split-landing';
+      for (const [val, label, title] of [
+        ['kept', 'land kept', 'new families land resolved-as-kept — ' +
+         'your eye judged them'],
+        ['queue', 'land in queue',
+         'new families go back to the unresolved queue for review']]) {
+        const b = document.createElement('span');
+        b.className = 'seg-btn' + (splitLanding === val ? ' active' : '');
+        b.dataset.val = val;
+        b.textContent = label;
+        b.title = title;
+        b.addEventListener('click', () => {
+          splitLanding = val;
+          renderGridBody();
+        });
+        landSeg.appendChild(b);
+      }
+      const note = document.createElement('span');
+      note.className = 'note';
+      note.id = 'ss-split-note';
+      note.textContent =
+        `${sum.valid} group${sum.valid === 1 ? '' : 's'} → ` +
+        `${sum.valid} ${sum.valid === 1 ? 'family' : 'families'} · ` +
+        `${sum.unassigned} unassigned` +
+        (sum.singletons
+          ? ` · ${sum.singletons} singleton group` +
+            `${sum.singletons === 1 ? '' : 's'} treated as unassigned`
+          : '') +
+        ' · tap assigns to the active group, tap again unassigns, ' +
+        'shift-click assigns a range';
+      const commitSplit = document.createElement('button');
+      commitSplit.className = 'ee-btn primary';
+      commitSplit.id = 'ss-split-commit';
+      commitSplit.textContent = 'Commit split';
+      commitSplit.disabled = !sum.canCommit;
+      commitSplit.addEventListener('click', doSplitCommit);
+      const cancelSplit = document.createElement('button');
+      cancelSplit.className = 'ee-btn';
+      cancelSplit.id = 'ss-split-cancel';
+      cancelSplit.textContent = 'Cancel split';
+      cancelSplit.title = 'leave split mode without writing (Esc)';
+      cancelSplit.addEventListener('click', () => {
+        exitSplitMode();
+        openGrid(gridFocus);
+      });
+      bar.append(addBtn, suggestBtn, remSeg, landSeg, note,
+        commitSplit, cancelSplit);
+    }
+
+    async function doSplitSuggest() {
+      try {
+        const d = await api(`/families/${current.id}/split-suggest`);
+        const { assign, groupCount } = splitSuggestAssign(d.groups);
+        splitAssignMap = assign;
+        splitGroupCount = Math.max(2, groupCount);
+        splitActive = 0;
+        gridAnchor = null;
+        job(d.groups.length
+          ? `suggested ${d.groups.length} groups · ` +
+            `${d.unassigned.length} unassigned — adjust by tapping`
+          : 'no subgroups at the strict bound — assign by tapping',
+          d.groups.length ? 'ok' : '');
+        trace(`split suggest groups=${d.groups.length} ` +
+          `unassigned=${d.unassigned.length}`);
+        renderGridBody();
+      } catch (e) { job(`split suggest: ${e.message}`, 'err'); }
+    }
+
+    async function doSplitCommit() {
+      const sum = splitSummary(current.members, splitAssignMap,
+        splitGroupCount);
+      if (!sum.canCommit) return;
+      const fid = current.id;
+      const remText = splitRemainder === 'stay'
+        ? (sum.unassigned >= 2
+            ? `${sum.unassigned} unassigned stay in this family`
+            : sum.unassigned === 1
+              ? 'the 1 unassigned member dissolves out and re-pools'
+              : 'every member is grouped — this family retires')
+        : `${sum.unassigned} unassigned return to the pool`;
+      if (!confirm(
+        `Split into ${sum.valid} ` +
+        `${sum.valid === 1 ? 'family' : 'families'} ` +
+        `(${splitLanding === 'kept' ? 'land kept' : 'land in queue'})?\n\n` +
+        `${remText}.` +
+        (sum.singletons
+          ? `\n${sum.singletons} singleton group(s) count as unassigned.`
+          : ''))) return;
+      try {
+        const d = await api(`/families/${fid}/split`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            groups: splitGroupsPayload(current.members, splitAssignMap,
+              splitGroupCount),
+            remainder: splitRemainder,
+            landing: splitLanding,
+          }),
+        });
+        listDirty = true;
+        exitSplitMode();
+        splitAssignMap = {};
+        splitFamilyId = null;
+        job(`split into ${d.new_families.length} ` +
+          `${d.new_families.length === 1 ? 'family' : 'families'}` +
+          (d.remainder.remaining >= 2
+            ? ` · ${d.remainder.remaining} stay in the original`
+            : d.remainder.dissolved
+              ? ' · 1-member remainder dissolved to the pool'
+              : d.remainder.members.length
+                ? ` · ${d.remainder.members.length} released to the pool`
+                : ''), 'ok');
+        trace(`split commit ${fid} -> ` +
+          d.new_families.map(f => f.id).join(','));
+        renderDetail(d.remainder.remaining >= 2
+          ? fid : d.new_families[0].id);
+      } catch (e) { job(`split: ${e.message}`, 'err'); }
+    }
+
     function renderGridBody() {
       const ov = el.detail.querySelector('#ss-grid');
       const body = el.detail.querySelector('#ss-grid-body');
       if (!ov || !body) return;
       const marked = current.members.filter(m => verdictOf(m)).length;
-      ov.querySelector('#ss-grid-info').textContent =
-        `${gridDensity === 'rows' ? 'Rows' : 'Grid'} — ` +
-        `${current.members.length} members · ${marked} marked`;
+      ov.querySelector('#ss-grid-info').textContent = splitMode
+        ? `Split — ${current.members.length} members · ` +
+          'assign each to a group'
+        : `${gridDensity === 'rows' ? 'Rows' : 'Grid'} — ` +
+          `${current.members.length} members · ${marked} marked`;
+      if (splitMode) renderSplitBar();
       const meldGo = ov.querySelector('#ss-meld-go');
       meldGo.style.display = gridAction === 'meld' ? '' : 'none';
       meldGo.textContent = `Meld these (${meldSel.size})`;
@@ -2806,6 +3075,19 @@ registerModule({
         cell.className = gridCellClasses(m) +
           (gridDensity === 'rows' ? ' ss-row' : '') +
           (i === gridFocus ? ' kbd-focus' : '');
+        const splitGroup = splitMode ? splitAssignMap[m.path] : undefined;
+        if (typeof splitGroup === 'number') {
+          cell.classList.add('split-assigned');
+          cell.classList.remove('dimmed');
+          cell.style.borderColor = splitGroupColor(splitGroup);
+          cell.style.boxShadow =
+            `0 0 0 2px ${splitGroupColor(splitGroup)}`;
+          const badge = document.createElement('span');
+          badge.className = 'split-badge';
+          badge.textContent = splitGroupLabel(splitGroup);
+          badge.style.background = splitGroupColor(splitGroup);
+          cell.appendChild(badge);
+        }
         cell.dataset.idx = i;
         const img = document.createElement('img');
         img.loading = 'lazy';
@@ -2822,7 +3104,7 @@ registerModule({
             : rank === 3 ? '3rd' : `${rank}th`;
           cell.appendChild(ord);
         }
-        if (gridDensity === 'rows') {
+        if (gridDensity === 'rows' && !splitMode) {
           const tag = document.createElement('span');
           tag.className = `vtag ${v ? DRAFT_CLASSES[v] : ''}`;
           tag.textContent = v ? `# ${i + 1} · ${v}` : `# ${i + 1}`;
@@ -2894,6 +3176,20 @@ registerModule({
 
     function gridTap(m, i, e) {
       gridFocus = i;
+      if (splitMode) {
+        if (e && e.shiftKey && gridAnchor !== null && gridAnchor !== i) {
+          splitAssignMap = splitRangeAssign(current.members,
+            splitAssignMap, gridAnchor, i, splitActive);
+          trace(`split range ${gridAnchor}-${i} -> ` +
+            splitGroupLabel(splitActive));
+        } else {
+          splitAssignMap = splitAssign(splitAssignMap, m.path,
+            splitActive);
+        }
+        gridAnchor = i;
+        renderGridBody();
+        return;
+      }
       if (gridAction === 'similar') {
         openSimilar(m, current.id);
         return;
@@ -2967,177 +3263,24 @@ registerModule({
     }
 
     // ── FIND SIMILAR + MANUAL LINKING (2026-12-12) ───────────────────
-    // Nearest neighbors of one member across every fingerprinted
-    // image (Odds-barred included — his eye corrects mistakes),
-    // ranked by best-channel proximity with distance + state badges.
-    // Multi-select, then add to the current family or form a new one;
-    // landing kept by default (his eye judged) or send to queue.
-    // Rejected/library results render for reference, unselectable,
-    // with the server's block reason as the tooltip.
+    // The overlay itself is shared (similar-overlay.js) with the
+    // Gallery/Library viewers — Alexander wanted find-similar from
+    // any image, not only inside a family. Dupe passes its context
+    // family (Add-to offered) and lands back on the linked family.
     async function openSimilar(member, contextFid) {
       closeMenu();
-      const queryPath = member.path;
       trace(`similar open ${member.name} ctx=${contextFid || 'none'}`);
-      job(`finding similar to ${member.name}…`);
-      let data;
-      try {
-        data = await api(
-          `/similar?path=${encodeURIComponent(queryPath)}&limit=60`);
-      } catch (e) { job(`find similar: ${e.message}`, 'err'); return; }
-      job('');
-      el.detail.querySelector('#ss-similar')?.remove();
-      const ov = document.createElement('div');
-      ov.className = 'ss-overlay';
-      ov.id = 'ss-similar';
-      const top = document.createElement('div');
-      top.className = 'ss-review-head';
-      const back = document.createElement('button');
-      back.className = 'ee-btn';
-      back.id = 'ss-similar-back';
-      back.textContent = '‹ back';
-      back.title = 'back (Esc)';
-      back.addEventListener('click', () => ov.remove());
-      const info = document.createElement('span');
-      info.id = 'ss-similar-info';
-      info.textContent = `◎ Similar to ${member.name} — ` +
-        `${data.results.length} nearest of ` +
-        `${data.coverage.indexed} fingerprinted`;
-      top.append(back, info);
-      const body = document.createElement('div');
-      body.className = 'ss-grid-cells';
-      body.id = 'ss-similar-body';
-      const sel = new Set();
-      const bar = document.createElement('div');
-      bar.className = 'ss-similar-bar';
-      bar.id = 'ss-similar-bar';
-      const note = document.createElement('span');
-      note.className = 'note';
-      note.textContent = data.coverage.note +
-        (data.coverage.unresolvable_cache_rows
-          ? ` · ${data.coverage.unresolvable_cache_rows} cache rows ` +
-            'have no resolvable path and are not searchable'
-          : '') +
-        (data.coverage.dropped_missing
-          ? ` · ${data.coverage.dropped_missing} missing files skipped`
-          : '');
-      const includeQ = document.createElement('label');
-      includeQ.title = 'include the query image itself in a new family';
-      const includeBox = document.createElement('input');
-      includeBox.type = 'checkbox';
-      includeBox.id = 'ss-similar-include-query';
-      includeBox.checked = true;
-      includeQ.append(includeBox,
-        document.createTextNode(' include this image'));
-      const landingSeg = document.createElement('span');
-      landingSeg.className = 'seg';
-      landingSeg.id = 'ss-similar-landing';
-      landingSeg.title = 'landing state: Kept = resolved by your eye; ' +
-        'Queue = unresolved, judge it in the normal flow';
-      let landing = 'kept';
-      for (const [val, label] of [['kept', 'Land kept'],
-                                  ['queue', 'Send to queue']]) {
-        const b = document.createElement('span');
-        b.className = 'seg-btn' + (val === landing ? ' active' : '');
-        b.dataset.val = val;
-        b.textContent = label;
-        b.addEventListener('click', () => {
-          landing = val;
-          landingSeg.querySelectorAll('.seg-btn').forEach(x =>
-            x.classList.toggle('active', x.dataset.val === landing));
-        });
-        landingSeg.appendChild(b);
-      }
-      const addBtn = document.createElement('button');
-      addBtn.className = 'ee-btn primary';
-      addBtn.id = 'ss-similar-add';
-      addBtn.textContent = 'Add selected to this family';
-      addBtn.style.display = contextFid ? '' : 'none';
-      const newBtn = document.createElement('button');
-      newBtn.className = 'ee-btn';
-      newBtn.id = 'ss-similar-new';
-      newBtn.textContent = 'Form new family from selection';
-      const paintBar = () => {
-        addBtn.disabled = !sel.size;
-        addBtn.textContent =
-          `Add selected (${sel.size}) to this family`;
-        const n = sel.size + (includeBox.checked ? 1 : 0);
-        newBtn.disabled = n < 2;
-        newBtn.textContent =
-          `Form new family from selection (${n})`;
-      };
-      includeBox.addEventListener('change', paintBar);
-      const submitLink = async (familyId) => {
-        const paths = familyId
-          ? [...sel]
-          : [...(includeBox.checked ? [queryPath] : []), ...sel];
-        if (!paths.length) return;
-        const noun = paths.length === 1 ? 'image' : 'images';
-        if (!confirm(familyId
-            ? `Add ${paths.length} ${noun} to this family?`
-            : `Form a new family from ${paths.length} ${noun}?` +
-              `\n\nLanding: ${landing === 'kept'
-                ? 'kept (resolved by your eye)'
-                : 'unresolved queue'}.`)) return;
-        try {
-          const d = await api('/manual-link', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ paths, family_id: familyId || '',
-              anchor_path: queryPath, landing }),
-          });
+      await openSimilarOverlay({
+        mount: el.detail,
+        name: member.name,
+        queryPath: member.path,
+        contextFid,
+        report: job,
+        onLinked: (d) => {
           listDirty = true;
-          ov.remove();
-          job(`linked ${d.size} images into ${d.family_id}` +
-            (d.released_odds.length
-              ? ` · released Odds on ${d.released_odds.length}` : '') +
-            (d.source_families.some(s => s.dissolved)
-              ? ' · a source family dissolved' : ''), 'ok');
           renderDetail(d.family_id);
-        } catch (e) { job(`manual link: ${e.message}`, 'err'); }
-      };
-      addBtn.addEventListener('click', () => submitLink(contextFid));
-      newBtn.addEventListener('click', () => submitLink(''));
-      bar.append(note, includeQ, landingSeg, addBtn, newBtn);
-      for (const r of data.results) {
-        const cell = document.createElement('div');
-        cell.className = 'ss-cell' +
-          (r.linkable ? '' : ' sim-blocked');
-        cell.dataset.path = r.path;
-        if (!r.linkable) cell.title = r.link_block_reason || '';
-        const img = document.createElement('img');
-        img.loading = 'lazy';
-        setImg(img, r);
-        const nm = document.createElement('div');
-        nm.className = 'nm';
-        nm.textContent = r.name;
-        const dist = document.createElement('span');
-        dist.className = 'sim-badge';
-        dist.textContent = similarDistanceLabel(r);
-        const state = document.createElement('span');
-        state.className = `sim-badge ${r.state}`;
-        state.textContent = similarStateLabel(r);
-        cell.append(img, nm, dist, state);
-        cell.addEventListener('click', () => {
-          if (!r.linkable) {
-            job(`cannot link ${r.name}: ${r.link_block_reason}`, 'err');
-            return;
-          }
-          if (sel.has(r.path)) sel.delete(r.path);
-          else sel.add(r.path);
-          cell.classList.toggle('sim-selected', sel.has(r.path));
-          paintBar();
-        });
-        body.appendChild(cell);
-      }
-      if (!data.results.length) {
-        const empty = document.createElement('div');
-        empty.className = 'note';
-        empty.textContent = 'no fingerprinted neighbors found';
-        body.appendChild(empty);
-      }
-      ov.append(top, body, bar);
-      el.detail.appendChild(ov);
-      paintBar();
+        },
+      });
     }
 
     function renderCommitted(summary) {
@@ -3235,7 +3378,21 @@ registerModule({
           else renderDetail(current.id);
         } catch (e) { job(`release: ${e.message}`, 'err'); }
       });
-      box.append(big, sum, row, frozen, releaseBtn, reopen, backBtn);
+      const splitBtn = document.createElement('button');
+      splitBtn.className = 'ee-btn';
+      splitBtn.id = 'ss-split-family';
+      splitBtn.style.minHeight = '44px';
+      splitBtn.textContent = '✂ Split family into groups';
+      splitBtn.title = 'break this committed family into true ' +
+        'families — assign members to groups in the grid';
+      splitBtn.disabled = !!current.proposed_merge ||
+        current.members.length < 3;
+      splitBtn.addEventListener('click', () => {
+        enterSplitMode();
+        openGrid(0);
+      });
+      box.append(big, sum, row, frozen, releaseBtn, splitBtn, reopen,
+        backBtn);
       // Meld result in place of the melded group (Save back flow): the
       // blend itself + which components collapsed into it.
       if (current.meld) {
@@ -3265,6 +3422,11 @@ registerModule({
         const f = prefetched || await api(`/families/${fid}`);
         if (seq !== viewSeq) { trace(`renderDetail(${fid}) stale — a newer render won`); detailPending = false; return; }
         current = f;
+        if (splitFamilyId !== f.id) {
+          splitMode = false;
+          splitAssignMap = {};
+          splitFamilyId = null;
+        }
         // Keep the snapshot position honest however we arrived here
         // (card click, advance, meld return): if this family is in the
         // snapshot, that index is where advance continues from.

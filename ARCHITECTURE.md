@@ -11,8 +11,9 @@ not documentation.
 
 - `backend/routers/dupe.py` — the HTTP surface: families listing (cached,
   paginated), family detail, verdicts (single + bulk), bulk-resolve/release,
-  manual-link, scan-stragglers, provenance of members. Owns `_preview_member`,
-  `_family_preview`, `_jailed_cheap`, `_member_source`, `_family_state`.
+  manual-link, split (+ split-suggest), scan-stragglers, provenance of
+  members. Owns `_preview_member`, `_family_preview`, `_jailed_cheap`,
+  `_member_source`, `_family_state`.
 - `backend/cluster_engine.py` — the v2 cluster engine + `reconcile_existing`
   (deletion sweep, #66). **Do not modify v2 to prototype v3** — v3
   (`cluster_engine_v3.py`, medoid) is a separate engine by spec.
@@ -25,6 +26,12 @@ not documentation.
 - `frontend/js/modules/dupe.js` — the whole Dupe UI (takeover shell, verdict
   rail, Grid/Rows). Survey/sift/review-mode/spread were deleted in #68 — do
   not resurrect references to them.
+- `frontend/js/modules/similar-overlay.js` — the ONE find-similar overlay,
+  shared by Dupe (context family, Add-to offered), Gallery viewer
+  (bank-relative query + `bank=`), and Library viewer (`lib:<rel>` query,
+  include-query disabled: a final is searchable-from, never a member).
+  Do not fork per-module copies; `/similar` returns `query.stored_path`,
+  the only form include-query/manual-link may carry.
 - `tests/` — pytest + node --test. Pins are era-scoped by design: a new
   score length gets its own test, old pins never stretch.
 
@@ -39,6 +46,13 @@ byte-stable contracts:
 - release: `{ts, family, members:{path:"released"}, signal:"release"}`
 - manual-link edges carry `signal:"manual"`; separate materialisation writes
   `separated_from`
+- split: `{ts, family, members:{path:verdict}, signal:"split", split:{…}}`
+  on every side — group families land kept or empty (queue), a staying
+  remainder keeps its prior map restricted to the remainder, a retired
+  original carries `{}` (plus `dissolved:true` for a 1-member staying
+  remainder). Synthesised connectivity edges carry mode `"manual"` +
+  `signal:"split"`. Split-suggest = components over stored edges passing
+  the ATTACH bound (+ manual edges); weak formation edges never suggest.
 - ghost tombstone: `{ts, family, death_row_dismissed:true, signal:"ghost"}`
 - dissolve: `{ts, family, dissolved:true, signal:"dissolved"}`
 - reformed: `{ts, family, members:{}, signal:"reformed"}`

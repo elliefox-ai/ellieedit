@@ -16,6 +16,7 @@ import { askTag, recordTags } from '../components/tag-picker.js';
 import { buildListParams, countLine, sortParam } from './library-core.js';
 import { libraryDetails } from './viewer-details.js';
 import { bindViewerZoom } from './zoom-viewer.js';
+import { openSimilarOverlay, SIMILAR_CSS } from './similar-overlay.js';
 import { openReplaceSheet, refreshReplacedImage, isReplaceSheetOpen } from './image-replace.js';
 import { loadImageMetadata, renderPromptSection } from './image-metadata.js';
 import { loadProvenance, renderProvenanceSearch, renderProvenanceSection } from './provenance.js';
@@ -38,6 +39,9 @@ function pendingAge(mtime) {
 function panelHTML() {
   return `
   <style>
+${SIMILAR_CSS}
+    .lib-viewer .ss-overlay { touch-action: auto; }
+    .lib-viewer .ss-grid-cells { touch-action: pan-y; }
     .lib-header {
       padding: 10px 20px; background: #161628; border-bottom: 1px solid #2a2a44;
       display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
@@ -284,6 +288,7 @@ function panelHTML() {
         <button class="ee-btn" data-act="viewer-zoom-out" title="Zoom out">−</button>
         <button class="ee-btn" data-act="viewer-zoom-in" title="Zoom in">＋</button>
         <button class="ee-btn" data-act="viewer-zoom-fit" title="Reset zoom to fit">Fit</button>
+        <button class="ee-btn" id="libv-similar" title="Find similar — nearest fingerprinted neighbors (Odds-barred included); select and link into a true family by your eye. This Library image is the query only, never a member">◎ Similar</button>
         <button class="ee-btn" id="libv-replace" title="Replace this image in place — paste or browse a new version (asks first, overwrites the same file)">⇄ Replace…</button>
         <button class="ee-btn" id="libv-close">✕</button>
       </div>
@@ -322,6 +327,7 @@ class LibraryView {
       vMeta: panel.querySelector('#libv-meta'),
       vFamily: panel.querySelector('#libv-family'),
       vReplace: panel.querySelector('#libv-replace'),
+      vSimilar: panel.querySelector('#libv-similar'),
       vSendWrap: panel.querySelector('#libv-sendwrap'),
       vDelete: panel.querySelector('#libv-delete'),
       subject: panel.querySelector('#lib-subject'),
@@ -1500,11 +1506,27 @@ class LibraryView {
     this.el.vSendWrap.appendChild(sendMenu.el);
     this.sendMenu = sendMenu;
     this.el.vDelete.addEventListener('click', () => this.armDelete());
+    // Find similar from a Library final (2026-12-12): shared overlay
+    // over this viewer; the final is query-only (lib:<rel> cache-key
+    // form, include-query disabled — library images are searchable,
+    // never linkable). Esc/back returns with state untouched.
+    this.el.vSimilar.addEventListener('click', () => {
+      const item = this.items[this.viewIdx];
+      if (!item) return;
+      openSimilarOverlay({
+        mount: this.el.viewer,
+        name: item.name,
+        queryPath: `lib:${item.path}`,
+        includeQuery: false,
+        report: (m, cls) => { if (m) this.toast(m, cls === 'err'); },
+      });
+    });
     this.el.vImg.addEventListener('click', e => {
       if (e.target === this.el.vImg && !this.el.viewer.classList.contains('zoomed')) this.closeViewer();
     });
     this.onKey = e => {
       if (this.el.viewer.style.display !== 'flex') return;
+      if (this.el.viewer.querySelector('#ss-similar')) return;  // overlay owns keys (Esc closes it first)
       if (isReplaceSheetOpen()) return;   // the sheet owns the keys while open
       if (e.key === 'Escape') this.closeViewer();
       else if (e.key === 'ArrowLeft') this.nav(-1);

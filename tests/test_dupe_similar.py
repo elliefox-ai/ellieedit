@@ -20,6 +20,7 @@ from backend import cluster_engine as ce
 from backend import dupe_scan as ds
 from backend.main import app
 from backend.routers import dupe as dupe_mod
+from backend.routers import gallery as gallery_mod
 from backend.routers import library as library_mod
 from backend.routers import pending as pending_mod
 
@@ -366,3 +367,47 @@ def test_manual_tier_survives_reform_grouping():
     assert cal.edge_channel_bucket(
         {"tier": "manual", "mode": "manual", "channel": "dhash",
          "distance": 30}) is None
+
+
+def test_similar_gallery_bank_query(env, client, tmp_path, monkeypatch):
+    """Gallery viewer entry (2026-12-12): bank-relative path + bank=
+    resolves under the bank root, hashes on demand when the image was
+    never fingerprinted, and returns the stored member-path form
+    (absolute outside the dupe root) for include-query/manual-link."""
+    gal = tmp_path / "gallery"
+    _img(gal / "sub" / "fresh.png", (200, 30, 33))   # near a.png reds
+    monkeypatch.setattr(gallery_mod, "GALLERY_ROOT", gal)
+    monkeypatch.setattr(gallery_mod, "_parse_extra_banks", lambda: [])
+    d = client.get("/api/dupe/similar",
+                   params={"path": "sub/fresh.png", "bank": "primary",
+                           "limit": 5}).json()
+    assert d["query"]["fingerprinted_via"] == "hashed on demand"
+    assert d["query"]["stored_path"] == str(
+        (gal / "sub" / "fresh.png").resolve())
+    names = [r["name"] for r in d["results"]]
+    assert "fresh.png" not in names                  # query excluded
+    assert "a2.png" in names or "pool.png" in names  # neighbors found
+    # unknown bank + escape attempts are refused, never guessed
+    assert client.get("/api/dupe/similar",
+                      params={"path": "sub/fresh.png",
+                              "bank": "nope"}).status_code == 404
+    assert client.get("/api/dupe/similar",
+                      params={"path": "../secret.png",
+                              "bank": "primary"}).status_code == 400
+    assert client.get("/api/dupe/similar",
+                      params={"path": "/etc/passwd",
+                              "bank": "primary"}).status_code == 400
+
+
+def test_similar_library_query_and_stored_forms(env, client):
+    """Library final as query (lib:<rel> cache key): searchable from,
+    excluded from its own results. Stored form: dupe-relative inside
+    the dupe root, absolute elsewhere."""
+    root, _, lib = env
+    d = client.get("/api/dupe/similar",
+                   params={"path": "lib:lib.png", "limit": 5}).json()
+    assert d["query"]["stored_path"] == str((lib / "lib.png").resolve())
+    assert "lib.png" not in [r["name"] for r in d["results"]]
+    assert d["results"]
+    d2 = client.get("/api/dupe/similar?path=a.png&limit=2").json()
+    assert d2["query"]["stored_path"] == "a.png"
