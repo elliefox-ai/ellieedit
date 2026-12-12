@@ -366,3 +366,57 @@ def test_calibrate_folds_split_entries(env, client):
     for nf in r.json()["new_families"]:
         assert router_verdicts[nf["id"]]["members"] == \
             verdicts[nf["id"]]["members"]
+
+
+# ------------------------------------------------- atomic write-phase
+
+def test_split_failure_rolls_back_no_partial_state(env, client, monkeypatch):
+    """PR #71 review: a failure after the family-file stage but before
+    index/ledger leaves NO partial state — no new family files visible,
+    original untouched, index and ledger unchanged, no temp litter."""
+    root, ledger = env
+    ledger_before = ledger.read_bytes() if ledger.exists() else None
+    index_before = _index(root)
+    fam_before = (root / ".dupes" / "families" / f"{FID}.json").read_bytes()
+
+    def _boom(*a, **k):
+        raise RuntimeError("simulated index-write failure")
+    monkeypatch.setattr(ce, "_write_index", _boom)
+
+    with pytest.raises(RuntimeError):
+        client.post(f"/api/dupe/families/{FID}/split", json={
+            "groups": [["a1.png", "a2.png"], ["b1.png", "b2.png"]],
+            "remainder": "stay", "landing": "kept"})
+
+    famdir = root / ".dupes" / "families"
+    # no new family files, no temp litter
+    assert sorted(p.name for p in famdir.iterdir()) == [f"{FID}.json"]
+    assert not list(famdir.glob("*.tmp*"))
+    # original family + index byte-identical
+    assert (root / ".dupes" / "families" / f"{FID}.json").read_bytes() \
+        == fam_before
+    assert _index(root) == index_before
+    # ledger untouched
+    if ledger_before is None:
+        assert not ledger.exists()
+    else:
+        assert ledger.read_bytes() == ledger_before
+
+
+def test_split_failure_release_mode_rolls_back_original(env, client,
+                                                        monkeypatch):
+    """Retire path: a mid-commit failure restores the retired original
+    family file byte-for-byte."""
+    root, ledger = env
+    fam_before = (root / ".dupes" / "families" / f"{FID}.json").read_bytes()
+    monkeypatch.setattr(ce, "_write_index",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            RuntimeError("boom")))
+    with pytest.raises(RuntimeError):
+        client.post(f"/api/dupe/families/{FID}/split", json={
+            "groups": [["a1.png", "a2.png"]],
+            "remainder": "release", "landing": "queue"})
+    assert (root / ".dupes" / "families" / f"{FID}.json").read_bytes() \
+        == fam_before
+    famdir = root / ".dupes" / "families"
+    assert sorted(p.name for p in famdir.iterdir()) == [f"{FID}.json"]

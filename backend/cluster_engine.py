@@ -843,7 +843,10 @@ def _read_index(dupe_data: Path) -> dict:
 def _write_index(dupe_data: Path, idx: dict):
     idx["generated"] = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
     p = dupe_data / "index.json"
-    tmp = p.with_suffix(".json.tmp")
+    # unique tmp name (#70): a fixed ".json.tmp" collides across
+    # concurrent writers and can rename a half-written index
+    tmp = p.with_name(
+        f"{p.name}.tmp-{os.getpid()}-{time.time_ns()}")
     tmp.write_text(json.dumps(idx, indent=1))
     tmp.replace(p)                                    # atomic
 

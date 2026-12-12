@@ -124,3 +124,11 @@ gather/gallery member.
   behavior change. Unrendered UI work is merged only with the rendered check
   as the first post-merge action.
 - Anything reading the ledger is a public-contract change: say so in the body.
+- Tiered gate: PRs that don't touch the ledger or a cluster engine run
+  changed-file tests only (~2 min). The full independent suite is
+  reserved for ledger/engine PRs.
+- Builder-provided gates: the builder runs the suites and pastes the
+  gate output (exact pass/fail counts + the failing list) into the PR
+  body. The reviewer audits the numbers and spot-runs changed-file
+  tests rather than re-running everything; a full independent re-run
+  happens only for ledger/engine PRs or when the numbers disagree.

@@ -879,6 +879,9 @@ def _family_preview(fid: str) -> list[dict]:
 # background thread (the real 6k+ /mnt pool), a status endpoint, and the
 # 'source' filter on /families. The ledger stays read-only from the scan.
 
+# Serialises the split commit critical section (staged temp renames →
+# index → ledger) so concurrent splits never interleave write phases.
+_split_commit_lock = threading.Lock()
 _straggler_lock = threading.Lock()
 _straggler_state: dict = {"running": False, "progress": None, "last": None}
 
@@ -3380,6 +3383,26 @@ def split_family(fid: str, body: SplitBody):
         timespec="seconds")
     edges = fam.get("edges") or []
 
+    # ---- atomic split write-phase (PR #71 review): every disk write —
+    # new family files, the shrunk/retired original, the index, the
+    # ledger — is staged to unique temp names first, then committed in
+    # one critical section under _split_commit_lock. Any failure rolls
+    # back: temp files removed, new family files unlinked, touched
+    # pre-existing files restored byte-for-byte — a crash mid-split
+    # leaves no partial new families.
+    staged: list[tuple[Path, Path, str]] = []   # (tmp, final, content)
+    preserved: list[tuple[Path, bytes | None]] = []  # (path, prior bytes)
+    retire_original = False
+
+    def _stage_write(final: Path, content: str) -> None:
+        final.parent.mkdir(parents=True, exist_ok=True)
+        prior = final.read_bytes() if final.exists() else None
+        preserved.append((final, prior))
+        tmp = final.with_name(
+            f"{final.name}.tmp-{os.getpid()}-{time.time_ns()}")
+        tmp.write_text(content)
+        staged.append((tmp, final, content))
+
     def materialise(new_fid: str, group: list[str]) -> dict:
         keep_idx = {pos[p] for p in group}
         group_members = [dict(members[pos[p]]) for p in group]
@@ -3395,9 +3418,8 @@ def split_family(fid: str, body: SplitBody):
                    "tiers": tiers, "members": group_members,
                    "edges": group_edges,
                    "split": {"from_family": fid, "landing": body.landing}}
-        (DUPE_DATA / "families").mkdir(parents=True, exist_ok=True)
-        (DUPE_DATA / "families" / f"{new_fid}.json").write_text(
-            json.dumps(new_fam, indent=1))
+        _stage_write(DUPE_DATA / "families" / f"{new_fid}.json",
+                     json.dumps(new_fam, indent=1))
         return {"id": new_fid, "size": len(group_members),
                 "tiers": tiers,
                 "first_member": group_members[0].get("path", ""),
@@ -3441,8 +3463,8 @@ def split_family(fid: str, body: SplitBody):
                       1 for m in remaining if m.get("library_match")),
                   "split_members": list(fam.get("split_members") or [])
                   + sorted(grouped)}
-        (DUPE_DATA / "families" / f"{fid}.json").write_text(
-            json.dumps(shrunk, indent=1))
+        _stage_write(DUPE_DATA / "families" / f"{fid}.json",
+                     json.dumps(shrunk, indent=1))
         original_row = {"id": fid, "size": len(remaining),
                         "tiers": tiers,
                         "first_member": remaining[0].get("path", ""),
@@ -3462,14 +3484,11 @@ def split_family(fid: str, body: SplitBody):
                       "remainder": "stay"},
             "note": "family split by eye — remainder stays"})
     else:
+        retire_original = True
         # retire the original: remainder released to the pool, or a
         # staying remainder under 2 (1 dissolves per #66 — pruned
         # below 2, not a born singleton; 0 is fully assigned out)
         dissolved = body.remainder == "stay" and len(remainder_paths) == 1
-        try:
-            _family_path(fid).unlink()
-        except OSError:
-            pass
         remainder_report["dissolved"] = dissolved
         remainder_report["retired"] = True
         entry = {"ts": ts, "family": fid, "members": {},
@@ -3499,8 +3518,35 @@ def split_family(fid: str, body: SplitBody):
     ce._replace_index_row(
         idx, fid,
         ([original_row] if original_row else []) + new_rows)
-    ce._write_index(DUPE_DATA, idx)
-    _append_ledger(entries)
+    with _split_commit_lock:
+        try:
+            for tmp, final, _content in staged:
+                tmp.replace(final)
+            if retire_original:
+                orig = _family_path(fid)
+                prior = orig.read_bytes() if orig.exists() else None
+                preserved.append((orig, prior))
+                try:
+                    orig.unlink()
+                except OSError:
+                    pass
+            ce._write_index(DUPE_DATA, idx)
+            _append_ledger(entries)
+        except BaseException:
+            for path, prior in preserved:
+                if prior is None:
+                    try:
+                        path.unlink()
+                    except OSError:
+                        pass
+                else:
+                    path.write_bytes(prior)
+            for tmp, _, _ in staged:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+            raise
     return {"ok": True, "family_id": fid, "landing": body.landing,
             "new_families": [{"id": new_fid, "size": len(group),
                               "members": group}
