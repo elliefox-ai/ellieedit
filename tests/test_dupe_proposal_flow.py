@@ -178,14 +178,20 @@ def test_separate_writes_own_family(prop_env, client):
     assert p["action"] == "separate"
     assert p["materialized"] is True
     assert p["member_count"] == 1
+    # In-place materialisation (2026-12-12): same id, annotation gone.
+    # The old new-family mint collided with the deterministic proposal
+    # id on real proposals and never fired; fixture ids masked it.
+    assert p["family"] == PROPOSAL_ID
     fam = json.loads((root / ".dupes" / "families"
                       / f"{p['family']}.json").read_text())
-    assert fam["id"] == p["family"] and fam["id"] != PROPOSAL_ID
+    assert fam["id"] == PROPOSAL_ID
     assert [m["path"] for m in fam["members"]] == ["staging/new.png"]
     assert "proposed_merge" not in fam     # its own family now
+    assert fam["separated_from"] == TARGET_ID
     assert fam["source"] == "cluster-engine-v2"
     idx = json.loads((root / ".dupes" / "index.json").read_text())
-    assert any(row["id"] == p["family"] for row in idx["families"])
+    rows = [row for row in idx["families"] if row["id"] == PROPOSAL_ID]
+    assert len(rows) == 1 and "proposed_merge" not in rows[0]
 
 
 # --------------------------------------------- fix 2: proposals queue view

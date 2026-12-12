@@ -54,18 +54,20 @@ test('zoom thumbnail strip shows ALL members, outside stage, click jumps', () =>
   assert.match(dupe, /thumbStrip\.id = 'ss-zoom-thumbs'/);
   assert.match(dupe, /const thumbCells = current\.members\.map/);
   assert.match(dupe, /setImg\(tim, m\)/);
-  assert.match(dupe, /ov\.append\(top, \.\.\.\(pStrip \? \[pStrip\] : \[\]\), stage, thumbStrip, countLine\)/);
+  assert.match(dupe, /stageCol\.append\(stage, thumbStrip\)/);
+  assert.match(dupe, /ov\.append\(top, \.\.\.\(pStrip \? \[pStrip\] : \[\]\), main\)/);
   assert.match(dupe, /paintThumbStrip\(\);/);
 });
 
 const gallery = readFileSync(new URL('../../frontend/js/modules/gallery.js', import.meta.url), 'utf8');
 
-test('zoom source-folder button routes gallery members, disables others with a reason', () => {
+test('rail source-folder button routes gallery members, hides others with reason in ⋯ menu', () => {
   assert.match(dupe, /sourceBtn\.id = 'ss-zoom-source'/);
   assert.match(dupe, /ellieedit:gallery-open/);
   assert.match(dupe, /src\.kind === 'gallery'/);
   assert.match(dupe, /src\.kind === 'library'/);
-  assert.match(dupe, /tools\.append\(pinBtn, pickBtn, rejBtn, deferBtn, oddsBtn, sourceBtn\)/);
+  assert.match(dupe, /rail\.append\(railMeta, twinChip, pickBtn, rejBtn, oddsBtn, deferBtn,/);
+  assert.match(dupe, /sourceBtn\.style\.display = 'none';/);
   // Gallery side reuses the provenance-result navigation, no parallel path
   assert.match(gallery, /ellieedit:gallery-open/);
   assert.match(gallery, /this\.openProvenanceResult\(\{ bank: d\.bank \|\| 'primary', path: d\.path \}\)/);

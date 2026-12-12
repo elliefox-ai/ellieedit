@@ -12,11 +12,11 @@ const pin = (needle, label) => {
   test(label, () => assert.ok(dupe.includes(needle), `missing in dupe.js: ${needle}`));
 };
 
-test('zoom defer button is created ≥44px beside Keep/Reject tools', () => {
+test('rail defer button is created ≥44px beside Keep/Reject verdicts', () => {
   assert.ok(dupe.includes("deferBtn.id = 'ss-zoom-defer'"), 'id');
   assert.ok(/deferBtn\.style\.minHeight = '44px'/.test(dupe), '44px height');
-  assert.ok(dupe.includes('tools.append(pinBtn, pickBtn, rejBtn, deferBtn, oddsBtn, sourceBtn)'),
-    'appended to the zoom tools row');
+  assert.ok(dupe.includes('rail.append(railMeta, twinChip, pickBtn, rejBtn, oddsBtn, deferBtn,'),
+    'appended to the verdict rail');
 });
 
 test('label is visible on the button (no hover-dependent title only)', () => {

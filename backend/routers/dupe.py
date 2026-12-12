@@ -16,8 +16,10 @@ DUPE_ROOT is env-overridable (ELLIEEDIT_DUPE_ROOT). Canonical live tree:
   /mnt/shared/_Incoming/DupeReview  (627 families, index 2026-10-03).
 """
 
+import copy
 import hashlib
 import json
+import stat as _stat
 import os
 import re
 import subprocess
@@ -409,9 +411,41 @@ def _member_source(member: dict, p: Path) -> dict:
 
 
 # ---------------------------------------------------------------- index load
+#
+# Parse caches (2026-12-12, between-families hang): _index/_verdicts/
+# _history used to re-read and re-parse their whole file on EVERY call.
+# At Alexander's scale (3.2k families; ledger thousands of entries
+# after per-mark writes + mass-resolve) one Commit & next paid the
+# ledger parse ~4x (verdict response state, send-pending, advance
+# listing, next detail) plus the index parse ~3x — each read a /mnt
+# round-trip on the live tree. Keyed on (path, mtime_ns, size): an
+# append always changes size, a rewrite changes mtime_ns, so a hit is
+# never stale. _index returns the SHARED parsed object — READ-ONLY
+# for callers; the one mutating consumer (reconciliation) deep-copies
+# first. _verdicts/_history return shallow copies (entries shared,
+# read-only) so top-level mutation by a caller can't poison the cache.
+
+_index_cache: tuple[tuple, dict] | None = None
+_verdicts_cache: tuple[tuple, dict] | None = None
+_history_cache: tuple[tuple, dict] | None = None
+
+
+def _file_key(p: Path) -> tuple:
+    try:
+        st = p.stat()
+        return (str(p), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (str(p), None, None)
+
 
 def _index() -> dict:
+    """Parsed index.json, cached on (path, mtime_ns, size). The
+    returned object is SHARED — callers must not mutate it."""
+    global _index_cache
     idx = DUPE_DATA / "index.json"
+    key = _file_key(idx)
+    if _index_cache and _index_cache[0] == key:
+        return _index_cache[1]
     if not idx.is_file():
         raise HTTPException(404, "no dupe index — run a dupescan first")
     try:
@@ -420,6 +454,7 @@ def _index() -> dict:
         raise HTTPException(500, f"dupe index unreadable: {e}")
     if not isinstance(data, dict) or not isinstance(data.get("families"), list):
         raise HTTPException(500, "dupe index malformed")
+    _index_cache = (key, data)
     return data
 
 
@@ -441,7 +476,12 @@ def _load_family(fid: str) -> dict:
 
 def _history() -> dict[str, list[dict]]:
     """family_id -> ALL ledger entries, oldest first (append-only history).
-    Torn/invalid lines are skipped; last entry per family wins elsewhere."""
+    Torn/invalid lines are skipped; last entry per family wins elsewhere.
+    Cached on the ledger file key (see _index cache note)."""
+    global _history_cache
+    key = _file_key(LEDGER)
+    if _history_cache and _history_cache[0] == key:
+        return dict(_history_cache[1])
     out: dict[str, list[dict]] = {}
     try:
         with LEDGER.open() as fh:
@@ -459,11 +499,17 @@ def _history() -> dict[str, list[dict]]:
         pass
     except OSError as e:
         log.warning("dupe ledger unreadable: %s", e)
-    return out
+    _history_cache = (key, out)
+    return dict(out)
 
 
 def _verdicts() -> dict:
-    """family_id -> latest ledger entry. Ledger is append-only; last wins."""
+    """family_id -> latest ledger entry. Ledger is append-only; last wins.
+    Cached on the ledger file key (see _index cache note)."""
+    global _verdicts_cache
+    key = _file_key(LEDGER)
+    if _verdicts_cache and _verdicts_cache[0] == key:
+        return dict(_verdicts_cache[1])
     out = {}
     try:
         with LEDGER.open() as fh:
@@ -476,25 +522,75 @@ def _verdicts() -> dict:
                 except json.JSONDecodeError:
                     continue  # torn last line: ignore, keep going
                 if isinstance(e, dict) and e.get("family"):
-                    fam = e["family"]
-                    if (e.get("death_row_dismissed") and not e.get("members")
-                            and fam in out):
-                        # Dismissal tombstone (Task 4): carries NO verdict
-                        # map, so it must not replace the real latest
-                        # verdict — it only flags it. The next real entry
-                        # (commit / re-open) replaces the whole record and
-                        # the flag with it. The tombstone's signal rides
-                        # along (#66: "ghost" vs operator "dismissed" —
-                        # reconciliation must tell them apart).
-                        out[fam] = {**out[fam], "death_row_dismissed": True,
-                                    "signal": e.get("signal")}
-                    else:
-                        out[fam] = e
+                    _apply_verdict_entry(out, e)
     except FileNotFoundError:
         pass
     except OSError as e:
         log.warning("dupe ledger unreadable: %s", e)
-    return out
+    _verdicts_cache = (key, out)
+    return dict(out)
+
+
+def _apply_verdict_entry(out: dict, e: dict) -> None:
+    """Fold one ledger entry into a latest-wins verdicts map. Shared by
+    the _verdicts parse and the append cache-priming below so the two
+    can never disagree on tombstone semantics."""
+    fam = e["family"]
+    if (e.get("death_row_dismissed") and not e.get("members")
+            and fam in out):
+        # Dismissal tombstone (Task 4): carries NO verdict map, so it
+        # must not replace the real latest verdict — it only flags it.
+        # The next real entry (commit / re-open) replaces the whole
+        # record and the flag with it. The tombstone's signal rides
+        # along (#66: "ghost" vs operator "dismissed" — reconciliation
+        # must tell them apart).
+        out[fam] = {**out[fam], "death_row_dismissed": True,
+                    "signal": e.get("signal")}
+    else:
+        out[fam] = e
+
+
+def _append_ledger(entries: list[dict]) -> None:
+    """Append entries to the ledger (append-only by design) and prime
+    the parse caches with them, so the NEXT read in the same flow
+    (send-pending after a commit, detail after advance) doesn't pay a
+    full re-parse for an append this process just made. Priming only
+    when the file grew by exactly the bytes written and the cache was
+    current before the append — any other writer in between leaves a
+    size mismatch and the caches simply re-parse on next read."""
+    global _verdicts_cache, _history_cache
+    if not entries:
+        return
+    text = "".join(json.dumps(e, ensure_ascii=False) + "\n"
+                   for e in entries)
+    LEDGER.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        size_before = LEDGER.stat().st_size
+    except OSError:
+        size_before = 0
+    with LEDGER.open("a") as fh:
+        fh.write(text)
+    try:
+        st = LEDGER.stat()
+    except OSError:
+        return
+    if st.st_size != size_before + len(text.encode("utf-8")):
+        return                      # another writer raced us; re-parse
+    key = (str(LEDGER), st.st_mtime_ns, st.st_size)
+    if _verdicts_cache and _verdicts_cache[0][0] == str(LEDGER) \
+            and _verdicts_cache[0][2] == size_before:
+        out = dict(_verdicts_cache[1])
+        for e in entries:
+            if e.get("family"):
+                _apply_verdict_entry(out, e)
+        _verdicts_cache = (key, out)
+    if _history_cache and _history_cache[0][0] == str(LEDGER) \
+            and _history_cache[0][2] == size_before:
+        out = {k: list(v) for k, v in _history_cache[1].items()}
+        for e in entries:
+            if e.get("family"):
+                out.setdefault(e["family"], []).append(e)
+        _history_cache = (key, out)
 
 
 def _family_state(fid: str, verdicts: dict | None = None) -> str:
@@ -916,11 +1012,7 @@ def _clear_reformed_tombstones() -> int:
         if live:
             lines.append({"ts": ts, "family": fid,
                           "members": {}, "signal": "reformed"})
-    if lines:
-        LEDGER.parent.mkdir(parents=True, exist_ok=True)
-        with LEDGER.open("a") as fh:      # append-only by design
-            fh.write("".join(json.dumps(e, ensure_ascii=False) + "\n"
-                             for e in lines))
+    _append_ledger(lines)
     return len(lines)
 
 
@@ -931,7 +1023,9 @@ def _reconcile_deletions() -> dict:
     yet -> nothing to reconcile (the scan creates it)."""
     from backend import cluster_engine as ce
     try:
-        idx = _index()
+        # reconcile_existing mutates idx and writes it back; _index()
+        # is a shared cache object now, so hand over a copy.
+        idx = copy.deepcopy(_index())
     except HTTPException:
         return {"ghost": 0, "dissolved": 0, "pruned": 0, "reformed": 0}
     verdicts = _verdicts()
@@ -950,11 +1044,7 @@ def _reconcile_deletions() -> dict:
         elif a["kind"] == "dissolved":
             lines.append({"ts": ts, "family": a["family"],
                           "dissolved": True, "signal": "dissolved"})
-    if lines:
-        LEDGER.parent.mkdir(parents=True, exist_ok=True)
-        with LEDGER.open("a") as fh:      # append-only by design
-            fh.write("".join(json.dumps(e, ensure_ascii=False) + "\n"
-                             for e in lines))
+    _append_ledger(lines)
     cache_pruned = _prune_fingerprint_caches(out["dead_members"])
     if out["dead_members"]:
         _kick_provenance_refresh()
@@ -1438,13 +1528,9 @@ def death_row_dismiss(body: DismissBody):
     if not targets:
         return {"dismissed": 0}
     ts = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
-    lines = "".join(json.dumps(
-        {"ts": ts, "family": fid, "death_row_dismissed": True,
-         "signal": "dismissed"}, ensure_ascii=False) + "\n"
-        for fid in targets)
-    LEDGER.parent.mkdir(parents=True, exist_ok=True)
-    with LEDGER.open("a") as fh:            # append-only by design
-        fh.write(lines)
+    _append_ledger([{"ts": ts, "family": fid,
+                     "death_row_dismissed": True,
+                     "signal": "dismissed"} for fid in targets])
     return {"dismissed": len(targets)}
 
 
@@ -1515,6 +1601,23 @@ def death_row_commit(body: DeathRowBody, request: Request = None):
                          if jailed(rel).is_file())}
 
 
+def _is_death_row(fid: str, fam_verdict: dict) -> bool:
+    """True when fid is a majority-rejected resolved family in the
+    index — the _death_row_rows membership predicate, O(1) verdict
+    math plus the cached index id set."""
+    if not fam_verdict or fam_verdict.get("death_row_dismissed"):
+        return False
+    kept = rejected = 0
+    for val in (fam_verdict.get("members") or {}).values():
+        if val == "kept":
+            kept += 1
+        elif val == "rejected":
+            rejected += 1
+    if not (rejected > 0 and rejected >= kept):
+        return False
+    return fid in {f["id"] for f in _index()["families"]}
+
+
 @router.get("/families/{fid}")
 def family_detail(fid: str):
     fam = _load_family(fid)
@@ -1536,32 +1639,40 @@ def family_detail(fid: str):
                                      "— cannot resolve a source folder"}
         else:
             v["source"] = _member_source(m, p)
-            if p.is_file():
-                _fingerprint(v, p)
-                if "exists" not in v:
-                    v["exists"] = True
+            # ONE stat: existence + thumb fingerprint together (was
+            # is_file() then _fingerprint's own stat — two /mnt
+            # round-trips per member on the between-families path).
+            try:
+                st = p.stat()
+                v["exists"] = _stat.S_ISREG(st.st_mode)
+            except OSError:
+                v["exists"] = False
+            if v["exists"]:
+                v["thumb"] += f"&v={int(st.st_mtime)}-{st.st_size}"
             else:
                 v["thumb"] = None
-                v["exists"] = False
         members.append(v)
     # Ghost states (2026-10-09f): detail members carry their resolved state
     # + historical verdict so chips render there too (read-only signals).
+    # member_state reuses the existence just probed above instead of
+    # _member_state's own jailed()+stat per member (2026-12-12).
     vmap = (verdicts.get(fid, {}).get("members") or {})
     for v in members:
         v["verdict"] = vmap.get(v["path"])
-        v["member_state"] = _member_state(v["path"], v["verdict"])
+        v["member_state"] = ("disk" if v.get("exists")
+                             else "library" if v["path"] in _library_lookup()
+                             else "deleted")
     fam_verdict = verdicts.get(fid, {})
     note = fam_verdict.get("note", "")
     if not note:
-        # carry the last note any verdict left on this family
-        try:
-            for line in reversed(LEDGER.read_text().splitlines()):
-                e = json.loads(line)
-                if e.get("family") == fid and e.get("note"):
-                    note = e["note"]
-                    break
-        except (OSError, json.JSONDecodeError, FileNotFoundError):
-            pass
+        # Carry the last note any verdict left on this family. Via the
+        # cached _history — the old reversed-read_text scan re-parsed
+        # the WHOLE ledger on every detail whose latest entry had no
+        # note (the common case), a second full parse per family open.
+        for e in reversed(_history().get(fid, [])):
+            if e.get("note"):
+                note = e["note"]
+                break
     return {
         "id": fam.get("id", fid),
         "created": fam.get("created"),
@@ -1571,7 +1682,11 @@ def family_detail(fid: str):
         # family detail carries the flag so the client treats the historical
         # verdict map as the CURRENT UNCOMMITTED DRAFT (normal zoom/commit
         # flow) instead of the read-only committed view.
-        "rehydrated": fid in {r["id"] for r in _death_row_rows(verdicts)},
+        # Majority-rejected predicate inline (2026-12-12): building
+        # every death row — which also re-read the whole index — just
+        # to test membership cost more than the rest of detail. Same
+        # predicate as _death_row_rows, index membership included.
+        "rehydrated": _is_death_row(fid, fam_verdict),
         # Lifecycle (Task 4): tombstone flag + re-open draft marker; a
         # re-opened family hands back the last DECIDED verdict map so the
         # client can seed the new draft (history itself is never edited).
@@ -1634,10 +1749,8 @@ def reopen_family(fid: str):
         "ts": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
         "family": fid, "members": {}, "reopened": True,
     }
-    LEDGER.parent.mkdir(parents=True, exist_ok=True)
-    with LEDGER.open("a") as fh:            # append-only by design
-        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    return {"ok": True, "state": _family_state(fid)}
+    _append_ledger([entry])
+    return {"ok": True, "state": _family_state(fid, {fid: entry})}
 
 
 STRICT_TIERS = {"exact", "pixel-identical", "near-identical"}
@@ -1835,14 +1948,15 @@ def post_verdict(fid: str, body: VerdictBody):
     }
     if clean_ranks:
         entry["ranks"] = clean_ranks   # additive; absent on non-sift verdicts
-    LEDGER.parent.mkdir(parents=True, exist_ok=True)
-    with LEDGER.open("a") as fh:            # append-only by design
-        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    _append_ledger([entry])
     proposal_out = None
     if fam.get("proposed_merge"):
         proposal_out = _apply_proposal(fid, fam, body.move_into_family)
-    return {"ok": True, "state": _family_state(fid), "entry": entry,
-            "proposal": proposal_out}
+    # State from the entry just appended (2026-12-12): it IS the
+    # latest entry, so _family_state(fid) here only re-parsed the
+    # whole ledger to rediscover it — on every mark, not just commit.
+    return {"ok": True, "state": _family_state(fid, {fid: entry}),
+            "entry": entry, "proposal": proposal_out}
 
 
 # Mass-resolve (2026-12-11): listing-level bulk triage. One submit rules
@@ -1906,11 +2020,7 @@ def bulk_resolve(body: BulkResolveBody):
         entries.append({"ts": ts, "family": fid, "members": members,
                         "note": "mass-resolve"})
         resolved.append(fid)
-    if entries:
-        LEDGER.parent.mkdir(parents=True, exist_ok=True)
-        with LEDGER.open("a") as fh:        # append-only by design
-            fh.write("".join(json.dumps(e, ensure_ascii=False) + "\n"
-                             for e in entries))
+    _append_ledger(entries)
     return {"ok": True, "verdict": body.verdict,
             "resolved": resolved, "failed": failed}
 
@@ -1920,13 +2030,18 @@ def _apply_proposal(fid: str, fam: dict, move_into_family: bool) -> dict:
     Never raises for expected outcomes — failures come back as
     {"success": false, "error": ...} so the UI can show them distinctly
     (fix 5, 2026-12-09); the verdict itself is already durably in the ledger."""
+    # Capture the ruling BEFORE materialising: separate now strips
+    # the proposed_merge annotation in place, so re-deriving after
+    # the apply finds no proposal and would report failure for a
+    # ruling that just succeeded (2026-12-12).
+    decisions = _proposal_decisions()
+    acted = decisions.get(fid)
     try:
         from backend import cluster_engine as _ce
-        res = _ce.apply_decisions(DUPE_ROOT, DUPE_DATA, _proposal_decisions())
+        res = _ce.apply_decisions(DUPE_ROOT, DUPE_DATA, decisions)
     except Exception as e:                     # materialization failed
         log.exception("proposal apply failed (verdict is recorded)")
         return {"success": False, "error": f"materialization failed: {e}"}
-    acted = _proposal_decisions().get(fid)
     if acted == "merge":
         merged_id = (res.get("merged_map") or {}).get(fid)
         if not merged_id:
@@ -1946,9 +2061,11 @@ def _apply_proposal(fid: str, fam: dict, move_into_family: bool) -> dict:
     if acted == "separate":
         sep_id = (res.get("separated_map") or {}).get(fid)
         if not sep_id:
+            blocked = (res.get("separate_blocked") or {}).get(fid)
             return {"success": False, "action": "separate",
-                    "error": "separate not materialized — family already "
-                             "exists or has no live members (skipped)"}
+                    "error": blocked or
+                             "separate not materialized — no live "
+                             "members (skipped)"}
         sep = json.loads((DUPE_DATA / "families" / f"{sep_id}.json").read_text())
         return {"success": True, "action": "separate", "family": sep_id,
                 "member_count": len(sep.get("members", [])),
@@ -2155,9 +2272,7 @@ def meld_save(fid: str, body: MeldSaveBody, request: Request = None):
         "note": f"meld saved → {name}",
         "meld_result": name,
     }
-    LEDGER.parent.mkdir(parents=True, exist_ok=True)
-    with LEDGER.open("a") as fh:            # append-only by design
-        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    _append_ledger([entry])
 
     # On-the-spot collapse: every component goes to the deletion queue NOW.
     from .pending import _audit, _load, _save, manifest_lock

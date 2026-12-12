@@ -31,8 +31,8 @@ test('Load more hides while detail is open (inline display beaten)', () => {
     'load-more sibling rule');
 });
 
-test('tools/nav/dots sit above the clipped image', () => {
-  assert.match(dupe, /\.ss-focus-tools \{[^}]*z-index:6;/, 'tools z-index');
+test('nav/dots sit above the clipped image; verdicts no longer float on it', () => {
+  assert.ok(!dupe.includes('.ss-focus-tools'), 'floating tools row retired (rail)');
   assert.match(dupe, /\.ss-nav \{[^}]*z-index:6;/, 'nav z-index');
   assert.match(dupe, /\.ss-focus \.dots \{[^}]*z-index:6;/, 'dots z-index');
 });

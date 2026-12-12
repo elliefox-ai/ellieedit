@@ -1327,15 +1327,74 @@ def scan_incremental(roots: list[dict], dupe_root: Path, dupe_data: Path,
 
 # ------------------------------------------------ proposal merge (§3c.3)
 
+def _separate_internal_edges(members: list[dict],
+                             edges: list[dict]) -> list[dict] | None:
+    """Internal evidence for a separate ruling's staging members.
+
+    Proposal formation lumps a whole stored-edge component into the
+    staging family, so 2+ staging members normally arrive WITH their
+    internal edges — but the old separate materialisation dropped
+    them (edges=[], synthetic regional tier), losing the verified
+    match Alexander was looking at. Keep surviving stored edges; if
+    they don't connect every member, verify the missing links from
+    the stored hashes (dhash <= DHASH_TOL or phash63 <= PHASH63_TOL,
+    the engine's own hash channels) and synthesise those edges.
+    Returns the edge list, or None when 2+ members have no credible
+    internal match — the caller must not fake a family out of them.
+    A single member needs no edge (the established singleton shape).
+    """
+    if len(members) < 2:
+        return []
+    edges = [dict(e) for e in edges
+             if isinstance(e.get("a"), int) and isinstance(e.get("b"), int)
+             and 0 <= e["a"] < len(members) and 0 <= e["b"] < len(members)
+             and e["a"] != e["b"]]
+    have = {(min(e["a"], e["b"]), max(e["a"], e["b"])) for e in edges}
+    for i in range(len(members)):
+        for j in range(i + 1, len(members)):
+            if (i, j) in have:
+                continue
+            di, dj = _hex_int(members[i].get("dhash")), _hex_int(members[j].get("dhash"))
+            pi, pj = _hex_int(members[i].get("phash63")), _hex_int(members[j].get("phash63"))
+            dd = (di ^ dj).bit_count() if di is not None and dj is not None else None
+            pd = (pi ^ pj).bit_count() if pi is not None and pj is not None else None
+            if (dd is not None and dd <= DHASH_TOL) or \
+                    (pd is not None and pd <= PHASH63_TOL):
+                edges.append({"a": i, "b": j, "tier": TIER_REGIONAL,
+                              "mode": "separate-verify",
+                              "distance": dd if dd is not None else pd})
+    # connectivity: every member must reach every other via evidence
+    parent = list(range(len(members)))
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for e in edges:
+        ra, rb = find(e["a"]), find(e["b"])
+        if ra != rb:
+            parent[ra] = rb
+    if len({find(i) for i in range(len(members))}) != 1:
+        return None
+    return edges
+
+
+
 def apply_decisions(dupe_root: Path, dupe_data: Path, decisions: dict[str, str]) -> dict:
     """Materialise ruled proposals. decisions: {proposal_family_id: action}
     supplied by the caller from the ledger (this module never reads it).
     Only action "merge" materialises the merged family (see above).
-    Action "separate" (2026-12-09) materialises the SEPARATE outcome: the
-    proposal's own members become a single-member (or few-member) family of
-    their own — source cluster-engine-v2, NO proposed_merge field — so the
-    next scan/clustering pass treats it as a real, established family.
-    Idempotent: an existing id is left alone.
+    Action "separate" materialises the SEPARATE outcome IN PLACE
+    (2026-12-12; the 2026-12-09 new-family mint collided with the
+    deterministic proposal id and never fired on real proposals):
+    the staging family keeps its id, loses the proposed_merge
+    annotation (file + index row), and keeps/verifies its internal
+    edges — an ordinary, resolved family of its own. Staging members
+    with no credible internal match are NOT faked into a family:
+    they land in ``separate_blocked`` with the reason. Idempotent:
+    an already-materialised family reports itself separated.
 
     Returns, additively: ``merged_map`` {proposal_id: merged_family_id} and
     ``separated_map`` {proposal_id: new_family_id} so callers can report
@@ -1345,10 +1404,21 @@ def apply_decisions(dupe_root: Path, dupe_data: Path, decisions: dict[str, str])
     done, skipped = [], []
     merged_map: dict[str, str] = {}
     separated_map: dict[str, str] = {}
+    separate_blocked: dict[str, str] = {}
     dead_dropped = 0
     idx = None
     for pid, action in decisions.items():
         if action == "separate":
+            # Materialise IN PLACE (2026-12-12): the staging family
+            # becomes an ordinary family under its OWN id — annotation
+            # stripped from file + index row, internal edges kept.
+            # The old code minted a new family id from the staging
+            # members' paths, which is exactly how the proposal id
+            # was minted at formation, so fid == pid and every real
+            # separate ruling skipped itself ("already exists") —
+            # only hand-made fixture ids ever materialised. The
+            # ledger kept verdict already sits on this id, so the
+            # family is resolved the moment the annotation goes.
             try:
                 prop = json.loads((families_dir / f"{pid}.json").read_text())
                 pmem = prop["members"]
@@ -1357,34 +1427,56 @@ def apply_decisions(dupe_root: Path, dupe_data: Path, decisions: dict[str, str])
             except (OSError, json.JSONDecodeError, KeyError):
                 skipped.append(pid)
                 continue
+            if not prop.get("proposed_merge"):
+                # already materialised (idempotent re-apply)
+                separated_map[pid] = pid
+                continue
+            target_id = (prop.get("proposed_merge") or {}).get("family_id")
             members = [dict(m) for m in pmem]
-            members, _e, n_dead = _drop_dead_members(members, [], dupe_root)
+            members, edges, n_dead = _drop_dead_members(
+                members, list(prop.get("edges", [])), dupe_root)
             dead_dropped += n_dead
             if not members:
                 skipped.append(pid)
                 continue
-            abs_paths = [_abs_of(m, dupe_root) for m in members]
-            fid = _family_id(abs_paths)
-            path = families_dir / f"{fid}.json"
-            if path.exists() or fid == pid:
+            edges = _separate_internal_edges(members, edges)
+            if edges is None:
+                # No credible internal match: do not fake a family.
+                # The annotation stays, the verdict stays in the
+                # ledger, and the caller reports the reason — the
+                # staging members need individual rulings (Odds /
+                # Reject), not a keep-together family.
+                separate_blocked[pid] = (
+                    "staging members have no verified internal match "
+                    "— not materialized as a family; rule them "
+                    "individually (Odds/Reject)")
                 skipped.append(pid)
                 continue
-            tiers = [TIER_REGIONAL]        # single-member families have no stored edges
-            fam = {"format": "dupe-analyzer.family", "version": 1, "id": fid,
-                   "created": _now(), "root": str(dupe_root), "authored": False,
-                   "source": SOURCE_V2, "engine_schema": SCHEMA_VERSION,
-                   "library_matches": sum(1 for m in members if m.get("library_match")),
-                   "tiers": tiers, "members": members, "edges": [],
-                   "separated_from": pid}
-            path.write_text(json.dumps(fam, indent=1))
+            tiers = sorted({e["tier"] for e in edges if e.get("tier")})
+            if not tiers:                  # single-member family
+                tiers = [TIER_REGIONAL]
+            fam = {**prop, "id": pid, "source": SOURCE_V2,
+                   "tiers": tiers, "members": members, "edges": edges,
+                   "library_matches": sum(
+                       1 for m in members if m.get("library_match")),
+                   # declined pairing, recorded on the family: this
+                   # staging set was proposed into target_id and
+                   # Alexander ruled keep-together instead. Re-proposal
+                   # needs no new mechanism — kept members are
+                   # ledger-barred from re-pooling and claimed by
+                   # this family file (pinned by tests).
+                   "separated_from": target_id}
+            fam.pop("proposed_merge", None)
+            (families_dir / f"{pid}.json").write_text(
+                json.dumps(fam, indent=1))
             if idx is None:
                 idx = _read_index(dupe_data)
-            idx["families"].append({
-                "id": fid, "size": len(members), "tiers": tiers,
-                "first_member": members[0].get("path", ""), "authored": False,
-                "source": SOURCE_V2, "library_matches": fam["library_matches"]})
-            done.append(fid)
-            separated_map[pid] = fid
+            row = {"id": pid, "size": len(members), "tiers": tiers,
+                   "first_member": members[0].get("path", ""),
+                   "authored": False, "source": SOURCE_V2,
+                   "library_matches": fam["library_matches"]}
+            _replace_index_row(idx, pid, [row])
+            separated_map[pid] = pid
             continue
         if action != "merge":
             continue
@@ -1444,4 +1536,5 @@ def apply_decisions(dupe_root: Path, dupe_data: Path, decisions: dict[str, str])
         _write_index(dupe_data, idx)
     return {"merged": done, "skipped": skipped, "dead_dropped": dead_dropped,
             "merged_map": merged_map, "separated_map": separated_map,
-            "separated": list(separated_map.values())}
+            "separated": list(separated_map.values()),
+            "separate_blocked": separate_blocked}
