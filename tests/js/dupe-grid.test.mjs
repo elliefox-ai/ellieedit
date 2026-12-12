@@ -74,7 +74,7 @@ test('dupe-view review keymap/action retired', () => {
 // ── grid surface wiring ──
 pin("ov.id = 'ss-grid';", 'grid overlay');
 pin("gridBtn.id = 'ss-zoom-grid';", 'rail Grid toggle');
-pin("['odds', '◑ Odds', 'tap toggles Odds — not a duplicate (Q)']",
+pin("['odds', '◑ Odds', 'tap toggles Odds — never pair again: barred from future scans (Q)']",
   'Odds tap-action mode');
 pin("['meld', '⑂ Meld', 'multi-select 1–8 to blend in FaceCycle']",
   'meld-select mode in grid');

@@ -52,18 +52,18 @@ test('all thumbnails on the card, honest +N beyond the preview cap', () => {
     'strip wraps in mode');
 });
 
-test('guardrails: unresolved non-proposal only; mode off in Committed/Proposals', () => {
+test('guardrails: mass-resolve unresolved non-proposal only; select mode also runs in Committed (2026-12-12)', () => {
   pin("return filter !== 'resolved' && filter !== 'proposals';",
     'mode disabled in committed/proposals');
   pin("return massMode && f.state === 'unresolved' && !f.proposed_merge;",
     'card eligibility');
-  pin('if (!massFilterEligible()) massMode = false;', 'filter change exits mode');
+  pin('if (!selectFilterEligible()) massMode = false;', 'filter change exits mode');
 });
 
 test('submit confirms with a count, one bulk POST, stays in mode', () => {
   pin('`Mark ${ids.length} ${noun} Odd?`', 'odds confirm text');
   pin('`Approve ${ids.length} ${noun}?`', 'approve confirm text');
-  pin('Odds-ruled images never re-pool in future scans.', 'odds warning');
+  pin('Odds = never pair again. Odds-ruled images never ', 'odds warning says never pair again');
   pin("const data = await api('/bulk-resolve', {", 'bulk endpoint');
   pin('body: JSON.stringify({ family_ids: ids, verdict }),', 'bulk body shape');
   pin('massSel = new Set(failed.map(x => x.id));',

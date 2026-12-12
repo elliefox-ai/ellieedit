@@ -73,8 +73,8 @@ test('tier change clears mass selection and refetches', () => {
 test('listing URL threads tier + judgeable; cache keyed by scope', () => {
   pin("`&proposals=${q.proposals || 0}&tier=${q.tier || ''}`",
     'tier param in familiesUrl');
-  pin("`&judgeable=${q.judgeable || 0}`", 'judgeable param in familiesUrl');
-  pin('return listCacheKey(filter, tierFilter, massMode);',
+  pin("`&judgeable=${q.judgeable || 0}&verdict=${q.verdict || ''}`", 'judgeable+verdict params in familiesUrl');
+  pin("massMode && filter !== 'resolved', verdictFilter);",
     'composite cache scope');
   pin('const cached = listCache.get(cacheScope());',
     'cache read by scope');

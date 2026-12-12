@@ -56,7 +56,7 @@ test('odds chip/dot paint via DRAFT_CLASSES + CSS classes', () => {
 });
 
 test('legends surface Q wherever A/D/F appear', () => {
-  pin("['Q', 'odds — not a duplicate'],", 'review legend');
+  pin("['Q', 'odds — never pair again'],", 'review legend');
   pin("['A / F / Q / D', 'keep / reject / odds / defer focused'],",
     'grid legend');
 });

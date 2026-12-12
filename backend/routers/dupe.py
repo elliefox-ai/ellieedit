@@ -536,7 +536,20 @@ def _apply_verdict_entry(out: dict, e: dict) -> None:
     the _verdicts parse and the append cache-priming below so the two
     can never disagree on tombstone semantics."""
     fam = e["family"]
-    if (e.get("death_row_dismissed") and not e.get("members")
+    if e.get("signal") == "release" and fam in out:
+        # Odds release (2026-12-12): the entry names ONLY the released
+        # members ({path: "released"}); it must not replace the family's
+        # verdict map wholesale or a mixed kept+odds family would lose
+        # its kept ruling from every latest-wins reader (detail, death
+        # row, proposal decisions). Fold: released members read
+        # "released", every other verdict stands. dupe_calibrate
+        # mirrors this fold.
+        prev = out[fam]
+        out[fam] = {**prev,
+                    "members": {**(prev.get("members") or {}),
+                                **(e.get("members") or {})},
+                    "signal": "release"}
+    elif (e.get("death_row_dismissed") and not e.get("members")
             and fam in out):
         # Dismissal tombstone (Task 4): carries NO verdict map, so it
         # must not replace the real latest verdict — it only flags it.
@@ -612,7 +625,10 @@ def _family_state(fid: str, verdicts: dict | None = None) -> str:
         # deferral is a note, not a decision; an empty map is a re-open
         # draft entry (Task 4) — the family is back in the review queue
         return "unresolved"
-    decided = [x for x in members.values() if x != "odds"]
+    # "released" (2026-12-12 Odds un-bar) is like odds: not a decision.
+    # A deferred+released family is still in review; an all-released
+    # family (file retired by the release) reads resolved, never queued.
+    decided = [x for x in members.values() if x not in ("odds", "released")]
     if not decided:
         return "resolved"
     if all(x == "deferred" for x in decided):
@@ -1256,11 +1272,27 @@ def _strongest_tier(tiers) -> str | None:
     return best
 
 
+# Verdict filter (2026-12-12 family view): Committed-view chips
+# Kept / Rejected / Odds / Melded. RULE (pinned): a family matches a
+# verdict chip when ANY member of its latest ledger entry carries that
+# verdict — a mixed kept+odds family appears under both Kept and Odds,
+# and verdict_counts overlap the same way (calibration's family-level
+# attribution). All-odds mass batches are the common case; any-member
+# is what makes mixed families findable for a partial Odds release.
+VERDICT_CATEGORIES = ("kept", "rejected", "odds", "melded")
+
+
+def _verdict_set(verdicts: dict, fid: str) -> set[str]:
+    return {v for v in (verdicts.get(fid, {}).get("members") or {}).values()
+            if v in VERDICT_CATEGORIES}
+
+
 @router.get("/families")
 def families(state: str = "unresolved", cursor: str = "",
              offset: int = 0, limit: int = 0,
              include_archived: int = 0, source: str = "",
-             proposals: int = 0, tier: str = "", judgeable: int = 0):
+             proposals: int = 0, tier: str = "", judgeable: int = 0,
+             verdict: str = ""):
     if state == "committed":
         state = "resolved"   # lifecycle-view name for the same ledger state
     if state not in ("unresolved", "resolved", "all"):
@@ -1269,6 +1301,9 @@ def families(state: str = "unresolved", cursor: str = "",
     if tier and tier not in TIER_CATEGORIES:
         raise HTTPException(
             400, "tier must be exact|near-identical|regional|style")
+    if verdict and verdict not in VERDICT_CATEGORIES:
+        raise HTTPException(
+            400, "verdict must be kept|rejected|odds|melded")
     idx = _index()
     verdicts = _verdicts()
     rows = []
@@ -1289,6 +1324,14 @@ def families(state: str = "unresolved", cursor: str = "",
             # reference chip (reference only — never a member).
             "source": f.get("source", ""),
             "library_matches": f.get("library_matches", 0),
+            # latest-entry verdict tallies (2026-12-12 family view):
+            # card chips + bulk-release eligibility (odds count > 0)
+            # without a family-file read per card
+            "verdict_counts": {
+                v: sum(1 for x in
+                       (verdicts.get(f["id"], {}).get("members")
+                        or {}).values() if x == v)
+                for v in VERDICT_CATEGORIES},
             # inc.3: v2 membership proposal pointer (index row only, O(1))
             "proposed_merge": f.get("proposed_merge"),
             # Signal-conflict flag (2026-10-08d): the latest verdict SPLITS
@@ -1361,6 +1404,10 @@ def families(state: str = "unresolved", cursor: str = "",
     if judgeable:
         rows = [r for r in rows
                 if r["state"] == "unresolved" and not r.get("proposed_merge")]
+    # Verdict filter (2026-12-12): any-member rule (see
+    # VERDICT_CATEGORIES), before pagination like tier.
+    if verdict:
+        rows = [r for r in rows if r["verdict_counts"].get(verdict)]
     matched = len(rows)
     start = 0
     if cursor:
@@ -1387,31 +1434,44 @@ def families(state: str = "unresolved", cursor: str = "",
     for r in page:
         r["members"] = _family_preview(r["id"])
     next_cursor = page[-1]["id"] if page and start + size < len(rows) else None
-    # Scoped tallies (2026-12-11 tier/judgeable): total counts families
-    # matching the narrowings (source/proposals/tier/judgeable) across
-    # states, as before; counts are per-state scoped by source+tier so
-    # pill badges describe the loaded scope; tier_counts partitions the
-    # chip scope (state+source+proposals+judgeable) by strongest tier
-    # for chip labels. matched (above) is the exact row denominator.
+    # Scoped tallies (2026-12-11 tier/judgeable; verdict 2026-12-12):
+    # total counts families matching the narrowings
+    # (source/proposals/tier/judgeable/verdict) across states, as
+    # before; counts are per-state scoped by source+tier+verdict so
+    # pill badges describe the loaded scope; tier_counts partitions
+    # the chip scope (state+source+proposals+judgeable+verdict) by
+    # strongest tier for chip labels; verdict_counts tallies the
+    # mirror scope (state+source+proposals+judgeable+tier) per
+    # verdict, any-member so buckets overlap, plus "all" = the scope
+    # size for the All chip. matched (above) is the exact denominator.
     total_all = 0
     counts = {"unresolved": 0, "resolved": 0}
     tier_counts = {c: 0 for c in TIER_CATEGORIES}
     tier_counts["other"] = 0
+    verdict_counts = {c: 0 for c in VERDICT_CATEGORIES}
+    verdict_counts["all"] = 0
     for f in idx["families"]:
         if source and f.get("source", "") != source:
             continue
         st = _family_state(f["id"], verdicts)
         strongest = _strongest_tier(f.get("tiers", []))
-        if not tier or strongest == tier:
+        vset = _verdict_set(verdicts, f["id"])
+        tier_ok = not tier or strongest == tier
+        verdict_ok = not verdict or verdict in vset
+        if tier_ok and verdict_ok:
             counts[st] += 1
         if proposals and not f.get("proposed_merge"):
             continue
         if judgeable and (st != "unresolved" or f.get("proposed_merge")):
             continue
-        if not tier or strongest == tier:
+        if tier_ok and verdict_ok:
             total_all += 1
-        if state == "all" or st == state:
+        if (state == "all" or st == state) and verdict_ok:
             tier_counts[strongest or "other"] += 1
+        if (state == "all" or st == state) and tier_ok:
+            verdict_counts["all"] += 1
+            for v in vset:
+                verdict_counts[v] += 1
     # Cache key (2026-10-08n): index+ledger mtimes. Clients hold the listing
     # in memory keyed by this and skip the refetch on tab return when both
     # are unchanged (same key /status exposes).
@@ -1425,7 +1485,8 @@ def families(state: str = "unresolved", cursor: str = "",
         key = f"{idx_mt}:0.0"
     return {"items": page, "next_cursor": next_cursor,
             "counts": counts, "total": total_all, "matched": matched,
-            "tier_counts": tier_counts, "key": key,
+            "tier_counts": tier_counts, "verdict_counts": verdict_counts,
+            "key": key,
             "rehydrated": rehydrated, "archived_hidden": archived_hidden}
 
 
@@ -2023,6 +2084,1000 @@ def bulk_resolve(body: BulkResolveBody):
     _append_ledger(entries)
     return {"ok": True, "verdict": body.verdict,
             "resolved": resolved, "failed": failed}
+
+
+# Odds release (2026-12-12 family view): the un-bar. Odds means
+# "never pair again" — members are ledger-barred from every future
+# scan (dupe_scan.ledger_barring) and claimed by their family file.
+# Alexander marked families Odd reading it as "separate this pairing",
+# so release must exist and be bulk-able. Semantics (pinned):
+#   * ledger: one append-only entry per family,
+#     {"ts","family","members":{path:"released"},"signal":"release"}.
+#     The fold (ledger_barring + _apply_verdict_entry + calibrate)
+#     cancels ONLY odds barring; kept/rejected/melded claims on the
+#     same file stand, and a later decision re-bars.
+#   * materialisation: released members leave the family file, so
+#     family_member_paths no longer claims them and the next scan
+#     re-pools them. An all-odds family retires whole (file + index
+#     row removed — the dissolved family). A mixed family keeps its
+#     remaining members in place under the same id (edges remapped,
+#     index row updated; a single remaining member stays as a
+#     singleton family rather than stranding a kept claim).
+#   * eligibility: the family's latest entry must carry >=1 odds
+#     member still in the family file. Anything else is reported
+#     per-family, never silently skipped.
+BULK_RELEASE_MAX = 200
+
+
+def _release_one(fid: str, verdicts: dict, idx: dict, ts: str):
+    """Release one family's odds members. Mutates idx (caller writes
+    it back once) and the family file; returns (detail, ledger_entry)
+    or (None, reason)."""
+    from backend import cluster_engine as ce
+    try:
+        fam = _load_family(fid)
+    except HTTPException as e:
+        return None, str(e.detail)
+    latest = (verdicts.get(fid, {}).get("members") or {})
+    members = [m for m in fam.get("members", []) if isinstance(m, dict)]
+    odds_idx = {i for i, m in enumerate(members)
+                if latest.get(str(m.get("path", "")).replace("\\", "/"))
+                == "odds"}
+    if not odds_idx:
+        return None, "no odds-ruled members to release"
+    odds_paths = [str(members[i]["path"]).replace("\\", "/")
+                  for i in sorted(odds_idx)]
+    keep_idx = set(range(len(members))) - odds_idx
+    remaining, edges = ce._prune_members(
+        members, fam.get("edges") or [], keep_idx)
+    retired = not remaining
+    if retired:
+        try:
+            _family_path(fid).unlink()
+        except OSError:
+            pass
+        ce._replace_index_row(idx, fid, [])
+    else:
+        tiers = sorted({e["tier"] for e in edges if e.get("tier")})
+        fam = {**fam, "members": remaining, "edges": edges,
+               "tiers": tiers,
+               "library_matches": sum(
+                   1 for m in remaining if m.get("library_match")),
+               "released_members": list(
+                   fam.get("released_members") or []) + odds_paths}
+        (DUPE_DATA / "families" / f"{fid}.json").write_text(
+            json.dumps(fam, indent=1))
+        row = {"id": fid, "size": len(remaining), "tiers": tiers,
+               "first_member": remaining[0].get("path", ""),
+               "authored": fam.get("authored", False),
+               "source": fam.get("source", ""),
+               "library_matches": fam["library_matches"]}
+        if fam.get("proposed_merge"):
+            pm = fam["proposed_merge"]
+            row["proposed_merge"] = {
+                "family_id": pm.get("family_id"),
+                "distance": pm.get("distance")}
+        ce._replace_index_row(idx, fid, [row])
+    entry = {"ts": ts, "family": fid,
+             "members": {p: "released" for p in odds_paths},
+             "signal": "release",
+             "note": "odds released — members may re-pool"}
+    detail = {"id": fid, "members": odds_paths, "retired": retired,
+              "remaining": len(remaining)}
+    return detail, entry
+
+
+class BulkReleaseBody(BaseModel):
+    family_ids: list[str]
+
+
+@router.post("/bulk-release")
+def bulk_release(body: BulkReleaseBody):
+    """Bulk Odds release over selected committed families. Mirrors
+    bulk-resolve: dedupe preserving order, per-family
+    released/failed reporting, one ledger append, one index write."""
+    if not body.family_ids:
+        raise HTTPException(400, "empty family list")
+    if len(body.family_ids) > BULK_RELEASE_MAX:
+        raise HTTPException(
+            400, f"too many families (max {BULK_RELEASE_MAX} per submit)")
+    from backend import cluster_engine as ce
+    idx = copy.deepcopy(_index())
+    idx_ids = {f["id"] for f in idx["families"]}
+    verdicts = _verdicts()
+    seen: set[str] = set()
+    ordered = [fid for fid in body.family_ids
+               if not (fid in seen or seen.add(fid))]
+    released: list[str] = []
+    details: dict[str, dict] = {}
+    failed: list[dict] = []
+    entries: list[dict] = []
+    ts = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    for fid in ordered:
+        if not FAMILY_ID_RE.match(fid):
+            failed.append({"id": fid, "reason": "bad family id"})
+            continue
+        if fid not in idx_ids:
+            failed.append({"id": fid, "reason": "unknown family"})
+            continue
+        detail, entry = _release_one(fid, verdicts, idx, ts)
+        if detail is None:
+            failed.append({"id": fid, "reason": entry})
+            continue
+        released.append(fid)
+        details[fid] = detail
+        entries.append(entry)
+    if released:
+        ce._write_index(DUPE_DATA, idx)
+    _append_ledger(entries)
+    return {"ok": True, "released": released, "details": details,
+            "failed": failed}
+
+
+@router.post("/families/{fid}/release")
+def release_family(fid: str):
+    """Single-family Odds release from the committed detail — same
+    core as bulk-release, 409 when nothing is releasable."""
+    from backend import cluster_engine as ce
+    idx = copy.deepcopy(_index())
+    if fid not in {f["id"] for f in idx["families"]}:
+        _load_family(fid)          # 400 bad id / 404 no file
+        raise HTTPException(404, "unknown family")
+    ts = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    detail, entry = _release_one(fid, _verdicts(), idx, ts)
+    if detail is None:
+        raise HTTPException(409, entry)
+    ce._write_index(DUPE_DATA, idx)
+    _append_ledger([entry])
+    return {"ok": True, **detail}
+
+
+class BulkReopenBody(BaseModel):
+    family_ids: list[str]
+
+
+@router.post("/bulk-reopen")
+def bulk_reopen(body: BulkReopenBody):
+    """Bulk re-open of committed families (family-view select bar):
+    one empty-map draft entry per family, exactly the single
+    /reopen shape, per-family reopened/failed reporting."""
+    if not body.family_ids:
+        raise HTTPException(400, "empty family list")
+    if len(body.family_ids) > BULK_RELEASE_MAX:
+        raise HTTPException(
+            400, f"too many families (max {BULK_RELEASE_MAX} per submit)")
+    idx_ids = {f["id"] for f in _index()["families"]}
+    verdicts = _verdicts()
+    seen: set[str] = set()
+    ordered = [fid for fid in body.family_ids
+               if not (fid in seen or seen.add(fid))]
+    reopened: list[str] = []
+    failed: list[dict] = []
+    entries: list[dict] = []
+    ts = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    for fid in ordered:
+        if not FAMILY_ID_RE.match(fid):
+            failed.append({"id": fid, "reason": "bad family id"})
+            continue
+        if fid not in idx_ids:
+            failed.append({"id": fid, "reason": "unknown family"})
+            continue
+        if _family_state(fid, verdicts) != "resolved":
+            failed.append({"id": fid, "reason": "family is not committed"})
+            continue
+        entries.append({"ts": ts, "family": fid, "members": {},
+                        "reopened": True})
+        reopened.append(fid)
+    _append_ledger(entries)
+    return {"ok": True, "reopened": reopened, "failed": failed}
+
+
+# ------------------------------------------------- find similar + linking
+# (2026-12-12) Nearest-neighbor search from one image across ALL
+# fingerprinted images — unclaimed pool, family members, and
+# Odds-barred included (his eye is the final resolution and corrects
+# Odds mistakes) — plus manual linking of the selection into a true
+# family. Universe = family members (hashes in the family JSONs)
+# merged with cache.db fingerprint rows (hashes + hashes_v2) by
+# resolved absolute path. Cache keys are "<label>:<rel>"; only labels
+# whose root is known here (dupe / gather / lib, or an absolute rel)
+# resolve to a path — gallery-folder and CLI rootN relative keys are
+# counted as unresolvable coverage, never guessed. Coverage limit is
+# stated in the response and the UI: only fingerprinted images are
+# searchable.
+#
+# Ranking (pinned): best-channel normalized proximity —
+#   score = min(dhash_hamming/64, phash63_hamming/63, (1-style_r)/2)
+# over the channels both sides carry; lower is nearer. The winning
+# channel + its raw distance ride each result, with all measured
+# channel distances alongside. Numpy-vectorized over the cached
+# universe arrays; badges are computed per request from the ledger.
+
+_similar_cache: tuple[tuple, dict] | None = None
+
+
+_resolved_root_cache: dict[str, str] = {}
+
+
+def _resolved_root(root: Path) -> str:
+    hit = _resolved_root_cache.get(str(root))
+    if hit is None:
+        hit = str(root.resolve())
+        _resolved_root_cache[str(root)] = hit
+    return hit
+
+
+def _lexical_abs(root: Path, rel: str) -> str:
+    """Root + rel without a filesystem resolve per row (100k-row
+    universe builds measured ~20s with Path.resolve() each; lexical
+    join is the same string for the symlink-free rels scans write).
+    Rels containing .. fall back to a real resolve."""
+    rel = rel.lstrip("/")
+    if ".." in rel.split("/"):
+        return str((root / rel).resolve())
+    return f"{_resolved_root(root)}/{rel}"
+
+
+def _cache_key_abs(key: str) -> str | None:
+    """cache.db key -> absolute path, or None when the label's root is
+    not knowable here (gallery-<bank>-<hash> folder scans, CLI rootN
+    relative keys). Absolute rels and label-less canonical rows
+    resolve as themselves / under the dupe root."""
+    from backend import dupe_scan as engine
+    key = str(key).replace("\\", "/")
+    if ":" in key:
+        label, rel = key.split(":", 1)
+        if Path(rel).is_absolute():
+            return rel
+        if label == "dupe":
+            return _lexical_abs(DUPE_ROOT, rel)
+        if label == "gather":
+            return _lexical_abs(Path(engine.DEFAULT_GATHER_ROOT), rel)
+        if label == "lib":
+            from .library import LIBRARY_ROOT
+            return _lexical_abs(LIBRARY_ROOT, rel)
+        return None
+    if Path(key).is_absolute():
+        return key
+    return _lexical_abs(DUPE_ROOT, key)
+
+
+def _stored_form(abs_path: str) -> str:
+    """Member-path form for an absolute path: dupe-relative inside the
+    dupe root, absolute elsewhere (the family-file convention).
+    Lexical prefix check — called per universe entry."""
+    root = _resolved_root(DUPE_ROOT)
+    if abs_path.startswith(root + "/"):
+        return abs_path[len(root) + 1:]
+    return abs_path
+
+
+def _similar_universe() -> dict:
+    """Fingerprinted-image universe, cached on (index, cache.db) file
+    keys. Entries merge by resolved absolute path; hashes_v2 rows add
+    phash63 + the coarse style signature family JSONs don't carry."""
+    global _similar_cache
+    import numpy as np
+    from backend import cluster_engine as ce
+    from .library import LIBRARY_ROOT as _lib_root
+    key = (str(DUPE_ROOT), str(DUPE_DATA), str(_lib_root),
+           _file_key(DUPE_DATA / "index.json"),
+           _file_key(DUPE_DATA / "cache.db"))
+    if _similar_cache and _similar_cache[0] == key:
+        return _similar_cache[1]
+    entries: dict[str, dict] = {}
+    member_of: dict[str, list[str]] = {}
+    fam_members: dict[str, list[dict]] = {}
+    proposal_fids: set[str] = set()
+
+    def entry(ap: str) -> dict:
+        return entries.setdefault(ap, {
+            "abs": ap, "stored": _stored_form(ap), "dhash": None,
+            "phash": None, "phash63": None, "coarse": None,
+            "root": None, "sources": set()})
+
+    try:
+        rows = _index()["families"]
+    except HTTPException:
+        rows = []
+    for row in rows:
+        fid = row.get("id")
+        try:
+            fam = json.loads(
+                (DUPE_DATA / "families" / f"{fid}.json").read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        members = [m for m in fam.get("members", [])
+                   if isinstance(m, dict) and m.get("path")]
+        fam_members[fid] = members
+        if fam.get("proposed_merge") or row.get("proposed_merge"):
+            proposal_fids.add(fid)
+        for m in members:
+            ap = ce._abs_of(m, DUPE_ROOT)
+            if not ap:
+                continue
+            member_of.setdefault(ap, [])
+            if fid not in member_of[ap]:
+                member_of[ap].append(fid)
+            e = entry(ap)
+            e["stored"] = str(m["path"]).replace("\\", "/")
+            e["sources"].add("family")
+            if m.get("root"):
+                e["root"] = m["root"]
+            for field in ("dhash", "phash", "phash63"):
+                v = ce._hex_int(m.get(field))
+                if v is not None and e[field] is None:
+                    e[field] = v
+    cache_rows = 0
+    unresolvable = 0
+    db = DUPE_DATA / "cache.db"
+    if db.is_file():
+        import sqlite3
+        try:
+            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+            try:
+                tables = {r[0] for r in con.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'")}
+                from backend import dupe_scan as engine
+                if "hashes" in tables:
+                    for k, dh, ph in con.execute(
+                            "SELECT path, dhash, phash FROM hashes"):
+                        cache_rows += 1
+                        ap = _cache_key_abs(k)
+                        if ap is None:
+                            unresolvable += 1
+                            continue
+                        e = entry(ap)
+                        e["sources"].add("cache")
+                        if dh is not None and e["dhash"] is None:
+                            e["dhash"] = engine._from_s64(dh)
+                        if ph is not None and e["phash"] is None:
+                            e["phash"] = engine._from_s64(ph)
+                if "hashes_v2" in tables:
+                    for k, dh, ph, p63, coarse, schema in con.execute(
+                            "SELECT path, dhash, phash, phash63, coarse,"
+                            " schema FROM hashes_v2"):
+                        if schema != ce.SCHEMA_VERSION:
+                            continue      # retired rows prove nothing
+                        cache_rows += 1
+                        ap = _cache_key_abs(k)
+                        if ap is None:
+                            unresolvable += 1
+                            continue
+                        e = entry(ap)
+                        e["sources"].add("cache_v2")
+                        if dh is not None and e["dhash"] is None:
+                            e["dhash"] = engine._from_s64(dh)
+                        if ph is not None and e["phash"] is None:
+                            e["phash"] = engine._from_s64(ph)
+                        if p63 is not None and e["phash63"] is None:
+                            e["phash63"] = int(p63)
+                        if coarse and len(coarse) == ce.COARSE_DIM * 4 \
+                                and e["coarse"] is None:
+                            e["coarse"] = np.frombuffer(
+                                coarse, dtype=np.float32).copy()
+            finally:
+                con.close()
+        except Exception as e:            # a sick cache never kills search
+            log.warning("similar: cache.db unreadable: %s", e)
+    # only entries with a dhash can be ranked on the universal channel
+    usable = [e for e in entries.values() if e["dhash"] is not None]
+    usable.sort(key=lambda e: e["abs"])
+    n = len(usable)
+    universe = {
+        "entries": usable,
+        "by_abs": {e["abs"]: i for i, e in enumerate(usable)},
+        "member_of": member_of,
+        "fam_members": fam_members,
+        "proposal_fids": proposal_fids,
+        "dh": np.array([e["dhash"] for e in usable], dtype=np.uint64),
+        "p63": np.array([e["phash63"] or 0 for e in usable],
+                        dtype=np.uint64),
+        "has_p63": np.array([e["phash63"] is not None for e in usable]),
+        "coarse": (np.array([e["coarse"] if e["coarse"] is not None
+                             else np.zeros(ce.COARSE_DIM, np.float32)
+                             for e in usable], dtype=np.float32)
+                   if n else np.zeros((0, ce.COARSE_DIM), np.float32)),
+        "has_coarse": np.array([e["coarse"] is not None
+                                for e in usable]),
+        "coverage": {
+            "indexed": n,
+            "family_members": sum(len(v) for v in member_of.values()),
+            "cache_rows": cache_rows,
+            "unresolvable_cache_rows": unresolvable,
+            "note": "only fingerprinted images are searchable "
+                    "(family members + scan fingerprint caches)",
+        },
+    }
+    _similar_cache = (key, universe)
+    return universe
+
+
+def _rank_neighbors(dh, p63, has_p63, coarse, has_coarse, q: dict,
+                    limit: int, exclude_idx: int = -1):
+    """Best-channel normalized proximity (see block comment), numpy
+    over the whole universe. Returns (indices, scores, dhash_dists,
+    phash63_dists, style_rs, channels) for the nearest `limit`."""
+    import numpy as np
+    from backend import cluster_engine as ce
+    n = len(dh)
+    if n == 0 or limit <= 0:
+        return [], [], [], [], [], []
+    dd = ce._popcount(np.asarray(dh, dtype=np.uint64)
+                      ^ np.uint64(q["dhash"]))
+    scores = dd.astype(np.float64) / 64.0
+    channels = np.zeros(n, dtype=np.int8)          # 0 dhash
+    pd = np.full(n, -1, dtype=np.int32)
+    if q.get("phash63") is not None:
+        pd = ce._popcount(np.asarray(p63, dtype=np.uint64)
+                          ^ np.uint64(q["phash63"]))
+        cand = np.where(has_p63, pd.astype(np.float64) / 63.0, np.inf)
+        better = cand < scores
+        scores = np.where(better, cand, scores)
+        channels = np.where(better, 1, channels)
+        pd = np.where(has_p63, pd, -1)
+    r = np.full(n, np.nan, dtype=np.float64)
+    if q.get("coarse") is not None:
+        r = (np.asarray(coarse, dtype=np.float32)
+             @ np.asarray(q["coarse"], dtype=np.float32)).astype(np.float64)
+        cand = np.where(has_coarse, (1.0 - np.clip(r, -1.0, 1.0)) / 2.0,
+                        np.inf)
+        better = cand < scores
+        scores = np.where(better, cand, scores)
+        channels = np.where(better, 2, channels)
+        r = np.where(has_coarse, r, np.nan)
+    if 0 <= exclude_idx < n:
+        scores = scores.copy()
+        scores[exclude_idx] = np.inf
+    k = min(limit, n)
+    order = np.argpartition(scores, k - 1)[:k] if k < n \
+        else np.arange(n)
+    order = order[np.argsort(scores[order], kind="stable")]
+    order = [int(i) for i in order if np.isfinite(scores[i])]
+    names = ("dhash", "phash63", "style")
+    return (order, [float(scores[i]) for i in order],
+            [int(dd[i]) for i in order], [int(pd[i]) for i in order],
+            [None if np.isnan(r[i]) else float(r[i]) for i in order],
+            [names[int(channels[i])] for i in order])
+
+
+def _pending_abs() -> set[str]:
+    """Pending-delete manifest keys as absolute paths (both the
+    gallery-relative and dupe-relative forms resolve)."""
+    out: set[str] = set()
+    try:
+        from .pending import _load
+        keys = list(_load().keys())
+    except Exception:
+        return out
+    for k in keys:
+        k = str(k).replace("\\", "/")
+        if Path(k).is_absolute():
+            out.add(str(Path(k).resolve()))
+            continue
+        out.add(str((DUPE_ROOT / k.lstrip("/")).resolve()))
+        try:
+            out.add(str((_gallery_mod.GALLERY_ROOT
+                         / k.lstrip("/")).resolve()))
+        except Exception:
+            pass
+    return out
+
+
+def _similar_badge(ap: str, stored: str, exists: bool, universe: dict,
+                   verdicts: dict, barring: dict, pending: set,
+                   library_lookup: dict) -> dict:
+    """Current-state badge + linkability for one search result.
+    Priority: rejected (pending-delete risk) > odds-barred > library
+    > in-family > claimed (kept/melded in a retired family) >
+    unclaimed. Guardrails: rejected and library images are shown for
+    the eye but never linkable — a rejected file may be deleted by
+    pending-confirm, and Library files are references, never members
+    (the library_match principle); proposal-family members are ruled
+    individually."""
+    from .library import LIBRARY_ROOT
+    fids = universe["member_of"].get(ap, [])
+    barred = barring.get(ap, set())
+    is_pending = ap in pending
+    try:
+        in_library = Path(ap).resolve().is_relative_to(
+            LIBRARY_ROOT.resolve())
+    except (OSError, ValueError):
+        in_library = False
+    if not in_library and not exists and stored in library_lookup:
+        in_library = True          # promoted; the dupe copy is gone
+    primary = fids[0] if fids else None
+    verdict = None
+    if primary:
+        verdict = (verdicts.get(primary, {}).get("members") or {}).get(
+            stored)
+    if "rejected" in barred or is_pending:
+        state = "rejected"
+    elif "odds" in barred:
+        state = "odds-barred"
+    elif in_library:
+        state = "library"
+    elif fids:
+        state = "in-family"
+    elif barred & {"kept", "melded"}:
+        state = "claimed"
+    else:
+        state = "unclaimed"
+    block = None
+    if not exists:
+        block = "file is missing on disk"
+    elif state == "rejected":
+        block = ("rejected / pending delete — the file may be deleted; "
+                 "un-reject it before linking")
+    elif in_library:
+        block = "in the Library — references only, never a member"
+    elif any(f in universe["proposal_fids"] for f in fids):
+        block = "member of a merge-proposal family — rule it there first"
+    return {
+        "state": state,
+        "family_id": primary,
+        "family_ids": fids,
+        "family_state": (_family_state(primary, verdicts)
+                         if primary else None),
+        "verdict": verdict,
+        "barred_by": sorted(barred),
+        "pending": is_pending,
+        "library": in_library,
+        "linkable": block is None,
+        "link_block_reason": block,
+    }
+
+
+@router.get("/similar")
+def similar(path: str, limit: int = 60):
+    """Nearest neighbors of one image across the fingerprinted
+    universe, Odds-barred included. The query image itself is
+    excluded; same-file entries dedupe by resolved path in the
+    universe merge. Dead files are dropped after an overfetch and
+    counted in coverage.dropped_missing."""
+    from backend import cluster_engine as ce
+    from backend import dupe_scan as engine
+    if limit < 1:
+        raise HTTPException(400, "limit must be >= 1")
+    limit = min(limit, 200)
+    universe = _similar_universe()
+    # query fingerprint: universe first, else hash the file itself
+    q_abs = None
+    try:
+        q_abs = str(jailed(path).resolve())
+    except HTTPException:
+        q_abs = _cache_key_abs(path) or str(Path(path).resolve()) \
+            if Path(path).is_absolute() else None
+    q = None
+    q_idx = -1
+    via = None
+    if q_abs and q_abs in universe["by_abs"]:
+        q_idx = universe["by_abs"][q_abs]
+        e = universe["entries"][q_idx]
+        q = {"dhash": e["dhash"], "phash": e["phash"],
+             "phash63": e["phash63"], "coarse": e["coarse"]}
+        via = "fingerprint cache"
+    else:
+        try:
+            p = jailed(path)
+        except HTTPException:
+            raise HTTPException(400, f"path escapes the dupe jail: {path}")
+        if not p.is_file():
+            raise HTTPException(
+                404, "query image is not fingerprinted and not on disk")
+        h = ce.hash_file_v2(p)
+        q = {"dhash": h["dhash"], "phash": h["phash"],
+             "phash63": int(h["phash63"]), "coarse": h["coarse"]}
+        q_abs = str(p.resolve())
+        via = "hashed on demand"
+    over = max(limit * 3, limit + 20)
+    idxs, scores, dds, pds, rs, channels = _rank_neighbors(
+        universe["dh"], universe["p63"], universe["has_p63"],
+        universe["coarse"], universe["has_coarse"], q, over,
+        exclude_idx=q_idx)
+    verdicts = _verdicts()
+    barring = engine.ledger_barring(LEDGER, DUPE_ROOT)
+    pending = _pending_abs()
+    library_lookup = _library_lookup()
+    results = []
+    dropped_missing = 0
+    for i, score, dd, pd, r, channel in zip(
+            idxs, scores, dds, pds, rs, channels):
+        if len(results) >= limit:
+            break
+        e = universe["entries"][i]
+        if e["abs"] == q_abs:
+            continue
+        exists = Path(e["abs"]).is_file()
+        if not exists:
+            dropped_missing += 1
+            continue
+        badge = _similar_badge(e["abs"], e["stored"], exists, universe,
+                               verdicts, barring, pending, library_lookup)
+        thumb = None
+        try:
+            p = jailed(e["stored"])
+            if p.is_file():
+                thumb = (f"/api/dupe/thumb?path="
+                         f"{quote(e['stored'], safe='')}")
+                st = p.stat()
+                thumb += f"&v={int(st.st_mtime)}-{st.st_size}"
+        except HTTPException:
+            thumb = None           # library/outside-jail: badge explains
+        distance = (dd if channel == "dhash"
+                    else pd if channel == "phash63"
+                    else round(r, 4))
+        results.append({
+            "path": e["stored"], "abs_path": e["abs"],
+            "name": Path(e["abs"]).name, "thumb": thumb,
+            "channel": channel, "distance": distance,
+            "score": round(score, 6),
+            "distances": {"dhash": dd,
+                          "phash63": pd if pd >= 0 else None,
+                          "style_r": round(r, 4) if r is not None else None},
+            "exists": exists, **badge,
+        })
+    return {
+        "query": {"path": path, "abs_path": q_abs,
+                  "fingerprinted_via": via},
+        "results": results,
+        "coverage": {**universe["coverage"],
+                     "dropped_missing": dropped_missing},
+    }
+
+
+class ManualLinkBody(BaseModel):
+    paths: list[str]
+    family_id: str = ""          # add to this family; "" = new family
+    anchor_path: str = ""        # edge anchor (usually the query image)
+    landing: str = "kept"        # kept (his eye judged) | queue
+
+
+def _manual_tier(dd, pd64, p63d, r) -> str:
+    """Tier for a manual edge from its measured distances; "manual"
+    when no hash tier credibly applies (the eye asserted it anyway)."""
+    from backend import cluster_engine as ce
+    from backend import dupe_scan as engine
+    if dd == 0 and pd64 == 0:
+        return "exact"
+    if dd is not None and pd64 is not None and dd <= engine.T1_DHASH \
+            and pd64 <= engine.T1_PHASH_MAX:
+        return "near-identical"
+    if (dd is not None and dd <= ce.DHASH_TOL) or \
+            (p63d is not None and p63d <= ce.PHASH63_TOL) or \
+            (dd is not None and pd64 is not None
+             and pd64 <= engine.T2_MIN and dd <= engine.T2_DHASH_MAX):
+        return "regional"
+    if r is not None and r >= ce.STYLE_MIN:
+        return "style"
+    return "manual"
+
+
+@router.post("/manual-link")
+def manual_link(body: ManualLinkBody):
+    """Manually link selected images into a true family (add to
+    family_id, or form a new family from the selection). Materialises
+    a NEW content-derived family id over the final member set (members
+    verbatim where they already were family members; manual edges
+    synthesised from measured distances, mode/signal "manual").
+    Source families lose pulled members (pruned in place; dissolving
+    under 2 per #66), the target family is superseded by the new id,
+    and ledger entries land on every side: implied Odds releases,
+    source manual-link entries, target superseded entry, and the new
+    family's landing entry (kept by default — his eye judged — or an
+    empty map sending it to the unresolved queue). Atomic validation:
+    any ineligible path blocks the whole link with reasons."""
+    from backend import cluster_engine as ce
+    from backend import dupe_scan as engine
+    if body.landing not in ("kept", "queue"):
+        raise HTTPException(400, "landing must be kept|queue")
+    if not body.paths:
+        raise HTTPException(400, "empty selection")
+    universe = _similar_universe()
+    verdicts = _verdicts()
+    barring = engine.ledger_barring(LEDGER, DUPE_ROOT)
+    pending = _pending_abs()
+    library_lookup = _library_lookup()
+    idx = copy.deepcopy(_index())
+    idx_ids = {f["id"] for f in idx["families"]}
+
+    target = None
+    target_members: list[dict] = []
+    if body.family_id:
+        if body.family_id not in idx_ids:
+            _load_family(body.family_id)      # 400/404 discipline
+            raise HTTPException(404, "unknown family")
+        target = _load_family(body.family_id)
+        if target.get("proposed_merge"):
+            raise HTTPException(
+                409, "proposal families are ruled individually")
+        target_members = [m for m in target.get("members", [])
+                          if isinstance(m, dict) and m.get("path")]
+    target_abs = {ce._abs_of(m, DUPE_ROOT) for m in target_members}
+
+    # resolve + dedupe the selection by resolved path
+    selected: list[dict] = []       # {abs, stored}
+    seen_abs: set[str] = set()
+    blocked: list[str] = []
+    skipped_already: list[str] = []
+    for raw in body.paths:
+        stored = str(raw).replace("\\", "/")
+        try:
+            ap = str(jailed(stored).resolve())
+        except HTTPException:
+            blocked.append(f"{stored} (escapes the dupe jail)")
+            continue
+        if ap in seen_abs:
+            continue               # same file via another path: dedupe
+        seen_abs.add(ap)
+        if ap in target_abs:
+            skipped_already.append(stored)
+            continue
+        exists = Path(ap).is_file()
+        badge = _similar_badge(ap, stored, exists, universe, verdicts,
+                               barring, pending, library_lookup)
+        if not badge["linkable"]:
+            blocked.append(f"{stored} ({badge['link_block_reason']})")
+            continue
+        selected.append({"abs": ap, "stored": stored})
+    if blocked:
+        raise HTTPException(
+            400, "manual link blocked: " + "; ".join(blocked))
+    if body.family_id and not selected:
+        raise HTTPException(
+            409, "every selected image is already in that family")
+    if not body.family_id and len(selected) < 2:
+        raise HTTPException(
+            400, "a new family needs at least 2 distinct images")
+
+    # member dicts: verbatim from a source family where possible
+    def member_dict(ap: str, stored: str) -> dict:
+        for fid in universe["member_of"].get(ap, []):
+            for m in universe["fam_members"].get(fid, []):
+                if ce._abs_of(m, DUPE_ROOT) == ap:
+                    return dict(m)
+        e = None
+        if ap in universe["by_abs"]:
+            e = universe["entries"][universe["by_abs"][ap]]
+        h = None
+        if e is None or e["dhash"] is None or e["phash"] is None:
+            h = ce.hash_file_v2(Path(ap))
+        st = Path(ap).stat()
+        dh = e["dhash"] if e and e["dhash"] is not None else h["dhash"]
+        ph = e["phash"] if e and e["phash"] is not None else h["phash"]
+        p63 = e["phash63"] if e else None
+        if p63 is None and h is not None:
+            p63 = int(h["phash63"])
+        out = {"path": stored, "abs_path": ap, "size": st.st_size,
+               "mtime": int(st.st_mtime), "dhash": engine.hex64(dh),
+               "phash": engine.hex64(ph),
+               "root": (e or {}).get("root") or "manual"}
+        if p63 is not None:
+            out["phash63"] = engine.hex64(p63)
+        return out
+
+    def fingerprint(ap: str) -> dict:
+        if ap in universe["by_abs"]:
+            e = universe["entries"][universe["by_abs"][ap]]
+            if e["dhash"] is not None:
+                return {"dhash": e["dhash"], "phash": e["phash"],
+                        "phash63": e["phash63"], "coarse": e["coarse"]}
+        h = ce.hash_file_v2(Path(ap))
+        return {"dhash": h["dhash"], "phash": h["phash"],
+                "phash63": int(h["phash63"]), "coarse": h["coarse"]}
+
+    final_members = [dict(m) for m in target_members] + \
+        [member_dict(s["abs"], s["stored"]) for s in selected]
+    final_abs = [ce._abs_of(m, DUPE_ROOT) for m in final_members]
+    new_fid = ce._family_id(final_abs)
+    if new_fid in idx_ids or \
+            (DUPE_DATA / "families" / f"{new_fid}.json").exists():
+        raise HTTPException(
+            409, f"that exact family already exists: {new_fid}")
+
+    # edges: target's own (positionalised) + manual edges to the anchor
+    edges: list[dict] = []
+    if target:
+        pos = {str(m["path"]).replace("\\", "/"): i
+               for i, m in enumerate(target_members)}
+        for e in target.get("edges") or []:
+            a, b = e.get("a"), e.get("b")
+            if isinstance(a, int) and isinstance(b, int) \
+                    and 0 <= a < len(target_members) \
+                    and 0 <= b < len(target_members):
+                edges.append(dict(e))
+            elif isinstance(a, str) and isinstance(b, str) \
+                    and a.replace("\\", "/") in pos \
+                    and b.replace("\\", "/") in pos:
+                edges.append({**e, "a": pos[a.replace("\\", "/")],
+                              "b": pos[b.replace("\\", "/")]})
+    anchor_idx = 0
+    if body.anchor_path:
+        try:
+            anchor_abs = str(jailed(
+                body.anchor_path.replace("\\", "/")).resolve())
+        except HTTPException:
+            anchor_abs = None
+        if anchor_abs in final_abs:
+            anchor_idx = final_abs.index(anchor_abs)
+    anchor_fp = fingerprint(final_abs[anchor_idx])
+    manual_edges = []
+    first_new = len(target_members)
+    for i in range(first_new if target else 0, len(final_members)):
+        if i == anchor_idx:
+            continue
+        fp = fingerprint(final_abs[i])
+        dd = engine.hamming(fp["dhash"], anchor_fp["dhash"])
+        pd64 = (engine.hamming(fp["phash"], anchor_fp["phash"])
+                if fp["phash"] is not None
+                and anchor_fp["phash"] is not None else None)
+        p63d = (bin(fp["phash63"] ^ anchor_fp["phash63"]).count("1")
+                if fp["phash63"] is not None
+                and anchor_fp["phash63"] is not None else None)
+        r = None
+        if fp["coarse"] is not None and anchor_fp["coarse"] is not None:
+            import numpy as np
+            r = float(np.asarray(fp["coarse"], dtype=np.float32)
+                      @ np.asarray(anchor_fp["coarse"], dtype=np.float32))
+        # winning channel by the search ranking rule
+        cands = [(dd / 64.0, "dhash", dd)]
+        if p63d is not None:
+            cands.append((p63d / 63.0, "phash63", p63d))
+        if r is not None:
+            cands.append(((1.0 - max(-1.0, min(1.0, r))) / 2.0,
+                          "style", round(r, 4)))
+        _score, channel, distance = min(cands)
+        edge = {"a": anchor_idx, "b": i,
+                "tier": _manual_tier(dd, pd64, p63d, r),
+                "mode": "manual", "channel": channel,
+                "distance": distance, "signal": "manual"}
+        manual_edges.append(edge)
+        edges.append(edge)
+    tiers = sorted({e["tier"] for e in edges if e.get("tier")})
+    if not tiers:
+        tiers = ["manual"]
+    ts = datetime.now(timezone.utc).astimezone().isoformat(
+        timespec="seconds")
+    fam = {"format": "dupe-analyzer.family", "version": 1,
+           "id": new_fid, "created": ts, "root": str(DUPE_ROOT),
+           "authored": True, "source": "manual-link",
+           "library_matches": sum(1 for m in final_members
+                                  if m.get("library_match")),
+           "tiers": tiers, "members": final_members, "edges": edges,
+           "manual_link": {"from_families": sorted({
+               f for s in selected
+               for f in universe["member_of"].get(s["abs"], [])}
+               | ({body.family_id} if body.family_id else set())),
+               "anchor": final_members[anchor_idx].get("path"),
+               "landing": body.landing}}
+    (DUPE_DATA / "families").mkdir(parents=True, exist_ok=True)
+    (DUPE_DATA / "families" / f"{new_fid}.json").write_text(
+        json.dumps(fam, indent=1))
+    new_row = {"id": new_fid, "size": len(final_members),
+               "tiers": tiers,
+               "first_member": final_members[0].get("path", ""),
+               "authored": True, "source": "manual-link",
+               "library_matches": fam["library_matches"]}
+    if body.family_id:
+        ce._replace_index_row(idx, body.family_id, [new_row])
+    else:
+        idx["families"].append(new_row)
+
+    entries: list[dict] = []
+    # implied Odds releases, recorded before the landing entry so the
+    # barring fold sees release-then-decision in that order
+    released_odds: list[str] = []
+    for m, ap in zip(final_members, final_abs):
+        if "odds" not in barring.get(ap, set()):
+            continue
+        stored = str(m["path"]).replace("\\", "/")
+        src_fid = next(
+            (f for f in universe["member_of"].get(ap, [])
+             if (verdicts.get(f, {}).get("members") or {}).get(stored)
+             == "odds"),
+            body.family_id or new_fid)
+        entries.append({"ts": ts, "family": src_fid,
+                        "members": {stored: "released"},
+                        "signal": "release",
+                        "note": "odds released by manual link"})
+        released_odds.append(stored)
+    # source families lose pulled members
+    pulled_by_source: dict[str, list[str]] = {}
+    for s in selected:
+        for fid in universe["member_of"].get(s["abs"], []):
+            if fid != body.family_id:
+                pulled_by_source.setdefault(fid, []).append(s["abs"])
+    source_report = []
+    for fid in sorted(pulled_by_source):
+        pulled = set(pulled_by_source[fid])
+        members = universe["fam_members"].get(fid, [])
+        keep_idx = {i for i, m in enumerate(members)
+                    if ce._abs_of(m, DUPE_ROOT) not in pulled}
+        remaining, kept_edges = ce._prune_members(
+            members, (_load_family(fid).get("edges") or []), keep_idx)
+        pulled_paths = [str(m["path"]).replace("\\", "/")
+                        for m in members
+                        if ce._abs_of(m, DUPE_ROOT) in pulled]
+        dissolved = len(remaining) < 2
+        if dissolved:
+            try:
+                _family_path(fid).unlink()
+            except OSError:
+                pass
+            ce._replace_index_row(idx, fid, [])
+            entries.append({
+                "ts": ts, "family": fid, "members": {},
+                "dissolved": True, "signal": "manual-link",
+                "manual_link": {"moved_to": new_fid,
+                                "members": pulled_paths},
+                "note": "members manually linked elsewhere; "
+                        "family dissolved under 2"})
+        else:
+            src_fam = _load_family(fid)
+            src_tiers = sorted({e["tier"] for e in kept_edges
+                                if e.get("tier")})
+            src_fam = {**src_fam, "members": remaining,
+                       "edges": kept_edges, "tiers": src_tiers,
+                       "library_matches": sum(
+                           1 for m in remaining
+                           if m.get("library_match"))}
+            (DUPE_DATA / "families" / f"{fid}.json").write_text(
+                json.dumps(src_fam, indent=1))
+            row = {"id": fid, "size": len(remaining),
+                   "tiers": src_tiers,
+                   "first_member": remaining[0].get("path", ""),
+                   "authored": src_fam.get("authored", False),
+                   "source": src_fam.get("source", ""),
+                   "library_matches": src_fam["library_matches"]}
+            if src_fam.get("proposed_merge"):
+                pm = src_fam["proposed_merge"]
+                row["proposed_merge"] = {
+                    "family_id": pm.get("family_id"),
+                    "distance": pm.get("distance")}
+            ce._replace_index_row(idx, fid, [row])
+            latest = dict(verdicts.get(fid, {}).get("members") or {})
+            for p in pulled_paths:
+                latest.pop(p, None)
+            entries.append({
+                "ts": ts, "family": fid, "members": latest,
+                "signal": "manual-link",
+                "manual_link": {"moved_to": new_fid,
+                                "members": pulled_paths},
+                "note": "members manually linked elsewhere"})
+        source_report.append({"id": fid, "remaining": len(remaining),
+                              "dissolved": dissolved,
+                              "pulled": pulled_paths})
+    # target superseded by the new content-derived id
+    if body.family_id:
+        try:
+            _family_path(body.family_id).unlink()
+        except OSError:
+            pass
+        entries.append({
+            "ts": ts, "family": body.family_id, "members": {},
+            "signal": "manual-link",
+            "manual_link": {"superseded_by": new_fid},
+            "note": "superseded by manual link"})
+    # landing entry on the new family
+    entries.append({
+        "ts": ts, "family": new_fid,
+        "members": ({str(m["path"]).replace("\\", "/"): "kept"
+                     for m in final_members}
+                    if body.landing == "kept" else {}),
+        "signal": "manual-link",
+        "manual_link": {"landing": body.landing,
+                        "anchor": final_members[anchor_idx].get("path")},
+        "note": "manually linked by eye"})
+    ce._write_index(DUPE_DATA, idx)
+    _append_ledger(entries)
+    return {"ok": True, "family_id": new_fid,
+            "size": len(final_members), "landing": body.landing,
+            "added": [s["stored"] for s in selected],
+            "skipped_already": skipped_already,
+            "released_odds": released_odds,
+            "source_families": source_report,
+            "manual_edges": manual_edges}
+
 
 
 def _apply_proposal(fid: str, fam: dict, move_into_family: bool) -> dict:

@@ -33,12 +33,18 @@ pin("back.textContent = origin === 'grid' ? '‹ back to grid' : '← Families';
 pin("rail.id = 'ss-rail';", 'rail exists');
 pin('rail.append(railMeta, twinChip, pickBtn, rejBtn, oddsBtn, deferBtn,',
   'verdicts in rail order Keep/Reject/Odds/Defer');
-pin('count, pinBtn, flipBtn, gridBtn, sourceBtn, noteBtn, noteRow,',
-  'rail carries count/Pin/Flip/Grid-toggle/📁/note');
-pin('...(pm ? [rulingBox] : []), commitNext);',
-  'proposal ruling + Commit & next in rail');
+pin('pinBtn, flipBtn, gridBtn, sourceBtn, noteBtn, noteRow,',
+  'rail carries Pin/Flip/Grid-toggle/📁/note');
+pin('...(pm ? [rulingBox] : []), commitWrap);',
+  'proposal ruling above commit wrap; commit last in rail');
 pin("commitNext.className = 'ee-btn primary rail-commit';",
-  'commit pinned to rail bottom');
+  'commit button in rail');
+pin('.ss-rail .rail-commit-wrap { position:sticky; bottom:-10px; z-index:5;',
+  'commit sticky at rail bottom, options scroll under it');
+pin('commitWrap.append(count, commitNext);',
+  'marked count rides with sticky commit');
+pin('.ss-rail .rail-commit-wrap { position:static; order:99;',
+  'narrow fold: commit wrap last row of bottom bar');
 pin('stage.append(img, pinImg, curBadge, pinBadge, prev, next, dots,',
   'stage holds image/badges/nav/dots only');
 absent('.ss-focus-tools', 'no floating tools on the picture');
