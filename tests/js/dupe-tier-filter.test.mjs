@@ -106,7 +106,10 @@ test('count line uses matched denominator when present', () => {
 
 test('source button: twin provenance + backend reason, never silent', () => {
   pin("(matched twin in Gallery bank)", 'twin provenance in title');
-  pin("sourceBtn.title = (src && src.reason) ||",
-    'disabled title uses backend reason');
-  pin('never a silent disabled state', 'diagnostics comment');
+  // 2026-12-12 redesign: unroutable hides the button; the backend
+  // reason surfaces in the ⋯ menu instead of a disabled title.
+  pin("sourceReason = (src && src.kind === 'library')",
+    'unroutable reason captured for the menu');
+  pin("n.id = 'ss-source-reason'", 'reason rendered in ⋯ menu');
+  pin("sourceBtn.style.display = 'none';", 'hidden when unroutable');
 });

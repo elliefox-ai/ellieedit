@@ -1,24 +1,14 @@
-// Dupe module — system-found near-dupe families (plan §9.1) with the
-// STACK-SPREAD family-detail view (2026-10-07y).
+// Dupe module — system-found near-dupe families (plan §9.1).
+// PANEL TAKEOVER REVIEW (2026-12-12 redesign): opening a family replaces
+// the listing panel — slim header (back / queue position / tier / member),
+// clipped stage + thumbnail strip, fixed verdict rail (verdicts never
+// float on the picture), ⋯ menu for secondary actions. Grid/Rows is the
+// mass-mark surface; spread/survey/sift/review-mode are retired.
 //
 // Verdicts, never writes: nothing here deletes. "Send rejected → Pending
 // Delete" feeds the existing Pending queue; /api/pending/confirm stays the
 // only destructive endpoint. Bottom-bar rule: destructive low, navigation top.
 //
-// STACK-SPREAD layout (touch-first, iPad PWA, no keyboard):
-//   status header  — family id, N/M, picked/rejected/unhandled, verdict dots,
-//                    DRAFT vs COMMITTED badge
-//   fan band       — small overlapping challenger cards; TAP = duel champion
-//   champion card  — BIG card, center. TAP = pick (→ strip, ordinal #N).
-//                    SWIPE DOWN (or Reject button ≥44pt) = reject → discard
-//                    row face-down. LONG-PRESS = menu (Meld / Defer remainder
-//                    / Reject remainder / full-size). ⤢ = full-size image.
-//   discard row    — face-down rejected cards; TAP = un-reject (reversible)
-//   picks strip    — bottom edge, ordered chips with ordinals; drag reorder,
-//                    TAP chip = un-pick
-//   survey / focus — pinch-out on the fan (or Survey button) → grid; tap a
-//                    grid cell → focus deck: one full-size image, swipe
-//                    prev/next, tap = pick, verdict dots.
 // Marks persist to the ledger as they are made (one verdict POST per mark,
 // cumulative map); Commit confirms the family + send-pending and advances.
 import { registerModule } from '../shell.js';
@@ -29,11 +19,14 @@ import { zoomMembers, orderBySimilarity, twinInfo, nextUnhandled,
          TIER_CHIPS, tierChipLabel, stragglerChips,
          proposalChip, proposalPanelHtml, groupByDate,
          stragglerProgressText, proposalResultText, PROPOSAL_MOVE_LABEL,
-         REVIEW_KEYMAP, REVIEW_HINT_TEXT, reviewAction, reviewStep,
-         nextReviewFocus, reviewProgressText,
+         gridStep, nextGridFocus, sessionProgressText, gridTapVerdict,
          FACECYCLE_TAG, acceptedMemberPaths, facecycleButtonState,
          pillLabels, facecycleTagSummary, VERDICT_CLICK_LABELS,
-         meldSaveCommitOwed } from './dupe-view.js';
+         meldSaveCommitOwed, queueOrder, captureQueueSnapshot,
+         nextQueueIndex, extendQueueSnapshot, queuePositionText,
+         restoreQueueFid, strongestTierFromEdges,
+         clampZoomScale, wheelZoomScale, zoomToward,
+         doubleTapZoomScale } from './dupe-view.js';
 
 const api = (p, opts) => fetch(`/api/dupe${p}`, opts).then(r => {
   if (!r.ok) return r.json().then(e => Promise.reject(new Error(e.detail || r.status)));
@@ -70,6 +63,74 @@ registerModule({
               padding:4px 12px; border-radius:14px; cursor:pointer; font-size:12px; }
       .pill.active { background:#5b4a8a; border-color:#7a6aaa; color:#fff; }
       .dupe-scroll { flex:1; overflow-y:auto; padding:12px; }
+      /* ── PANEL TAKEOVER (2026-12-12 redesign) ── opening a family
+         replaces the listing panel: pills/status/Load-more/bottom bar
+         leave the screen entirely (no live listing chrome during
+         review, no second back/commit). Desktop-first; the 900px
+         house breakpoint folds the rail into a bottom verdict bar so
+         a phone stays usable without taking desktop space. */
+      .dupe-wrap.takeover .dupe-top,
+      .dupe-wrap.takeover .dupe-bottom,
+      .dupe-wrap.takeover #dupe-mass-bar { display:none !important; }
+      .dupe-wrap.takeover .dupe-scroll { padding:0; overflow:hidden; }
+      .ss-review-head { display:flex; gap:8px; align-items:center;
+                        padding:6px 12px; border-bottom:1px solid #2a2a44;
+                        flex-shrink:0; font-size:12px; color:#8a8aaa; }
+      .ss-review-head .ee-btn { min-height:40px; }
+      .ss-review-main { flex:1; min-height:0; display:flex; }
+      .ss-stage-col { flex:1; min-width:0; min-height:0; display:flex;
+                      flex-direction:column; }
+      .ss-rail { width:232px; flex-shrink:0; display:flex;
+                 flex-direction:column; gap:8px; padding:10px;
+                 border-left:1px solid #2a2a44; overflow-y:auto;
+                 background:#12121f; }
+      .ss-rail .ee-btn { min-height:48px; text-align:left; }
+      .ss-rail .rail-meta { font-size:11px; color:#8a8aaa;
+                             overflow:hidden; text-overflow:ellipsis;
+                             white-space:nowrap; }
+      .ss-rail .rail-count { font-size:12px; color:#8a8aaa;
+                              text-align:center; padding:2px 0; }
+      .ss-reject { background:#3a1d1d; border-color:#6a2f2f; color:#e87a7a; font-size:15px; }
+      .ss-reject:hover:not(:disabled) { background:#5a2a2a; }
+      .ss-defer { background:#332c1a; border-color:#4a4a6c; color:#d4d4e0; font-size:15px; }
+      .ss-defer:hover:not(:disabled) { background:#4a4230; }
+      .ss-defer:disabled { opacity:.45; }
+      .ss-odds { background:#262038; border-color:#4a3a6c; color:#b9a8e8; font-size:15px; }
+      .ss-odds:hover:not(:disabled) { background:#382e52; }
+      .ss-odds:disabled { opacity:.45; }
+      .ss-rail .rail-commit { margin-top:auto; min-height:52px;
+                               text-align:center; font-size:15px; }
+      .ss-rail .rail-note-row { display:flex; }
+      .ss-rail .rail-note-row .dupe-note { min-width:0; width:100%;
+                                            min-height:44px; }
+      .ss-rail .rail-proposal { display:flex; flex-direction:column;
+                                 gap:6px; padding:8px; border:1px solid #5a4620;
+                                 border-radius:8px; background:#2a220f55; }
+      .ss-rail .rail-proposal .lbl { font-size:11px; color:#e8c37a;
+                                      font-weight:600; }
+      .ss-more-menu { position:absolute; z-index:50; right:8px; top:52px;
+                      background:#1d1d33; border:1px solid #4a4a6c;
+                      border-radius:10px; padding:6px; display:flex;
+                      flex-direction:column; gap:4px; min-width:250px;
+                      max-width:min(320px, 92vw);
+                      box-shadow:0 8px 30px rgba(0,0,0,0.6); }
+      .ss-more-menu .ee-btn { min-height:44px; text-align:left; }
+      .ss-more-menu .menu-row { display:flex; gap:4px; }
+      .ss-more-menu .menu-row .ee-btn { flex:1; text-align:center; }
+      .ss-more-menu .menu-note { font-size:11px; color:#8a8aaa;
+                                  padding:4px 8px; }
+      @media (max-width:900px) {
+        .ss-review-main { flex-direction:column; }
+        .ss-rail { width:auto; flex-direction:row; flex-wrap:wrap;
+                   border-left:none; border-top:1px solid #2a2a44;
+                   overflow:visible; padding:6px; gap:6px; }
+        .ss-rail .ee-btn { min-height:44px; flex:1 1 22%;
+                           text-align:center; }
+        .ss-rail .rail-meta, .ss-rail .rail-count { flex:1 1 100%; }
+        .ss-rail .rail-proposal { flex:1 1 100%; flex-direction:row;
+                                   flex-wrap:wrap; align-items:center; }
+        .ss-rail .rail-commit { margin-top:0; flex:1 1 100%; }
+      }
       .fam-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(340px,1fr)); gap:12px; }
       .fam-card { background:#161628; border:1px solid #2a2a44; border-radius:8px;
                   padding:10px; cursor:pointer; }
@@ -124,9 +185,6 @@ registerModule({
                     margin-top:6px; padding-top:6px; border-top:1px solid #2a2a44; }
       #ss-suggest .lbl { color:#7de08a; }
       #ss-suggest .ee-btn { font-size:11px; padding:8px 14px; min-height:40px; }
-      .sig-mini { position:absolute; top:2px; left:2px; background:#000000b0;
-                  border-radius:6px; padding:0 5px; font-size:9px; color:#b0b0d0; }
-      .sig-mini.reject { color:#e87a7a; } .sig-mini.keep { color:#7de08a; }
       .verdict-tag.melded { background:#1d2a3a; color:#7ab8e8; }
       .dupe-more { display:flex; justify-content:center; padding:12px; }
       .dupe-count { text-align:center; font-size:11px; color:#8a8aaa; padding:2px 0 8px; }
@@ -134,7 +192,7 @@ registerModule({
       .skel .fam-strip img { background:#22223a; }
       .rel-links a { color:#7ab8e8; cursor:pointer; text-decoration:underline; font-size:11px; }
 
-      /* ── STACK-SPREAD detail ─────────────────────────────────────── */
+      /* ── family detail (takeover review) ─────────────────────────── */
       .dupe-detail { display:none; flex-direction:column; height:100%;
                      min-height:0; overflow:hidden; position:relative; }
       .dupe-detail.open { display:flex; }
@@ -151,10 +209,6 @@ registerModule({
          the sibling rule needs !important to actually hide it in detail
          (Phase A, 2026-12-11: it pushed the count line below the fold). */
       .fam-list.open ~ .dupe-more { display:none !important; }
-      .ss-header { display:flex; gap:10px; align-items:center; flex-wrap:wrap;
-                   padding:8px 12px; border-bottom:1px solid #2a2a44; flex-shrink:0;
-                   font-size:12px; color:#8a8aaa; }
-      .ss-header .fam-id { color:#d4d4e0; }
       .ss-dots { display:flex; gap:3px; align-items:center; flex-wrap:wrap; }
       .ss-dot { width:11px; height:11px; border-radius:50%; background:#33334d;
                 border:1px solid #44445f; }
@@ -168,81 +222,11 @@ registerModule({
       .ss-badge.committed { background:#1d3a25; color:#7de08a; }
       .ss-badge.saved { background:#1d3a25; color:#7de08a; }
       .ss-badge.save-fail { background:#3a1d1d; color:#e87a7a; }
-      .ss-progress { font-weight:600; color:#b8b8d0; }
-      .ss-fan { flex:0 0 130px; min-height:0; display:flex; gap:6px; padding:8px 12px;
-                overflow-x:auto; overflow-y:auto; touch-action:pan-x pan-y; }
-      .ss-fan-card { flex:0 0 92px; width:92px; height:112px; background:#161628;
-                     border:1px solid #3a3a55; border-radius:8px; overflow:hidden;
-                     cursor:pointer; position:relative; }
-      .ss-fan-card img { width:100%; height:86px; object-fit:cover; background:#0f0f1a;
-                         display:block; pointer-events:none; }
-      .ss-fan-card .nm { font-size:9px; color:#8a8aaa; padding:2px 4px;
-                         white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-      .ss-fan-card.champion-shadow { display:none; } /* champion never in fan */
-      .ss-stage { flex:1; min-height:0; display:flex; align-items:center;
-                  justify-content:center; gap:16px; padding:8px 12px; }
-      .ss-champ { position:relative; height:100%; max-height:52vh; aspect-ratio:1;
-                  max-width:min(52vh, 100%); background:#0f0f1a; border:2px solid #5b4a8a;
-                  border-radius:12px; overflow:hidden; touch-action:none;
-                  cursor:grab; user-select:none; -webkit-user-select:none; }
-      .ss-champ img { width:100%; height:100%; object-fit:contain; display:block;
-                      pointer-events:none; }
-      .ss-champ .nm { position:absolute; left:0; right:0; bottom:0; font-size:10px;
-                      color:#d4d4e0; background:rgba(15,15,26,0.85); padding:4px 8px;
-                      pointer-events:none; white-space:nowrap; overflow:hidden;
-                      text-overflow:ellipsis; }
-      .ss-champ-tools { position:absolute; top:6px; right:6px; display:flex; gap:6px; }
-      .ss-tool { min-width:44px; min-height:44px; border-radius:10px; border:1px solid #4a4a6c;
-                 background:rgba(29,29,51,0.92); color:#d4d4e0; font-size:18px;
-                 cursor:pointer; touch-action:manipulation; }
-      .ss-side { display:flex; flex-direction:column; gap:10px; flex-shrink:0; }
-      .ss-side .ee-btn { min-height:44px; min-width:44px; }
-      .ss-reject { background:#3a1d1d; border-color:#6a2f2f; color:#e87a7a; font-size:15px; }
-      .ss-reject:hover:not(:disabled) { background:#5a2a2a; }
-      .ss-defer { background:#332c1a; border-color:#4a4a6c; color:#d4d4e0; font-size:15px; }
-      .ss-defer:hover:not(:disabled) { background:#4a4230; }
-      .ss-defer:disabled { opacity:.45; }
-      .ss-odds { background:#262038; border-color:#4a3a6c; color:#b9a8e8; font-size:15px; }
-      .ss-odds:hover:not(:disabled) { background:#382e52; }
-      .ss-odds:disabled { opacity:.45; }
-      .ss-gesture-hint { font-size:10px; color:#5a5a7a; text-align:center; max-width:150px; }
-      .ss-discard { flex:0 0 78px; display:flex; gap:6px; padding:6px 12px;
-                    overflow-x:auto; align-items:center; flex-shrink:0;
-                    border-top:1px solid #22223a; }
-      .ss-discard .lbl { font-size:10px; color:#5a5a7a; flex-shrink:0; }
-      .ss-dead { flex:0 0 60px; width:60px; height:60px; border-radius:8px; background:#191926;
-                 border:1px solid #4a2f2f; cursor:pointer; position:relative;
-                 background-image:repeating-linear-gradient(45deg,transparent,transparent 6px,rgba(138,47,47,0.12) 6px,rgba(138,47,47,0.12) 12px); }
-      .ss-dead img { width:100%; height:100%; object-fit:cover; opacity:0.18; filter:grayscale(1); }
-      .ss-strip { flex:0 0 84px; display:flex; gap:6px; padding:8px 12px; overflow-x:auto;
-                  align-items:center; flex-shrink:0; border-top:1px solid #2a2a44;
-                  background:#12121f; touch-action:pan-x; }
-      .ss-strip .lbl { font-size:10px; color:#5a5a7a; flex-shrink:0; }
-      .ss-pick-chip { flex:0 0 64px; width:64px; height:64px; border-radius:8px; overflow:hidden;
-                      position:relative; cursor:grab; border:2px solid #2f8a4f;
-                      touch-action:none; background:#0f0f1a; }
-      .ss-pick-chip img { width:100%; height:100%; object-fit:cover; pointer-events:none; }
-      .ss-pick-chip .ord { position:absolute; top:2px; left:2px; background:#2f8a4f;
-                           color:#fff; font-size:10px; font-weight:700; border-radius:6px;
-                           padding:0 5px; pointer-events:none; }
-      .ss-meld-chip { flex:0 0 auto; height:64px; display:flex; align-items:center; gap:4px;
-                      border:2px solid #2f5a8a; border-radius:8px; padding:4px 8px;
-                      background:#101a26; cursor:pointer; }
-      .ss-meld-chip img { width:48px; height:48px; object-fit:cover; border-radius:4px; }
-      .ss-empty-note { font-size:11px; color:#5a5a7a; }
-      .ss-bottom { display:flex; gap:8px; padding:8px 12px; border-top:1px solid #2a2a44;
-                   background:#12121f; flex-shrink:0; flex-wrap:wrap; align-items:center; }
-      .ss-bottom .danger { background:#3a1d1d; border-color:#6a2f2f; color:#e87a7a; }
-      .ss-bottom .danger:hover:not(:disabled) { background:#5a2a2a; }
       .dupe-note { flex:1; min-width:160px; background:#0f0f1a; color:#d4d4e0;
                    border:1px solid #2a2a44; border-radius:4px; padding:5px 8px; font-size:12px; }
       /* iPad thumb-reach (2026-10-08p): bottom-bar controls ≥44px tall */
       .dupe-bottom .ee-btn { min-height:44px; }
       .back { margin-right:auto; }
-      .ss-menu { position:absolute; z-index:30; background:#1d1d33; border:1px solid #4a4a6c;
-                 border-radius:10px; padding:6px; display:flex; flex-direction:column;
-                 gap:4px; min-width:230px; box-shadow:0 8px 30px rgba(0,0,0,0.6); }
-      .ss-menu .ee-btn { min-height:44px; text-align:left; }
       .ss-overlay { position:absolute; inset:0; z-index:40; background:#0c0c16;
                     display:flex; flex-direction:column; }
       /* Bug 5 (2026-11-24): the zoom overlay takes every touch gesture
@@ -250,13 +234,13 @@ registerModule({
          nav zones) must never reach the browser's page pinch-zoom, which
          shrinks the whole layout to thumbnail scale. The zoom overlay has
          no scrollable content, so touch-action:none is safe here; the
-         survey/sift overlays keep their own behavior. The stage image
+         grid overlay keeps its own behavior. The stage image
          gets its own contained pinch instead (see openZoom). */
       #ss-zoom { touch-action:none; }
       .ss-ov-top { display:flex; gap:8px; align-items:center; padding:8px 12px;
                    border-bottom:1px solid #2a2a44; flex-shrink:0; font-size:12px;
                    color:#8a8aaa; flex-wrap:wrap; }
-      .ss-survey-grid { flex:1; overflow:auto; padding:10px; display:grid;
+      .ss-grid-cells { flex:1; overflow:auto; padding:10px; display:grid;
                         grid-template-columns:repeat(auto-fill,minmax(120px,1fr));
                         gap:8px; align-content:start; }
       .ss-cell { background:#161628; border:2px solid #2a2a44; border-radius:8px;
@@ -302,8 +286,6 @@ registerModule({
       .zoom-empty-hint { color:#8a8aaa; font-size:13px; text-align:center;
                          padding:20px; }
       .ss-focus .dots .ss-dot { width:14px; height:14px; }
-      .ss-focus-tools { position:absolute; top:8px; right:8px; display:flex; gap:6px;
-                        z-index:6; }
       .ss-nav { position:absolute; top:0; bottom:0; width:64px; display:flex; align-items:center;
                 justify-content:center; font-size:26px; color:#8a8aaa; cursor:pointer;
                 background:transparent; border:none; min-width:44px; min-height:44px;
@@ -315,29 +297,36 @@ registerModule({
       .ss-committed .sum { font-size:12px; color:#8a8aaa; }
       .dupe-detail .err { color:#e87a7a; }
 
-      /* ── SIFT view (2026-10-08c) — keep-K-of-N inside the family detail.
-         Same draft model as the spread; entry/exit from the spread header. */
-      .ss-sift-grid { flex:1; overflow:auto; padding:10px; display:grid;
-                      grid-template-columns:repeat(auto-fill,minmax(120px,1fr));
-                      gap:8px; align-content:start; }
-      .ss-sift-grid .ss-cell { min-height:110px; }
+      /* ── GRID / ROWS (2026-12-12) — mass-mark surface. Rejected/odds
+         stay visible dimmed (sift's vanishing rejected retired). */
+      .ss-cell.dimmed img { opacity:0.45; filter:grayscale(0.6); }
       .ss-cell.keep { border-color:#2f8a4f; box-shadow:0 0 0 2px #2f8a4f; }
       .ss-cell .ord-badge { position:absolute; top:4px; left:4px; background:#2f8a4f;
                             color:#fff; font-size:11px; font-weight:700;
                             border-radius:6px; padding:1px 6px; pointer-events:none; }
-      .ss-cell .sift-rej { position:absolute; top:2px; right:2px; min-width:44px;
-                           min-height:44px; border-radius:8px; border:1px solid #6a2f2f;
-                           background:rgba(58,29,29,0.88); color:#e87a7a; font-size:16px;
-                           cursor:pointer; touch-action:manipulation; }
-      .ss-cell.reject .sift-rej { background:#8a2f2f; color:#fff; }
-      .ss-sift-bar { display:flex; gap:8px; align-items:center; padding:8px 12px;
-                     border-top:1px solid #2a2a44; background:#12121f; flex-shrink:0;
-                     flex-wrap:wrap; }
-      .ss-sift-bar .keep-count { font-size:13px; color:#7de08a; font-weight:600; }
-      .ss-sift-bar .ee-btn.sweep { background:#3a1d1d; border-color:#6a2f2f; color:#e87a7a;
-                                   min-height:44px; }
-      .ss-sift-bar .ee-btn.sweep:hover:not(:disabled) { background:#5a2a2a; }
-      .ss-sift-bar .note { font-size:10px; color:#5a5a7a; flex:1; min-width:140px; }
+      .ss-grid-rows { flex:1; overflow:auto; padding:8px 10px; }
+      .ss-row { display:flex; gap:10px; align-items:center; padding:6px 8px;
+        border:1px solid transparent; border-radius:10px; cursor:pointer;
+        background:transparent; }
+      .ss-row.kbd-focus { border-color:#d4d4e0; background:#1d1d33;
+        outline:2px solid #d4d4e0; }
+      .ss-row img { width:110px; height:110px; object-fit:contain;
+        border-radius:8px; background:#0c0c16; flex-shrink:0; }
+      .ss-row .nm { font-size:11px; color:#8a8aaa; overflow:hidden;
+        text-overflow:ellipsis; white-space:nowrap; flex:1; min-width:0; }
+      .ss-row .vtag { font-size:12px; font-weight:700; flex-shrink:0; }
+      .ss-row .vtag.pick { color:#7de08a; }
+      .ss-row .vtag.reject { color:#e87a7a; }
+      .ss-row .vtag.defer { color:#e8c37a; }
+      .ss-row .vtag.odds { color:#b9a8e8; }
+      .ss-row .vtag.meld { color:#7ab8e8; }
+      .row-verdicts { display:flex; gap:4px; flex-shrink:0; }
+      .row-verdict { min-width:44px; min-height:44px; font-size:15px; }
+      .row-verdict.active { background:#5b4a8a; border-color:#7a6aaa; color:#fff; }
+      #ss-grid-bar .note { font-size:10px; color:#5a5a7a; flex:1; min-width:140px; }
+      #ss-grid-bar .ee-btn.sweep { background:#3a1d1d; border-color:#6a2f2f;
+        color:#e87a7a; min-height:44px; }
+      #ss-grid-bar .ee-btn.sweep:hover:not(:disabled) { background:#5a2a2a; }
 
       /* twin loop (2026-10-08m): zoom badges — big CURRENT / PINNED #n
          overlays; the stage border goes amber while the pinned twin shows */
@@ -388,37 +377,6 @@ registerModule({
         .kbd-btn, .kbd-legend { display:none !important; }
       }
 
-      /* ── Review mode (keyboard-first batch review, 2026-12-09) ──
-         Desktop-keyboard-only flow: a vertical member stack, g/b/u marks
-         on the focused row, commit-and-advance keys. The hint bar and
-         review button are gated in JS on a fine-pointer check; the keys
-         themselves are keydown-only so touch behavior is untouched. */
-      .review-stack { flex:1; overflow:auto; padding:8px 10px; }
-      .review-row { display:flex; gap:10px; align-items:center; padding:6px 8px;
-        border:1px solid transparent; border-radius:10px; cursor:pointer; }
-      .review-row.kbd-focus { border-color:#d4d4e0; background:#1d1d33;
-        outline:2px solid #d4d4e0; }
-      .review-row img { width:110px; height:110px; object-fit:contain;
-        border-radius:8px; background:#0c0c16; flex-shrink:0; }
-      .review-row .nm { font-size:11px; color:#8a8aaa; overflow:hidden;
-        text-overflow:ellipsis; white-space:nowrap; }
-      .review-row .vtag { margin-left:auto; font-size:12px; font-weight:700;
-        flex-shrink:0; }
-      .review-row .vtag.kept { color:#7de08a; }
-      .review-row .vtag.rejected { color:#e87a7a; }
-      .review-row .vtag.deferred { color:#e8c37a; }
-      .review-row .vtag.odds { color:#b9a8e8; }
-      .review-hint { display:flex; flex-wrap:wrap; gap:4px 12px; padding:8px 12px;
-        border-top:1px solid #2a2a44; background:#12121f; flex-shrink:0;
-        font-size:11px; color:#8a8aaa; }
-      .review-hint b { color:#e8c37a; font-weight:600; margin-right:4px; }
-      .review-head { display:flex; gap:10px; align-items:center; padding:8px 12px;
-        border-bottom:1px solid #2a2a44; font-size:12px; color:#b8b8d0;
-        flex-shrink:0; flex-wrap:wrap; }
-      .review-head .sess { color:#9fd0ae; font-weight:600; }
-      @media (hover:none), (pointer:coarse) {
-        .review-hint { display:none !important; }
-      }
     </style>
     <div class="dupe-wrap">
       <div class="dupe-top">
@@ -459,11 +417,13 @@ registerModule({
         <input class="dupe-note" id="dupe-note" placeholder="note (optional)">
         <button class="ee-btn" id="dupe-facecycle" title="send the ACCEPTED members to FaceCycle">→ FaceCycle</button>
         <button class="ee-btn" id="dupe-facecycle-go" title="send the accepted members AND open them together in FaceCycle (default diff bar in place)">⇥ Send-and-go</button>
+        <span id="dupe-queue-pos" style="font-size:11px;color:#8a8aaa"></span>
         <button class="ee-btn primary" id="dupe-commit">Commit &amp; next family ›</button>
       </div>
     </div>`;
 
     const el = {
+      wrap: panel.querySelector('.dupe-wrap'),
       pills: [...panel.querySelectorAll('.dupe-top .pill')],
       status: panel.querySelector('#dupe-status'),
       list: panel.querySelector('#fam-list'),
@@ -476,6 +436,7 @@ registerModule({
       back: panel.querySelector('#dupe-back'),
       note: panel.querySelector('#dupe-note'),
       commit: panel.querySelector('#dupe-commit'),
+      queuePos: panel.querySelector('#dupe-queue-pos'),
       facecycle: panel.querySelector('#dupe-facecycle'),
       facecycleGo: panel.querySelector('#dupe-facecycle-go'),
       seg: [...panel.querySelectorAll('#dupe-viewseg .seg-btn')],
@@ -521,7 +482,6 @@ registerModule({
     // wipes an in-progress verdict when a family detail is open.
     const familyDrafts = new Map(); // family_id -> {verdicts, picks, melded}
     let draft = null;          // { verdicts:{path:v}, picks:[path], melded:[a,b]|null }
-    let championIdx = 0;       // index into current.members
     let committed = false;
     let commitSummary = null;
     // ── PER-MARK VERDICT PERSISTENCE (Bug 4, 2026-11-24) ──
@@ -558,7 +518,7 @@ registerModule({
       b.className = `badge dupe-save${saveState === 'failed' ? ' err' : ''}`;
       b.textContent = saveStateText();
       jobbar.appendChild(b);
-      // spread header badge (renderSpread rebuilds it; update in place too)
+      // rail save badge (rebuilt per review open; update in place too)
       const hb = el.detail.querySelector('#ss-save-badge');
       if (hb) {
         hb.textContent = saveStateText();
@@ -643,8 +603,8 @@ registerModule({
     // work-tags endpoint, so the family stays together when FaceCycle
     // handles it later. Unruled members are left behind. Clicking an
     // applied button removes the tag from the accepted members (toggle).
-    // Tag state is cached per family id and re-derived on every spread
-    // render — no fetch per mark.
+    // Tag state is cached per family id and re-derived on every review
+    // open — no fetch per mark.
     let fcTags = new Map();   // path -> tagged(bool), members of current family
     let fcFamily = null;      // family id the cache belongs to
     function facecycleState() {
@@ -666,17 +626,6 @@ registerModule({
                           ? `tag the ${st.selected} SELECTED images for FaceCycle`
                           : 'tag the ACCEPTED members for FaceCycle (rejected/unruled members stay untagged)'));
     }
-    function paintZoomFacecycle(st) {
-      // zoom mirror (2026-12-10): the zoom countLine carries its own copy
-      // of the send button; both paint from the same facecycleState().
-      const zb = el.detail && el.detail.querySelector('#ss-zoom-facecycle');
-      if (!zb) return;
-      if (!current || committed) { zb.style.display = 'none'; return; }
-      zb.style.display = '';
-      zb.textContent = st.label;
-      zb.disabled = st.disabled;
-      zb.title = facecycleTitle(st);
-    }
     function paintGoFacecycle(st) {
       // send-and-go mirror (2026-12-10): same shared state, visible LABEL
       // (tablet has no hover) — the go variant additionally navigates.
@@ -695,7 +644,6 @@ registerModule({
       el.facecycle.textContent = st.label;
       el.facecycle.disabled = st.disabled;
       el.facecycle.title = facecycleTitle(st);
-      paintZoomFacecycle(st);
       paintGoFacecycle(st);
     }
     // Committed-view indicator (2026-12-10): the send button hides on
@@ -756,7 +704,7 @@ registerModule({
         if (d.failed && d.failed.length)
           job(`could not tag: ${d.failed.join(', ')}`, 'err');
         // Send-and-go (2026-12-10): on a fresh tag (never on the untag
-        // toggle), hand the SAME set to FaceCycle through the survey-meld
+        // toggle), hand the SAME set to FaceCycle through the meld-select
         // handoff path — doMeldHandoff's exact event shape: activate the
         // tab first (the handoff listener ignores inactive panels), then
         // the multi-image payload with meld context so the default diff
@@ -804,13 +752,11 @@ registerModule({
       // advance) stays the deliberate gate so there's a moment to correct
       // anything before finalizing. The retired auto-commit is gone.
     }
-    let surveyFocus = 0;       // keyboard-highlighted cell index in survey grid
     // signal-conflict surfacing (2026-10-08d)
     let signals = null;        // /families/{id}/signals payload for current
     let sigSuggestion = null;  // shown suggestion (for once-only override log)
     let sigDismissed = false;  // suggestion dismissed this detail visit
-    let meldMode = false;      // survey multi-select for the FaceCycle meld
-    let meldSel = new Set();   // member paths chosen as merge candidates
+    let meldSel = new Set();   // grid meld-select: FaceCycle merge candidates
     let sigShownLogged = false;
     // TWIN-CLEARING LOOP (2026-10-08m): twin map for the current family
     // (path -> {twin, kind, dist}), rebuilt per detail render on the
@@ -818,143 +764,35 @@ registerModule({
     let twinMap = new Map();
     // families deferred this session — skipped by Commit & next (step 4)
     const deferredFamilies = new Set();
+    // QUEUE SNAPSHOT (2026-12-12): ordered ids of the listing scope a
+    // family was opened from + position in it. Commit & next advances
+    // to the NEXT family after that position (skip-ahead friendly)
+    // instead of refetching unresolved from the top. Invalidated by
+    // any filter/tier/mode/grouping change; mass mode never captures.
+    let queueSnap = null;
+    let pendingScrollFid = null;   // card to scroll back to on listing return
+    function queueScope() { return `${cacheScope()}|${viewMode}`; }
+    function paintQueuePos() {
+      const t = current ? queuePositionText(queueSnap) : '';
+      if (el.queuePos) el.queuePos.textContent = t;
+      const hq = el.detail.querySelector('#ss-review-queue');
+      if (hq) hq.textContent = t;
+    }
+    function captureQueue(fid) {
+      queueSnap = captureQueueSnapshot(
+        queueOrder(shownItems, viewMode), fid, {
+          scope: queueScope(),
+          cursor: exhausted ? '' : cursor,
+          matched: lastListData ? lastListData.matched : null,
+        });
+      paintQueuePos();
+    }
 
-    // ── REVIEW MODE (keyboard-first batch review, 2026-12-09) ──────────
-    // r toggles; g/b/u mark the focused member, j/k/arrows move focus,
-    // Enter/c commit-and-advance, d defer-rest-and-skip, D defer the
-    // focused member, Esc exits.
-    // Desktop-keyboard-only: all handling is keydown; the hint bar and
-    // the Review button render only on fine-pointer devices (touch keeps
-    // the existing tap/swipe flow untouched). Session counters live in
-    // this tab closure, so they survive family-to-family navigation.
-    let reviewMode = false;
-    let reviewFocus = 0;
+    // ── SESSION PROGRESS ── counters survive family-to-family
+    // navigation (shown in the review header and Grid header).
     let sessionResolved = 0;   // families committed this session
     const sessionSeen = new Set();  // distinct families opened this session
-    const finePointer = (() => {
-      try { return window.matchMedia('(hover: hover) and (pointer: fine)').matches; }
-      catch (_) { return false; }
-    })();
 
-    function toggleReviewMode() {
-      if (!current || committed || !el.detail.classList.contains('open')) return;
-      reviewMode = !reviewMode;
-      if (reviewMode) {
-        const firstOpen = current.members.findIndex(m => !draft.verdicts[m.path]);
-        reviewFocus = firstOpen < 0 ? 0 : firstOpen;
-        renderReviewMode();
-      } else {
-        renderSpread();
-      }
-    }
-
-    function exitReviewMode() { reviewMode = false; renderSpread(); }
-
-    function reviewMark(action) {
-      const m = current.members[reviewFocus];
-      if (!m) return;
-      if (action === 'unmark' && verdictOf(m)) {
-        setVerdict(m.path, null);           // un-mark stays on the row
-      } else if (action === 'unmark') {
-        setVerdict(m.path, 'deferred');
-        reviewFocus = nextReviewFocus(current.members, draft.verdicts, reviewFocus);
-      } else if (action === 'defer') {
-        if (!verdictOf(m)) {
-          setVerdict(m.path, 'deferred');
-          reviewFocus = nextReviewFocus(current.members, draft.verdicts, reviewFocus);
-        }
-      } else if (action === 'odds') {
-        const v = verdictOf(m);
-        if (v === 'odds') {
-          setVerdict(m.path, null);   // un-odds stays on the row
-        } else if (!v) {
-          setVerdict(m.path, 'odds');
-          reviewFocus = nextReviewFocus(current.members, draft.verdicts, reviewFocus);
-        }
-      } else if (!verdictOf(m)) {
-        sigLogOverride(m.path, action === 'keep' ? 'kept' : 'rejected');
-        setVerdict(m.path, action === 'keep' ? 'kept' : 'rejected');
-        reviewFocus = nextReviewFocus(current.members, draft.verdicts, reviewFocus);
-      }
-      renderReviewMode();
-    }
-
-    function reviewDeferSkip() {
-      for (const m of unhandled()) draft.verdicts[m.path] = 'deferred';
-      persistDraft();
-      commitAndNext();
-    }
-
-    function renderReviewMode() {
-      if (!current || committed || !reviewMode) return;
-      closeMenu();
-      el.detail.innerHTML = '';
-      const head = document.createElement('div');
-      head.className = 'review-head';
-      const pk = picks().length, rj = rejectedMembers().length;
-      const df = current.members.filter(m => verdictOf(m) === 'deferred').length;
-      const od = current.members.filter(m => verdictOf(m) === 'odds').length;
-      head.innerHTML =
-        `<span class="fam-id">${current.id}</span>` +
-        `<span>${current.members.length} members</span>` +
-        `<span class="verdict-tag kept">${pk} picked</span>` +
-        `<span class="verdict-tag rejected">${rj} rejected</span>` +
-        `<span>${df} deferred</span>` +
-        (od ? `<span>${od} odds</span>` : '') +
-        `<span class="sess">${reviewProgressText(sessionResolved, sessionSeen.size)}</span>`;
-      el.detail.appendChild(head);
-
-      const stack = document.createElement('div');
-      stack.className = 'review-stack';
-      current.members.forEach((m, i) => {
-        const row = document.createElement('div');
-        row.className = `review-row${i === reviewFocus ? ' kbd-focus' : ''}`;
-        const img = document.createElement('img');
-        img.loading = 'lazy';
-        setImg(img, m);
-        const nm = document.createElement('div');
-        nm.className = 'nm';
-        nm.textContent = m.name;
-        const v = verdictOf(m);
-        const tag = document.createElement('span');
-        tag.className = `vtag ${v ? DRAFT_CLASSES[v] : ''}`;
-        tag.textContent = v ? `# ${i + 1} · ${v}` : `# ${i + 1}`;
-        row.append(img, nm, tag);
-        row.addEventListener('click', () => {
-          reviewFocus = i;
-          renderReviewMode();
-        });
-        stack.appendChild(row);
-      });
-      stack.querySelectorAll('.review-row')[reviewFocus]
-        ?.scrollIntoView({ block: 'nearest' });
-      el.detail.appendChild(stack);
-
-      const hint = document.createElement('div');
-      hint.className = 'review-hint';
-      REVIEW_KEYMAP.forEach(([k, v]) => {
-        const s = document.createElement('span');
-        s.innerHTML = `<b>${k}</b>${v}`;
-        hint.appendChild(s);
-      });
-      el.detail.appendChild(hint);
-      updateSaveBadge();
-    }
-
-    function handleReviewKey(e) {
-      const k = e.key;   // raw: d vs D stay DISTINCT actions here (defer-skip vs defer-member); reviewAction owns the case table
-      if (k === 'Escape') { exitReviewMode(); e.preventDefault(); return; }
-      const act = reviewAction(k);
-      if (!act) return;
-      e.preventDefault();
-      if (act === 'keep' || act === 'reject' || act === 'unmark') reviewMark(act);
-      else if (act === 'defer-member') reviewMark('defer');
-      else if (act === 'odds-member') reviewMark('odds');
-      else if (act === 'next') { reviewFocus = reviewStep(current.members, reviewFocus, 1); renderReviewMode(); }
-      else if (act === 'prev') { reviewFocus = reviewStep(current.members, reviewFocus, -1); renderReviewMode(); }
-      else if (act === 'commit') commitAndNext();
-      else if (act === 'defer-skip') reviewDeferSkip();
-    }
     // LIST CACHE (2026-10-08n): rendered listing payloads held in memory,
     // keyed by the index:ledger mtime key the server exposes on /status and
     // /families. Returning from a family (or re-activating the tab) with an
@@ -1018,6 +856,7 @@ registerModule({
     }
     function setMassMode(on) {
       if (on && !massFilterEligible()) return;
+      queueSnap = null;   // scope changes under the snapshot
       massMode = on;
       if (!on) { massSel.clear(); massAnchor = null; }
       // Mass view is server-scoped (judgeable=1: ineligible families —
@@ -1104,6 +943,7 @@ registerModule({
       b.addEventListener('click', () => {
         if (tierFilter === chip.tier) return;
         tierFilter = chip.tier;
+        queueSnap = null;
         massSel.clear(); massAnchor = null;
         paintTierChips(lastListData);
         paintMass();
@@ -1128,6 +968,7 @@ registerModule({
     // ─────────────────────────────── family browser (unchanged, praised) ──
     el.pills.forEach(p => p.addEventListener('click', () => {
       filter = p.dataset.f;
+      queueSnap = null;
       // a filter change replaces the visible set: drop the selection;
       // Committed/Proposals cannot run the mode at all
       massSel.clear(); massAnchor = null;
@@ -1137,6 +978,7 @@ registerModule({
     }));
     // Gallery queued a folder scan and finished: open its families here.
     window.addEventListener('ellieedit:dupe-folder-review', () => {
+      queueSnap = null;
       filter = 'folder';
       tierFilter = '';   // land on the scan results unfiltered by tier
       listDirty = true;
@@ -1145,6 +987,7 @@ registerModule({
     el.loadmore.addEventListener('click', () => renderList(cursor));
     el.seg.forEach(b => b.addEventListener('click', () => {
       if (viewMode === b.dataset.v) return;
+      queueSnap = null;   // grouping order changes under the snapshot
       viewMode = b.dataset.v;
       el.seg.forEach(x => x.classList.toggle('active', x.dataset.v === viewMode));
       if (lastListData && !current) renderCards(shownItems.slice(), lastListData, false);
@@ -1264,6 +1107,8 @@ registerModule({
       card.append(strip, meta);
       card.addEventListener('click', e => {
         if (massMode) { toggleMassCard(f, e); return; }
+        captureQueue(f.id);
+        pendingScrollFid = f.id;
         renderDetail(f.id);
       });
       return card;
@@ -1342,6 +1187,21 @@ registerModule({
       paintTierChips(data);
       renderCountLine(shownItems.length, data);
       paintMass();
+      // Scroll restore (2026-12-12): returning from a family lands back
+      // on its card (or the nearest surviving snapshot card) instead of
+      // the top of the grid.
+      if (pendingScrollFid && !current) {
+        const rendered = [...el.list.querySelectorAll('.fam-card[data-fid]')]
+          .map(c => c.dataset.fid);
+        const target = rendered.includes(pendingScrollFid)
+          ? pendingScrollFid
+          : restoreQueueFid(queueSnap, rendered);
+        pendingScrollFid = null;
+        if (target) {
+          el.list.querySelector(`.fam-card[data-fid="${target}"]`)
+            ?.scrollIntoView({ block: 'center' });
+        }
+      }
     }
 
     async function backgroundRefresh(seq) {
@@ -1380,6 +1240,7 @@ registerModule({
       el.pills.forEach(p => p.classList.toggle('active', p.dataset.f === filter));
       el.detail.classList.remove('open');
       el.list.classList.remove('open');
+      el.wrap.classList.remove('takeover');   // listing chrome returns
       el.bottom.style.display = 'none';
       current = null;
       paintMass();
@@ -1437,7 +1298,7 @@ registerModule({
       } catch (e) { job(`dupe: ${e.message}`, 'err'); }
     }
 
-    // ───────────────────────────────────────── STACK-SPREAD detail view ──
+    // ───────────────────────────────────────── family detail / review ──
     const DRAFT_CLASSES = { kept: 'pick', pick: 'pick', rejected: 'reject', melded: 'meld', deferred: 'defer', odds: 'odds' };
 
     function verdictOf(m) { return draft.verdicts[m.path] || null; }
@@ -1445,30 +1306,16 @@ registerModule({
     function unhandled() {
       return current.members.filter(m => !verdictOf(m));
     }
-    function picks() { return draft.picks.map(p => current.members.find(m => m.path === p)).filter(Boolean); }
-    function rejectedMembers() { return current.members.filter(m => verdictOf(m) === 'rejected'); }
-
-    function championMember() {
-      const m = current.members[championIdx];
-      if (m && !verdictOf(m)) return m;
-      // champion handled → promote next unhandled; fall back to first member
-      const u = unhandled();
-      return u[0] || m || current.members[0];
-    }
-    function fanMembers() {
-      const champ = championMember();
-      return current.members.filter(m => m !== champ && !verdictOf(m));
-    }
 
     // ── Keyboard shortcuts (2026-10-08b, desktop-only) ─────────────────
     // keydown only → touch/iPad behavior is untouched. Level dispatch:
-    // zoom → survey → spread. Esc always steps back one level
-    // (zoom → survey → spread → families), matching the on-screen backs.
+    // grid → review. Esc steps back exactly one level
+    // (grid → review → families), matching the on-screen backs.
     function kbdLegendBtn(items) {
       const wrap = document.createElement('span');
       wrap.style.cssText = 'position:relative;display:inline-flex;';
       const btn = document.createElement('button');
-      btn.className = 'ee-btn kbd-btn';
+      btn.className = 'ee-btn kbd-btn ss-legend-btn';
       btn.textContent = '⌨?';
       btn.title = 'keyboard shortcuts (desktop only)';
       const box = document.createElement('div');
@@ -1482,45 +1329,12 @@ registerModule({
       return wrap;
     }
 
-    function kbCycle(dir) {
-      const cands = current.members.map((m, i) => ({ m, i }))
-        .filter(x => !verdictOf(x.m));
-      if (!cands.length) return;
-      let pos = cands.findIndex(x => x.i === championIdx);
-      if (pos < 0) pos = 0;
-      pos = (pos + dir + cands.length) % cands.length;
-      championIdx = cands[pos].i;
-      renderSpread();
-    }
-
-    function paintSurveyFocus() {
-      const cells = el.detail.querySelectorAll('#ss-survey .ss-cell');
-      cells.forEach((c, i) => c.classList.toggle('kbd-focus', i === surveyFocus));
-      cells[surveyFocus]?.scrollIntoView({ block: 'nearest' });
-    }
-
-    function surveyStep(key) {
-      const cells = [...el.detail.querySelectorAll('#ss-survey .ss-cell')];
-      if (!cells.length) return;
-      // column count = cells sharing row 0's offsetTop
-      const top0 = cells[0].offsetTop;
-      const cols = Math.max(1, cells.filter(c => c.offsetTop === top0).length);
-      const moves = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -cols, ArrowDown: cols };
-      surveyFocus = Math.max(0, Math.min(cells.length - 1, surveyFocus + (moves[key] || 0)));
-      paintSurveyFocus();
-    }
-
     function stepBackLevel() {
-      const sift = el.detail.querySelector('#ss-sift');
-      if (sift) { closeSift(); renderSpread(); return; }
+      // Esc = back exactly one level: Grid → Review → Families.
+      const grid = el.detail.querySelector('#ss-grid');
+      if (grid) { grid.querySelector('#ss-grid-back')?.click(); return; }
       const zoom = el.detail.querySelector('#ss-zoom');
       if (zoom) { zoom.querySelector('#ss-zoom-back')?.click(); return; }
-      const survey = el.detail.querySelector('#ss-survey');
-      if (survey) {
-        [...survey.querySelectorAll('.ss-ov-top .ee-btn')]
-          .find(b => b.textContent.includes('Back to stack'))?.click();
-        return;
-      }
       if (el.detail.classList.contains('open')) el.back.click();
     }
 
@@ -1532,73 +1346,55 @@ registerModule({
         // CASE-INSENSITIVE VERDICT KEYS (2026-12-10): normalize single
         // letters at the dispatch point; isTypingTarget above keeps input
         // fields untouched. Multi-char keys (Escape, Arrow*, Enter, ' ')
-        // pass through unchanged. Review mode keeps the RAW key — its d/D
-        // are two different actions (defer-skip vs defer-member).
+        // pass through unchanged. Harmonized everywhere (2026-12-12):
+        // A keep · F reject · Q odds · D defer member — the review-mode
+        // g/b/u vocabulary and its d defer-all-and-commit trap are gone.
         const raw = e.key;
         const k = raw.length === 1 ? raw.toLowerCase() : raw;
-        if (reviewMode) { handleReviewKey(e); return; }   // review level first
         if (k === 'Escape') { stepBackLevel(); e.preventDefault(); return; }
-        const sift = el.detail.querySelector('#ss-sift');
-        if (sift) {                       // SIFT level: grid nav + keep/reject
-          if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(k)) {
-            siftStep(k); e.preventDefault(); return;
+        const grid = el.detail.querySelector('#ss-grid');
+        if (grid) {                       // GRID level: harmonized keys
+          if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'j', 'k'].includes(k)) {
+            gridStepKey(k); e.preventDefault(); return;
           }
-          if (k === 'Enter' || k === 'p' || k === 'P') {
-            siftToggleFocused(); e.preventDefault(); return;
+          if (k === 'a') gridMarkFocused('kept');
+          else if (k === 'f') gridMarkFocused('rejected');
+          else if (k === 'q') gridMarkFocused('odds');
+          else if (k === 'd') gridMarkFocused('deferred');   // defer member — never defer-all-and-commit
+          else if (k === 'Enter') {
+            const m = current.members[gridFocus];
+            if (m) { grid.remove(); openZoom(gridFocus, 'grid'); }
           }
-          if (k === 'f' || k === 'F') {
-            siftRejectFocused(); e.preventDefault(); return;
+          else if (k === ' ') {
+            const m = current.members[gridFocus];
+            if (m) gridTap(m, gridFocus, null);
           }
-          return;
+          else if (k === 'g' || k === 's') grid.querySelector('#ss-grid-back')?.click();
+          else if (k === '?') grid.querySelector('.ss-legend-btn')?.click();
+          else if (k === 'c') commitAndNext();
+          else return;
+          e.preventDefault(); return;
         }
         const zoom = el.detail.querySelector('#ss-zoom');
         if (zoom) {                       // ZOOM level
           if (k === 'ArrowLeft') zoom.querySelector('.ss-nav.prev').click();
           else if (k === 'ArrowRight') zoom.querySelector('.ss-nav.next').click();
-          else if (k === 'a' || k === 'A') zoom.querySelector('#ss-zoom-pick')?.click();
-          else if (k === 'f' || k === 'F') zoom.querySelector('#ss-zoom-reject')?.click();
-          else if (k === 'd') zoom.querySelector('#ss-zoom-defer')?.click();   // case-insensitive (2026-12-10)
-          else if (k === 'q') zoom.querySelector('#ss-zoom-odds')?.click();    // case-insensitive (2026-12-10)
-          else if (k === 't' || k === 'T') zoom.querySelector('#ss-zoom-twin')?.click();
-          else if (k === 's' || k === 'S') zoom.querySelector('#ss-zoom-survey')?.click();
-          else if (k === 'p' || k === 'P') zoom.querySelector('#ss-zoom-pin')?.click();
-          else if (k === 'r' || k === 'R') zoom.querySelector('#ss-zoom-reset')?.click();
+          else if (k === 'a') zoom.querySelector('#ss-zoom-pick')?.click();
+          else if (k === 'f') zoom.querySelector('#ss-zoom-reject')?.click();
+          else if (k === 'd') zoom.querySelector('#ss-zoom-defer')?.click();
+          else if (k === 'q') zoom.querySelector('#ss-zoom-odds')?.click();
+          else if (k === 't') zoom.querySelector('#ss-zoom-twin')?.click();
+          else if (k === 'g' || k === 's') zoom.querySelector('#ss-zoom-grid')?.click();
+          else if (k === 'p') zoom.querySelector('#ss-zoom-pin')?.click();
+          else if (k === 'r' || k === '0') zoom.querySelector('#ss-zoom-reset')?.click();
+          else if (k === '+' || k === '=') zoom.querySelector('#ss-zoom-in')?.click();
+          else if (k === '-' || k === '_') zoom.querySelector('#ss-zoom-out')?.click();
+          else if (k === '?') zoom.querySelector('.ss-legend-btn')?.click();
           else if (k === ' ') zoom.querySelector('#ss-zoom-flip')?.click();
-          else if (k === 'c' || k === 'C' || k === 'Enter') zoom.querySelector('#ss-zoom-commit')?.click();  // Enter: same path as C
+          else if (k === 'c' || k === 'Enter') zoom.querySelector('#ss-zoom-commit')?.click();  // Enter: same path as C
           else return;
           e.preventDefault(); return;
         }
-        const survey = el.detail.querySelector('#ss-survey');
-        if (survey) {                     // SURVEY level: arrows + Enter only
-          if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(k)) {
-            surveyStep(k); e.preventDefault(); return;
-          }
-          if (k === 'Enter' || k === ' ') {
-            openZoom(surveyFocus, 'survey'); e.preventDefault(); return;
-          }
-          return;
-        }
-        if (committed) return;            // SPREAD level
-        if (k === 'r' || k === 'R') { toggleReviewMode(); e.preventDefault(); return; }
-        if (k === 'ArrowLeft') kbCycle(-1);
-        else if (k === 'ArrowRight') kbCycle(1);
-        else if (k === 'a' || k === 'A') { const ch = championMember(); if (!verdictOf(ch)) doPick(ch); }
-        else if (k === 'f' || k === 'F') { const ch = championMember(); if (!verdictOf(ch)) doReject(ch); }
-        else if (k === 'd') {                       // defer the champion (toggle, like the zoom button; case-insensitive 2026-12-10)
-          const ch = championMember();
-          const v = verdictOf(ch);
-          if (v === 'deferred') setVerdict(ch.path, null);   // un-defer
-          else if (!v) setVerdict(ch.path, 'deferred');      // defer
-        }
-        else if (k === 'q') {                       // odds the champion (toggle, like the zoom button; case-insensitive 2026-12-10)
-          const ch = championMember();
-          const v = verdictOf(ch);
-          if (v === 'odds') setVerdict(ch.path, null);   // un-odds
-          else if (!v) setVerdict(ch.path, 'odds');      // odds
-        }
-        else if (k === 'c' || k === 'C' || k === 'Enter') { commitAndNext(); }  // Enter: same path/guards as C
-        else return;
-        e.preventDefault();
       } catch (err) {
         // same visibility contract as render errors: chip it, never swallow
         job(`kbd: ${err.message}`, 'err');
@@ -1607,34 +1403,6 @@ registerModule({
     }
     document.addEventListener('keydown', onDupeKey);
 
-    function openMenu(anchorX, anchorY) {
-      closeMenu();
-      const menu = document.createElement('div');
-      menu.className = 'ss-menu';
-      menu.id = 'ss-menu';
-      const mk = (label, fn, disabled) => {
-        const b = document.createElement('button');
-        b.className = 'ee-btn';
-        b.textContent = label;
-        if (disabled) b.disabled = true;
-        b.addEventListener('click', () => { closeMenu(); fn(); });
-        return b;
-      };
-      const picksN = draft.picks.length;
-      menu.append(
-        mk(picksN === 2 ? 'Meld the 2 picks (blend entry)'
-                         : `Meld (needs exactly 2 picks — have ${picksN})`,
-           doMeld, picksN !== 2),
-        mk('Defer family (mark unhandled → deferred)', doDeferFamily, false),
-        mk('Reject family remainder', doRejectRemainder, false),
-        mk('Cancel', () => {}, false),
-      );
-      el.detail.appendChild(menu);
-      const mw = 240, mh = 220;
-      menu.style.left = Math.max(4, Math.min(anchorX - mw / 2, el.detail.clientWidth - mw - 4)) + 'px';
-      menu.style.top = Math.max(4, Math.min(anchorY - 10, el.detail.clientHeight - mh - 4)) + 'px';
-      setTimeout(() => document.addEventListener('pointerdown', menuOutside), 0);
-    }
     function menuOutside(e) { if (!e.target.closest('#ss-menu')) closeMenu(); }
     function closeMenu() {
       el.detail.querySelector('#ss-menu')?.remove();
@@ -1654,44 +1422,19 @@ registerModule({
       draft.melded.forEach(p => { draft.verdicts[p] = 'melded'; });
       draft.picks = [];
       persistDraft();   // one POST for the meld action
-      renderSpread();
+      rerenderReview();
     }
     function doDeferFamily() {
       for (const m of unhandled()) draft.verdicts[m.path] = 'deferred';
       draft.picks = [];
       persistDraft();   // one POST for the bulk action
-      renderSpread();
+      rerenderReview();
     }
     function doRejectRemainder() {
       for (const m of unhandled()) draft.verdicts[m.path] = 'rejected';
       draft.picks = [];
       persistDraft();   // one POST for the bulk action
-      renderSpread();
-    }
-
-    function doPick(m) {
-      if (verdictOf(m)) return;
-      sigLogOverride(m.path, 'kept');
-      setVerdict(m.path, 'kept');
-      renderSpread();
-    }
-    function unPick(m) {
-      setVerdict(m.path, null);
-      renderSpread();
-    }
-    function doReject(m) {
-      if (verdictOf(m)) return;
-      sigLogOverride(m.path, 'rejected');
-      setVerdict(m.path, 'rejected');
-      renderSpread();
-    }
-    function unReject(m) {
-      setVerdict(m.path, null);
-      renderSpread();
-    }
-    function duel(m) {
-      const i = current.members.indexOf(m);
-      if (i >= 0) { championIdx = i; renderSpread(); }
+      rerenderReview();
     }
 
     // ── SIGNAL-CONFLICT SURFACING (2026-10-08d) ────────────────────────
@@ -1729,15 +1472,22 @@ registerModule({
       if (!bar) {
         bar = document.createElement('div');
         bar.id = 'ss-signals';
-        el.detail.insertBefore(bar, el.detail.firstChild);
+        const ov = el.detail.querySelector('#ss-zoom');
+        if (ov) {
+          // inside the takeover, under the header (above proposal/stage)
+          ov.insertBefore(bar, ov.children[1] || null);
+        } else {
+          el.detail.insertBefore(bar, el.detail.firstChild);
+        }
       }
       return bar;
     }
 
     function renderProposalPanel() {
-      // v2 membership proposal (inc.3): side-by-side of the new file and the
-      // matched member of the established family. Spread/committed path —
-      // the zoom overlay mounts its own strip (proposalStrip) over this.
+      // v2 membership proposal (inc.3): side-by-side of the new file and
+      // the matched member. In review the banner strip (proposalStrip)
+      // + rail ruling cover this; the panel is the committed-view form.
+      if (el.detail.querySelector('#ss-zoom')) return;
       let box = el.detail.querySelector(':scope > #ss-proposal');
       const pm = current && current.proposed_merge;
       if (!pm) { if (box) box.remove(); return; }
@@ -1818,7 +1568,7 @@ registerModule({
           sigEvent('applied', s.label);
           sigDismissed = true;   // consumed — re-renders must not resurrect it
           persistDraft();   // one POST for the applied suggestion
-          renderSpread();
+          rerenderReview();
           job('suggestion applied and saved — commit when ready');
         });
         const dis = document.createElement('button');
@@ -1844,13 +1594,13 @@ registerModule({
       sigSuggestion = null;   // once per suggestion
     }
 
-    // ── UNIFIED ZOOM (2026-10-08a) — one surface, entered from spread
-    // (champion ⤢), survey (cell tap). Full-size /api/dupe/file image,
-    // prev/next cycling across ALL family members (‹ › buttons + swipe),
-    // position label, pick/reject in place. Exit: '‹ back to <parent>'
-    // restores the origin (spread or survey) with draft intact; swipe-down
-    // or tap on the top bar also dismisses. Each level has exactly one exit
-    // to its parent: families ← spread ← survey ← zoom.
+    // ── REVIEW SURFACE (zoom, 2026-10-08a; takeover+rail 2026-12-12) ──
+    // One surface: clipped stage, thumbnail strip, verdict rail. Entered
+    // on family open and from Grid inspect. Full-size /api/dupe/file
+    // image, prev/next cycling across ALL family members (‹ › + swipe +
+    // strip), pin/flip twin comparison, contained pinch zoom. Exit:
+    // Esc/back to the listing (or back to Grid when entered from there);
+    // swipe-down dismisses likewise.
     //
     // ZOOM VIEW FILTER (2026-10-08j re-scope): a segmented All | Accepted |
     // Rejected control in the zoom chrome limits which members the cycle
@@ -1860,16 +1610,32 @@ registerModule({
     // and works within the filtered set; label reads 'Accepted 3/7'. An
     // empty filtered set shows an inline hint, never a blank frame.
     const ZOOM_MODES = ['all', 'accepted', 'rejected'];
+    // Re-open the review surface at the first unhandled member (bulk
+    // actions, surface exits). Pin/zoom transform are surface-local and
+    // reset — same as leaving and re-entering zoom always did.
+    function rerenderReview() {
+      if (!current || committed) return;
+      closeMenu();
+      el.detail.querySelector('#ss-zoom')?.remove();
+      el.detail.querySelector('#ss-grid')?.remove();
+      const firstOpen = current.members.findIndex(m => !draft.verdicts[m.path]);
+      openZoom(firstOpen < 0 ? 0 : firstOpen, 'review');
+    }
     function openZoom(startIdx, origin, startMode = 'all') {
       let zoomMode = ZOOM_MODES.includes(startMode) ? startMode : 'all';
       let list = zoomMembers(current.members, draft ? draft.verdicts : {}, zoomMode);
       let idx = Math.max(0, Math.min(startIdx, list.length - 1));
-      trace(`zoom open idx=${idx + 1}/${list.length} mode=${zoomMode} origin=${origin}`);
+      trace(`review open idx=${idx + 1}/${list.length} mode=${zoomMode} origin=${origin}`);
+      el.detail.querySelector('#ss-zoom')?.remove();
+      el.detail.querySelector('#ss-grid')?.remove();
       const ov = document.createElement('div');
       ov.className = 'ss-overlay';
       ov.id = 'ss-zoom';
+      // TAKEOVER HEADER (2026-12-12): back · queue position · tier chip ·
+      // member position/filename · session progress · ⋯ · keyboard legend.
+      // Everything else moved to the verdict rail or the ⋯ menu.
       const top = document.createElement('div');
-      top.className = 'ss-ov-top';
+      top.className = 'ss-review-head';
       const info = document.createElement('span');
       info.id = 'ss-zoom-pos';
       // Twin chip (2026-10-08m): '≈ exact · #5' — kind + the twin's 1-based
@@ -1897,47 +1663,109 @@ registerModule({
         try { localStorage.eeAutoAdvance = on ? '0' : '1'; } catch (_) {}
         paint();
       });
-      // PIN indicator (top bar): 'PIN: none' | 'PIN: #2' — text only;
-      // pinning itself lives on the stage Pin button (P key).
-      const pinInfo = document.createElement('span');
-      pinInfo.id = 'ss-zoom-pin-info';
-      pinInfo.textContent = 'PIN: none';
       const back = document.createElement('button');
       back.className = 'ee-btn';
       back.id = 'ss-zoom-back';
-      back.style.minHeight = '44px';
-      back.textContent = origin === 'survey' ? '‹ back to survey' : '‹ back to spread';
+      back.textContent = origin === 'grid' ? '‹ back to grid' : '← Families';
+      back.title = origin === 'grid'
+        ? 'back to the grid (Esc)'
+        : 'back to the family listing (Esc) — scroll position restored';
       back.dataset.kbd = 'Esc';
       const dismiss = () => {
-        trace(`zoom close → ${origin} (draft intact)`);
+        trace(`review close → ${origin} (draft intact)`);
         ov.remove();
-        if (origin === 'survey') openSurvey(); else renderSpread();
+        // One back, one meaning: Esc/back leaves the family for the
+        // listing (scroll restored by renderList); only a grid
+        // entry returns to that surface first.
+        if (origin === 'grid') openGrid(current.members.indexOf(list[idx]));
+        else el.back.click();
       };
       back.addEventListener('click', dismiss);
-      // tap on the top bar (outside buttons) = dismiss; swipe-down likewise.
-      top.addEventListener('click', e => { if (!e.target.closest('button')) dismiss(); });
+      const queuePos = document.createElement('span');
+      queuePos.id = 'ss-review-queue';
+      queuePos.textContent = queuePositionText(queueSnap);
+      const tierChip = document.createElement('span');
+      tierChip.className = 'tier-badge';
+      tierChip.id = 'ss-review-tier';
+      const famTier = strongestTierFromEdges(current.edges || []);
+      tierChip.textContent = famTier || '';
+      tierChip.style.display = famTier ? '' : 'none';
+      tierChip.title = 'strongest hash tier in this family';
+      const sessionPos = document.createElement('span');
+      sessionPos.id = 'ss-session-pos';
+      sessionPos.textContent =
+        sessionProgressText(sessionResolved, sessionSeen.size);
+      // ⋯ menu: secondary actions demoted off the stage/rail —
+      // cycle filter, auto-advance, reset view, FaceCycle, family
+      // sweeps, 📁 unroutable reason. Built on open; nodes are reused
+      // (modeBtns/autoBtn/resetBtn/FaceCycle buttons keep listeners).
+      const moreBtn = document.createElement('button');
+      moreBtn.className = 'ee-btn';
+      moreBtn.id = 'ss-review-more';
+      moreBtn.textContent = '⋯';
+      moreBtn.title = 'more actions: cycle filter, auto-advance, FaceCycle, family sweeps';
+      moreBtn.setAttribute('aria-label', 'more actions');
+      let sourceReason = '';   // 📁 reason when unroutable (paint fills it)
+      const openMoreMenu = () => {
+        closeMenu();
+        const menu = document.createElement('div');
+        menu.className = 'ss-more-menu';
+        menu.id = 'ss-menu';
+        const row = document.createElement('div');
+        row.className = 'menu-row';
+        row.append(...modeBtns);
+        const mk = (label, fn, disabled) => {
+          const b = document.createElement('button');
+          b.className = 'ee-btn';
+          b.textContent = label;
+          if (disabled) b.disabled = true;
+          b.addEventListener('click', () => { closeMenu(); fn(); });
+          return b;
+        };
+        const picksN = draft.picks.length;
+        menu.append(row, autoBtn, zoomInBtn, zoomOutBtn, resetBtn,
+          el.facecycle, el.facecycleGo,
+          mk(picksN === 2 ? 'Meld the 2 picks (blend entry)'
+                           : `Meld (needs exactly 2 picks — have ${picksN})`,
+             doMeld, picksN !== 2),
+          mk('Defer family (mark unhandled → deferred)', doDeferFamily, false),
+          mk('Reject family remainder', doRejectRemainder, false));
+        if (sourceReason) {
+          const n = document.createElement('div');
+          n.className = 'menu-note';
+          n.id = 'ss-source-reason';
+          n.textContent = `📁 ${sourceReason}`;
+          menu.appendChild(n);
+        }
+        ov.appendChild(menu);
+        updateFacecycleBtn();   // fresh labels on the moved buttons
+        setTimeout(() => document.addEventListener('pointerdown', menuOutside), 0);
+      };
+      moreBtn.addEventListener('click', () => {
+        if (el.detail.querySelector('#ss-menu')) closeMenu();
+        else openMoreMenu();
+      });
       const stage = document.createElement('div');
       stage.className = 'ss-focus';
       // bottom line: unhandled counter ('3 of 7 unhandled' → 'all handled')
       const count = document.createElement('div');
       count.id = 'ss-zoom-count';
-      count.style.cssText = 'text-align:center;padding:6px 0 10px;font-size:12px;color:#8a8aaa;flex-shrink:0;';
+      count.className = 'rail-count';
       // Commit & next (step 4): C key + button — commit only queues to the
       // reversible manifest (confirm dropped), then the next unresolved
       // family opens. Esc still backs out without committing.
-      // SURVEY TOGGLE (2026-10-08p): zoom-first entry made survey a
-      // secondary in-zoom view — this button steps from zoom straight to
-      // the survey grid (spread stays reachable via '‹ back to spread').
-      const surveyBtn = document.createElement('button');
-      surveyBtn.className = 'ee-btn';
-      surveyBtn.id = 'ss-zoom-survey';
-      surveyBtn.style.minHeight = '44px';
-      surveyBtn.title = 'survey grid — all members (S)';
-      surveyBtn.textContent = '▦ Survey';
-      surveyBtn.addEventListener('click', () => {
-        trace('zoom → survey (secondary view toggle)');
+      // GRID TOGGLE (2026-12-12): rail button into the mass-mark
+      // Grid/Rows surface; Esc/G returns to review at the same member.
+      const gridBtn = document.createElement('button');
+      gridBtn.className = 'ee-btn';
+      gridBtn.id = 'ss-zoom-grid';
+      gridBtn.dataset.kbd = 'G';
+      gridBtn.title = 'grid / rows — mass-mark all members (G)';
+      gridBtn.textContent = '▦ Grid';
+      gridBtn.addEventListener('click', () => {
+        trace('review → grid');
         ov.remove();
-        openSurvey();
+        openGrid(current.members.indexOf(list[idx]));
       });
       const commitNext = document.createElement('button');
       commitNext.className = 'ee-btn primary';
@@ -1946,7 +1774,8 @@ registerModule({
       commitNext.style.minHeight = '44px';
       commitNext.title = 'commit the draft (reversible manifest — no confirm), then open the next family';
       commitNext.textContent = 'Commit & next ›';
-      commitNext.addEventListener('click', () => { dismiss(); commitAndNext(); });
+      commitNext.className = 'ee-btn primary rail-commit';
+      commitNext.addEventListener('click', () => commitAndNext());
       const dots = document.createElement('div');
       dots.className = 'dots';
       // Member thumbnail strip (Alexander, 2026-12-11): full-image review
@@ -2024,10 +1853,15 @@ registerModule({
       pinBtn.id = 'ss-zoom-pin';
       pinBtn.dataset.kbd = 'P';
       pinBtn.addEventListener('click', togglePin);
-      // hidden flip action — Space (keyboard) and stage taps both land here
+      // Flip is a visible rail button (Space / stage tap land here too);
+      // disabled until something is pinned.
       const flipBtn = document.createElement('button');
+      flipBtn.className = 'ee-btn';
       flipBtn.id = 'ss-zoom-flip';
-      flipBtn.style.display = 'none';
+      flipBtn.dataset.kbd = 'Space';
+      flipBtn.title = 'flip between the pinned member and the current one';
+      flipBtn.textContent = '⇄ Flip';
+      flipBtn.disabled = true;
       flipBtn.addEventListener('click', flip);
       const img = document.createElement('img');
       img.alt = 'zoom';
@@ -2035,15 +1869,13 @@ registerModule({
       prev.className = 'ss-nav prev'; prev.textContent = '‹';
       const next = document.createElement('button');
       next.className = 'ss-nav next'; next.textContent = '›';
-      const tools = document.createElement('div');
-      tools.className = 'ss-focus-tools';
       // On-stage reset chip (Phase A): visible only while zoomed, above
       // the clipped image — the top-bar Reset can no longer be buried,
       // and this escape hatch sits where the gesture happened.
       const resetChip = document.createElement('button');
       resetChip.className = 'ss-zoom-reset-chip';
       resetChip.id = 'ss-zoom-reset-chip';
-      resetChip.textContent = '⟲ Reset zoom';
+      resetChip.textContent = '⟲ 100%';
       resetChip.title = 'reset the image view (R)';
       resetChip.style.display = 'none';
       const pickBtn = document.createElement('button');
@@ -2063,7 +1895,7 @@ registerModule({
       const deferBtn = document.createElement('button');
       deferBtn.className = 'ee-btn ss-defer';
       deferBtn.style.minHeight = '44px';
-      deferBtn.dataset.kbd = 'D';   // spread/zoom/review keyboard defer
+      deferBtn.dataset.kbd = 'D';   // harmonized defer key
       deferBtn.id = 'ss-zoom-defer';
       deferBtn.title = 'defer this member — tap again to un-defer';
       // Odds (2026-12-10): "not a duplicate — excluded from this family".
@@ -2071,7 +1903,7 @@ registerModule({
       const oddsBtn = document.createElement('button');
       oddsBtn.className = 'ee-btn ss-odds';
       oddsBtn.style.minHeight = '44px';
-      oddsBtn.dataset.kbd = 'Q';   // spread/zoom/review keyboard odds
+      oddsBtn.dataset.kbd = 'Q';   // harmonized odds key
       oddsBtn.id = 'ss-zoom-odds';
       oddsBtn.title = 'odds — not a duplicate, excluded from this family · tap again to clear';
       // Back to source folder (Alexander, 2026-12-11): acts on the
@@ -2136,8 +1968,11 @@ registerModule({
           count.textContent = '0 / 0 marked';
           count.style.color = '#7de08a';
           twinChip.style.display = 'none';
-          pinInfo.textContent = `PIN: ${pinned ? '#' + (pinnedIdx + 1) : 'none'}`;
           pinBtn.textContent = pinned ? `📌 Unpin (#${pinnedIdx + 1})` : '📌 Pin';
+          flipBtn.disabled = !pinned;
+          sourceBtn.style.display = 'none';
+          paintNoteBtn();
+          paintProposalRuling();
           pinImg.style.display = 'none';
           img.style.visibility = 'visible';
           curBadge.style.display = 'none';
@@ -2158,7 +1993,10 @@ registerModule({
         pinBadge.style.display = showingPinned && pinned ? '' : 'none';
         pinBadge.textContent = `PINNED #${pinnedIdx + 1}`;
         pinBtn.textContent = pinned ? `📌 Unpin (#${pinnedIdx + 1})` : '📌 Pin';
-        pinInfo.textContent = `PIN: ${pinned ? '#' + (pinnedIdx + 1) : 'none'}`;
+        flipBtn.disabled = !pinned;
+        flipBtn.textContent = pinned ? `⇄ Flip (#${pinnedIdx + 1})` : '⇄ Flip';
+        paintNoteBtn();
+        paintProposalRuling();
         // prefetch neighbors + pinned: warm the cache, no layout cost.
         // Skipped on flip repaints — flipping must cost zero network.
         if (prefetch) {
@@ -2212,22 +2050,23 @@ registerModule({
         oddsBtn.style.color = v === 'odds' ? '#d9ccff' : '';
         const src = m.source;
         if (src && src.kind === 'gallery') {
+          // Routable: the button earns its rail slot.
+          sourceBtn.style.display = '';
           sourceBtn.disabled = false;
           sourceBtn.textContent = '📁 Gallery';
           sourceBtn.title = `open source folder in Gallery: ${src.dir || '(bank root)'}` +
             (src.via === 'twin' ? ' (matched twin in Gallery bank)' : '');
-        } else if (src && src.kind === 'library') {
-          sourceBtn.disabled = true;
-          sourceBtn.textContent = '📁 Library';
-          sourceBtn.title = src.reason ||
-            'in Library — its flat tag listing has no folder to open';
+          sourceReason = '';
         } else {
-          // never a silent disabled state: the backend reason names
-          // the stored path form and why no Gallery route resolved
+          // Unroutable is the steady state for the main queue — a
+          // permanently greyed button earns nothing, so it hides and
+          // the backend's reason moves to the ⋯ menu (never silent).
+          sourceBtn.style.display = 'none';
           sourceBtn.disabled = true;
-          sourceBtn.textContent = '📁 Gallery';
-          sourceBtn.title = (src && src.reason) ||
-            'not in a Gallery bank (dupe/gather tree) — no source folder in Gallery';
+          sourceReason = (src && src.kind === 'library')
+            ? (src.reason || 'in Library — its flat tag listing has no folder to open')
+            : ((src && src.reason) ||
+               'not in a Gallery bank (dupe/gather tree) — no source folder in Gallery');
         }
         pickBtn.onclick = () => {
           const fresh = !v;
@@ -2274,7 +2113,7 @@ registerModule({
         });
         paintThumbStrip();
       };
-      // verdict helpers that DON'T re-render the spread (which would wipe
+      // verdict helpers that DON'T re-render the surface (which would wipe
       // this overlay); draft mutation only, origin re-renders on exit.
       // (setVerdict persists the mark; it renders nothing itself.)
       function unPickNoRender(m) {
@@ -2325,21 +2164,22 @@ registerModule({
       };
       prev.addEventListener('click', () => cycle(-1));
       next.addEventListener('click', () => cycle(1));
-      // ── CONTAINED PINCH-ZOOM (Bug 5, 2026-11-24) ──
-      // Two-finger pinch scales ONLY the stage image (CSS transform on
-      // the img, clamped 1–3×, pan clamped to the stage) — it can never
-      // escape the viewport or shrink the layout to thumbnail scale. The
-      // overlay itself has touch-action:none, so the browser's page
-      // pinch-zoom never fires from a gesture starting inside it. The
-      // transform persists across members (same region, next twin);
-      // Reset view (button / R) restores the fit view without leaving
-      // the family.
+      // ── CONTAINED ZOOM (Bug 5, 2026-11-24; wheel/double-tap/pan
+      // 2026-12-12) ── pinch, mouse wheel (toward cursor), double-tap
+      // (toggle 1×↔2× toward the tap) and +/−/0 all scale ONLY the
+      // stage image (CSS transform, clamped 1–3×, pan clamped to the
+      // rendered image, stage clips at every scale). Drag pans while
+      // zoomed; swipe cycle/dismiss only at fit scale. The transform
+      // persists across members within a family (same region, next
+      // twin) and resets on family change (fresh surface). Reset chip
+      // (on-stage, shows %) / R / 0 restores the fit view.
       let viewScale = 1, viewTx = 0, viewTy = 0;
       const applyView = () => {
         const t = `translate(${viewTx}px, ${viewTy}px) scale(${viewScale})`;
         img.style.transform = t;
         pinImg.style.transform = t;
         resetChip.style.display = viewScale > 1.001 ? '' : 'none';
+        resetChip.textContent = `⟲ ${Math.round(viewScale * 100)}%`;
       };
       const resetView = () => {
         viewScale = 1; viewTx = 0; viewTy = 0;
@@ -2373,6 +2213,38 @@ registerModule({
       resetBtn.textContent = '⟲ Reset view';
       resetBtn.addEventListener('click', resetView);
       resetChip.addEventListener('click', resetView);
+      const zoomStep = (factor) => {
+        const next = clampZoomScale(viewScale * factor);
+        ({ tx: viewTx, ty: viewTy, scale: viewScale } =
+          zoomToward(viewTx, viewTy, viewScale, next, 0, 0));
+        clampView();
+        applyView();
+      };
+      const zoomInBtn = document.createElement('button');
+      zoomInBtn.className = 'ee-btn';
+      zoomInBtn.id = 'ss-zoom-in';
+      zoomInBtn.dataset.kbd = '+';
+      zoomInBtn.textContent = '＋ Zoom in';
+      zoomInBtn.addEventListener('click', () => zoomStep(1.25));
+      const zoomOutBtn = document.createElement('button');
+      zoomOutBtn.className = 'ee-btn';
+      zoomOutBtn.id = 'ss-zoom-out';
+      zoomOutBtn.dataset.kbd = '−';
+      zoomOutBtn.textContent = '－ Zoom out';
+      zoomOutBtn.addEventListener('click', () => zoomStep(1 / 1.25));
+      // Wheel zoom toward the cursor (desktop had no zoom-in path
+      // except pinch). Non-passive: the page must not scroll/zoom.
+      stage.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        const r = stage.getBoundingClientRect();
+        const px = e.clientX - (r.left + r.width / 2);
+        const py = e.clientY - (r.top + r.height / 2);
+        const next = wheelZoomScale(viewScale, e.deltaY);
+        ({ tx: viewTx, ty: viewTy, scale: viewScale } =
+          zoomToward(viewTx, viewTy, viewScale, next, px, py));
+        clampView();
+        applyView();
+      }, { passive: false });
       // swipe: left/right = cycle, down = dismiss, tap = flip. Pointer based,
       // touch-action:none on the stage — no page-scroll fight.
       // (2026-10-08m step 3: tap-to-pick REMOVED — tap now flips pinned/
@@ -2381,6 +2253,8 @@ registerModule({
       let pinch = null;             // {d0, mx0, my0, scale0, tx0, ty0} | null
       let pinched = false;          // a pinch happened this gesture: suppress tap/swipe
       let down = null;
+      let lastTap = null;           // {t, x, y} for double-tap zoom
+      let pendingFlip = null;       // tap-flip deferred awaiting a 2nd tap
       stage.addEventListener('pointerdown', e => {
         pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
         if (pointers.size === 2) {
@@ -2391,7 +2265,8 @@ registerModule({
           pinched = true;
           down = null;   // a pinch is not a swipe origin
         } else if (pointers.size === 1) {
-          down = { x: e.clientX, y: e.clientY, t: Date.now(), moved: false };
+          down = { x: e.clientX, y: e.clientY, t: Date.now(), moved: false,
+                   lastX: e.clientX, lastY: e.clientY, panned: false };
         }
         try { stage.setPointerCapture(e.pointerId); } catch (_) {}
       });
@@ -2408,7 +2283,18 @@ registerModule({
           applyView();
           return;
         }
-        if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 12) down.moved = true;
+        if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 12) {
+          down.moved = true;
+          if (viewScale > 1.001) {
+            // drag pans the zoomed image (swipe cycle/dismiss is fit-only)
+            viewTx += e.clientX - down.lastX;
+            viewTy += e.clientY - down.lastY;
+            down.panned = true;
+            clampView();
+            applyView();
+          }
+        }
+        if (down) { down.lastX = e.clientX; down.lastY = e.clientY; }
       });
       const endPointer = (e) => {
         pointers.delete(e.pointerId);
@@ -2420,153 +2306,458 @@ registerModule({
         const dx = e.clientX - down.x, dy = e.clientY - down.y;
         const tap = !down.moved && !pinched && Date.now() - down.t < 500;
         const wasPinch = pinched;
+        const wasPanned = down.panned;
         down = null;
         if (!pointers.size) pinched = false;
-        if (wasPinch) return;   // a pinch never cycles/dismisses/flips
-        if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) {
+        if (wasPinch || wasPanned) return;   // pinch/pan never cycles/flips
+        if (tap && !e.target.closest('button')) {
+          const now = Date.now();
+          if (lastTap && now - lastTap.t < 300 &&
+              Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 40) {
+            // double-tap: toggle zoom toward the tap, cancel pending flip
+            lastTap = null;
+            if (pendingFlip) { clearTimeout(pendingFlip); pendingFlip = null; }
+            const r = stage.getBoundingClientRect();
+            const px = e.clientX - (r.left + r.width / 2);
+            const py = e.clientY - (r.top + r.height / 2);
+            const next = doubleTapZoomScale(viewScale);
+            if (next === 1) resetView();
+            else {
+              ({ tx: viewTx, ty: viewTy, scale: viewScale } =
+                zoomToward(viewTx, viewTy, viewScale, next, px, py));
+              clampView();
+              applyView();
+            }
+            trace(`double-tap zoom → ${viewScale.toFixed(2)}x`);
+          } else {
+            lastTap = { t: now, x: e.clientX, y: e.clientY };
+            // single tap flips pinned/current — deferred 260ms so a
+            // double-tap can claim the gesture for zoom instead
+            if (pinned && !pendingFlip) {
+              pendingFlip = setTimeout(() => { pendingFlip = null; flip(); }, 260);
+            }
+          }
+        } else if (viewScale <= 1.001 &&
+                   Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) {
           cycle(dx < 0 ? 1 : -1);
-        } else if (dy > 80) {
+        } else if (viewScale <= 1.001 && dy > 80) {
           dismiss();
-        } else if (tap && !e.target.closest('button')) {
-          flip();
         }
       });
       stage.addEventListener('pointercancel', endPointer);
-      stage.append(img, pinImg, curBadge, pinBadge, prev, next, dots, tools,
-        resetChip, flipBtn);
-      tools.append(pinBtn, pickBtn, rejBtn, deferBtn, oddsBtn, sourceBtn);
-      top.append(back, ...modeBtns, info, twinChip, pinInfo, autoBtn, resetBtn,
-        surveyBtn,
+      stage.append(img, pinImg, curBadge, pinBadge, prev, next, dots,
+        resetChip);
+      top.append(back, queuePos, tierChip, info, sessionPos, moreBtn,
         kbdLegendBtn([
           ['←/→', 'cycle members'],
-          ['A', 'pick this member'],
+          ['A', 'keep this member'],
           ['F', 'reject this member'],
+          ['Q', 'odds — not a duplicate'],
           ['D', 'defer this member'],
-          ['q/Q', 'odds — not a duplicate'],
           ['P', 'pin / unpin'],
           ['Space', 'flip pinned ↔ current'],
           ['T', 'jump to the twin'],
-          ['S', 'survey grid'],
-          ['R', 'reset the image view'],
-          ['C', 'commit & next family'],
-          ['Esc', 'back'],
+          ['G', 'grid / rows mass-mark'],
+          ['R / 0', 'reset the image view'],
+          ['+ / −', 'zoom in / out (wheel + double-tap too)'],
+          ['C / Enter', 'commit & next family'],
+          ['?', 'this legend'],
+          ['Esc', 'back to families'],
         ]));
-      const countLine = document.createElement('div');
-      countLine.style.cssText = 'display:flex;gap:10px;align-items:center;justify-content:center;flex-shrink:0;';
-      // zoom mirror (2026-12-10): FaceCycle send lives beside commit — no
-      // dismiss-overlay round trip per family.
-      const zoomFc = document.createElement('button');
-      zoomFc.id = 'ss-zoom-facecycle';
-      zoomFc.className = 'ee-btn';
-      zoomFc.style.minHeight = '44px';
-      zoomFc.disabled = true;
-      countLine.append(zoomFc, commitNext, count);
+      // ── VERDICT RAIL (2026-12-12) ── fixed beside the stage, never
+      // floating on the picture: twin chip, the four verdicts, marked
+      // count, Pin/Flip, Grid toggle, 📁 (routable only), note,
+      // proposal ruling, Commit & next pinned to the rail bottom.
+      const rail = document.createElement('div');
+      rail.className = 'ss-rail';
+      rail.id = 'ss-rail';
+      const railMeta = document.createElement('div');
+      railMeta.className = 'rail-meta';
+      railMeta.title = current.id;
+      railMeta.textContent =
+        `${current.id} · ${current.members.length} members`;
+      const saveBadge = document.createElement('span');
+      saveBadge.className = 'ss-badge saved';
+      saveBadge.id = 'ss-save-badge';
+      saveBadge.textContent = saveStateText();
+      railMeta.append(' ', saveBadge);
+      // Note demoted from the always-on bottom bar: a rail toggle that
+      // expands the (moved) note input; badge dot when a note exists.
+      // The input node itself moves so toCommitPayload keeps reading
+      // el.note.value exactly as before.
+      const noteBtn = document.createElement('button');
+      noteBtn.className = 'ee-btn';
+      noteBtn.id = 'ss-note-toggle';
+      noteBtn.title = 'family note (rides every verdict payload)';
+      const noteRow = document.createElement('div');
+      noteRow.className = 'rail-note-row';
+      noteRow.style.display = el.note.value ? 'flex' : 'none';
+      noteRow.appendChild(el.note);
+      const paintNoteBtn = () => {
+        noteBtn.textContent = el.note.value ? '✎ Note •' : '✎ Note';
+      };
+      el.note.oninput = paintNoteBtn;
+      noteBtn.addEventListener('click', () => {
+        const show = noteRow.style.display === 'none';
+        noteRow.style.display = show ? 'flex' : 'none';
+        if (show) el.note.focus();
+      });
+      paintNoteBtn();
+      // Proposal ruling in the rail: Meld / Keep(-together) / Reject
+      // applied to all staging members at once (same verdict values
+      // and ledger shape as ruling member-by-member; one persist).
+      // The banner above the stage keeps the target comparison visible.
+      const pm = current.proposed_merge;
+      const rulingBox = document.createElement('div');
+      rulingBox.className = 'rail-proposal';
+      rulingBox.id = 'ss-proposal-ruling';
+      const rulingBtns = {};
+      if (pm) {
+        const lbl = document.createElement('div');
+        lbl.className = 'lbl';
+        lbl.textContent = `Proposal → ${pm.family_id}`;
+        rulingBox.appendChild(lbl);
+        const multi = current.members.length > 1;
+        for (const [verdict, label, title] of [
+          ['melded', '⑂ Meld', 'merge into the proposed family'],
+          ['kept', multi ? '✓ Keep together' : '✓ Keep separate',
+           multi ? 'break off as their own family'
+                 : 'stays separate as its own family'],
+          ['rejected', '✕ Reject', 'discard the new file(s) — no merge'],
+        ]) {
+          const b = document.createElement('button');
+          b.className = 'ee-btn';
+          b.id = `ss-ruling-${verdict}`;
+          b.textContent = label;
+          b.title = title;
+          b.addEventListener('click', () => {
+            for (const m of current.members) {
+              draft.verdicts[m.path] = verdict;
+            }
+            draft.picks = verdict === 'kept'
+              ? current.members.map(m => m.path) : [];
+            persistDraft();   // one POST for the ruling
+            updateFacecycleBtn();
+            trace(`proposal ruling → ${verdict}`);
+            paint();
+          });
+          rulingBtns[verdict] = b;
+          rulingBox.appendChild(b);
+        }
+      }
+      const paintProposalRuling = () => {
+        if (!pm) return;
+        const vs = current.members.map(m => verdictOf(m));
+        for (const [verdict, b] of Object.entries(rulingBtns)) {
+          const active = vs.length && vs.every(v => v === verdict);
+          b.style.borderColor = active ? '#e8c37a' : '';
+          b.style.color = active ? '#e8c37a' : '';
+        }
+      };
+      rail.append(railMeta, twinChip, pickBtn, rejBtn, oddsBtn, deferBtn,
+        count, pinBtn, flipBtn, gridBtn, sourceBtn, noteBtn, noteRow,
+        ...(pm ? [rulingBox] : []), commitNext);
+      const stageCol = document.createElement('div');
+      stageCol.className = 'ss-stage-col';
+      stageCol.append(stage, thumbStrip);
+      const main = document.createElement('div');
+      main.className = 'ss-review-main';
+      main.append(stageCol, rail);
       const pStrip = proposalStrip();
-      ov.append(top, ...(pStrip ? [pStrip] : []), stage, thumbStrip, countLine);
+      ov.append(top, ...(pStrip ? [pStrip] : []), main);
       el.detail.appendChild(ov);
+      if (fcFamily !== current.id) refreshFacecycle(); else updateFacecycleBtn();
+      updateSaveBadge();
       paint();
     }
 
-    function openSurvey() {
-      closeSurvey();
-      // zoom-first entry (2026-10-08p): the auto-opened zoom overlay must
-      // not linger beneath a survey opened from the spread/zoom toggle —
-      // stale duplicate #ss-zoom ids break Esc/back disambiguation.
+    // ── GRID / ROWS (2026-12-12 redesign) ─────────────────────────────
+    // One mass-mark surface absorbing survey (inspect grid), sift
+    // (keep/reject grid) and review mode (keyboard rows): all members
+    // visible (rejected dimmed, never vanished — you can't audit what
+    // you can't see), Grid or Rows density, tap-action modes
+    // Inspect/Keep/Reject/Odds/Defer/Meld-select, harmonized keys
+    // A/F/Q/D everywhere. Same draft, same per-mark persistence;
+    // bulk range/sweep actions mutate-then-persist once.
+    let gridDensity = (() => {
+      try { return localStorage.eeDupeGridDensity === 'rows' ? 'rows' : 'grid'; }
+      catch (_) { return 'grid'; }
+    })();
+    let gridAction = 'inspect';   // inspect|kept|rejected|odds|deferred|meld
+    let gridFocus = 0;
+    let gridAnchor = null;        // shift-click range anchor (member index)
+
+    function openGrid(focusIdx) {
+      closeMenu();
       el.detail.querySelector('#ss-zoom')?.remove();
-      surveyFocus = 0;
-      meldSel.clear();      // meld selection is per survey visit
-      meldMode = false;
+      el.detail.querySelector('#ss-grid')?.remove();
+      if (typeof focusIdx === 'number') gridFocus = focusIdx;
+      gridFocus = Math.max(0, Math.min(gridFocus, current.members.length - 1));
+      gridAnchor = null;
+      trace(`grid open density=${gridDensity} action=${gridAction}`);
       const ov = document.createElement('div');
       ov.className = 'ss-overlay';
-      ov.id = 'ss-survey';
+      ov.id = 'ss-grid';
       const top = document.createElement('div');
-      top.className = 'ss-ov-top';
+      top.className = 'ss-review-head';
+      const back = document.createElement('button');
+      back.className = 'ee-btn';
+      back.id = 'ss-grid-back';
+      back.textContent = '‹ Review';
+      back.title = 'back to the review surface (Esc / G)';
+      back.dataset.kbd = 'Esc';
+      back.addEventListener('click', () => {
+        ov.remove();
+        openZoom(gridFocus, 'review');
+      });
       const info = document.createElement('span');
-      info.textContent = `Survey — all ${current.members.length} members · tap an image to inspect`;
-      const close = document.createElement('button');
-      close.className = 'ee-btn';
-      close.textContent = '✕ Back to stack';
-      close.dataset.kbd = 'Esc';
-      close.addEventListener('click', () => { closeSurvey(); renderSpread(); });
-      // ── MELD SELECT (2026-10-08g): multi-select members as merge
-      // candidates — orthogonal to keep/reject verdicts. 1..8 cap reused
-      // from the gallery handoff planner. On 'Meld these' the batch hands
-      // off to FaceCycle with the family context; Save back there collapses
-      // the group. This IS the dupe→FaceCycle handoff — no separate
-      // non-meld path (operator decision, 2026-10-08).
-      const meldBtn = document.createElement('button');
-      meldBtn.className = 'ee-btn';
-      meldBtn.id = 'ss-meld-mode';
-      meldBtn.textContent = '⑂ Meld select';
-      meldBtn.title = 'multi-select members to blend into one in FaceCycle';
-      top.appendChild(meldBtn);
-      const grid = document.createElement('div');
-      grid.className = 'ss-survey-grid';
+      info.id = 'ss-grid-info';
+      const seg = (items, currentVal, onPick, id) => {
+        const wrap = document.createElement('span');
+        wrap.className = 'seg';
+        if (id) wrap.id = id;
+        for (const [val, label, title] of items) {
+          const b = document.createElement('span');
+          b.className = 'seg-btn' + (val === currentVal ? ' active' : '');
+          b.dataset.val = val;
+          b.textContent = label;
+          if (title) b.title = title;
+          b.addEventListener('click', () => onPick(val));
+          wrap.appendChild(b);
+        }
+        return wrap;
+      };
+      const densitySeg = seg(
+        [['grid', '▦ Grid'], ['rows', '☰ Rows']], gridDensity, (v) => {
+          gridDensity = v;
+          try { localStorage.eeDupeGridDensity = v; } catch (_) {}
+          openGrid(gridFocus);
+        }, 'ss-grid-density');
+      const actionSeg = seg(
+        [['inspect', 'Inspect', 'tap opens the member in review'],
+         ['kept', '✓ Keep', 'tap toggles Keep (A)'],
+         ['rejected', '✕ Reject', 'tap toggles Reject (F)'],
+         ['odds', '◑ Odds', 'tap toggles Odds — not a duplicate (Q)'],
+         ['deferred', '⏸ Defer', 'tap toggles Defer (D)'],
+         ['meld', '⑂ Meld', 'multi-select 1–8 to blend in FaceCycle']],
+        gridAction, (v) => { gridAction = v; openGrid(gridFocus); },
+        'ss-grid-action');
+      const sessionPos = document.createElement('span');
+      sessionPos.textContent =
+        sessionProgressText(sessionResolved, sessionSeen.size);
+      const commitBtn = document.createElement('button');
+      commitBtn.className = 'ee-btn primary';
+      commitBtn.id = 'ss-grid-commit';
+      commitBtn.dataset.kbd = 'C';
+      commitBtn.textContent = 'Commit & next ›';
+      commitBtn.title = 'commit the draft, then open the next family (C)';
+      commitBtn.addEventListener('click', () => commitAndNext());
+      top.append(back, info, densitySeg, actionSeg, sessionPos, commitBtn,
+        kbdLegendBtn([
+          ['A / F / Q / D', 'keep / reject / odds / defer focused'],
+          ['←/→/↑/↓ · j/k', 'move focus'],
+          ['Enter', 'inspect focused in review'],
+          ['Space', 'apply tap-action to focused'],
+          ['Shift-click', 'apply tap-action to a range'],
+          ['C', 'commit & next family'],
+          ['?', 'this legend'],
+          ['G / Esc', 'back to review'],
+        ]));
+      const body = document.createElement('div');
+      body.id = 'ss-grid-body';
+      // footer: meld bar (meld action) + reject-rest sweep + hint
+      const bar = document.createElement('div');
+      bar.className = 'ss-meld-bar';
+      bar.id = 'ss-grid-bar';
+      const meldGo = document.createElement('button');
+      meldGo.className = 'ee-btn primary';
+      meldGo.id = 'ss-meld-go';
+      meldGo.addEventListener('click', doMeldHandoff);
+      const sweep = document.createElement('button');
+      sweep.className = 'ee-btn sweep';
+      sweep.id = 'ss-grid-sweep';
+      sweep.textContent = 'Reject the rest';
+      sweep.title = 'reject every unhandled member (one save)';
+      sweep.addEventListener('click', () => {
+        const n = unhandled().length;
+        for (const m of unhandled()) draft.verdicts[m.path] = 'rejected';
+        draft.picks = draft.picks.filter(p => draft.verdicts[p] === 'kept');
+        trace(`grid sweep — rejected ${n} remainder`);
+        persistDraft();   // one POST for the bulk action
+        updateFacecycleBtn();
+        renderGridBody();
+      });
+      const hint = document.createElement('span');
+      hint.className = 'note';
+      hint.textContent = 'marks save as you go · rejected stay visible, dimmed';
+      bar.append(meldGo, sweep, hint);
+      ov.append(top, body, bar);
+      el.detail.appendChild(ov);
+      if (fcFamily !== current.id) refreshFacecycle(); else updateFacecycleBtn();
+      renderGridBody();
+    }
+
+    function gridCellClasses(m) {
+      const v = verdictOf(m);
+      return 'ss-cell' + (v ? ` ${DRAFT_CLASSES[v]}` : '') +
+        (v === 'kept' ? ' keep' : '') +
+        (meldSel.has(m.path) ? ' meldsel' : '') +
+        (v === 'rejected' || v === 'odds' ? ' dimmed' : '');
+    }
+
+    function renderGridBody() {
+      const ov = el.detail.querySelector('#ss-grid');
+      const body = el.detail.querySelector('#ss-grid-body');
+      if (!ov || !body) return;
+      const marked = current.members.filter(m => verdictOf(m)).length;
+      ov.querySelector('#ss-grid-info').textContent =
+        `${gridDensity === 'rows' ? 'Rows' : 'Grid'} — ` +
+        `${current.members.length} members · ${marked} marked`;
+      const meldGo = ov.querySelector('#ss-meld-go');
+      meldGo.style.display = gridAction === 'meld' ? '' : 'none';
+      meldGo.textContent = `Meld these (${meldSel.size})`;
+      meldGo.disabled = meldSel.size < 1 || meldSel.size > 8;
+      ov.querySelector('#ss-grid-sweep').disabled = !unhandled().length;
+      body.className = gridDensity === 'rows' ? 'ss-grid-rows' : 'ss-grid-cells';
+      body.innerHTML = '';
       current.members.forEach((m, i) => {
-        const cell = document.createElement('div');
         const v = verdictOf(m);
-        cell.className = 'ss-cell' + (v ? ` ${DRAFT_CLASSES[v]}` : '');
+        const cell = document.createElement('div');
+        cell.className = gridCellClasses(m) +
+          (gridDensity === 'rows' ? ' ss-row' : '') +
+          (i === gridFocus ? ' kbd-focus' : '');
+        cell.dataset.idx = i;
         const img = document.createElement('img');
         img.loading = 'lazy';
         setImg(img, m);
         const nm = document.createElement('div');
         nm.className = 'nm';
         nm.textContent = m.name;
-        // no overlay icon — the whole cell is the tap target; near-twin
-        // differences live in exactly the pixels an icon used to cover.
-        cell.addEventListener('click', () => {
-          if (meldMode) { toggleMeldSel(m, cell); return; }
-          openZoom(i, 'survey');
-        });
         cell.append(img, nm);
-        grid.appendChild(cell);
+        if (v === 'kept') {
+          const ord = document.createElement('span');
+          ord.className = 'ord-badge';
+          const rank = draft.picks.indexOf(m.path) + 1;
+          ord.textContent = rank === 1 ? '1st' : rank === 2 ? '2nd'
+            : rank === 3 ? '3rd' : `${rank}th`;
+          cell.appendChild(ord);
+        }
+        if (gridDensity === 'rows') {
+          const tag = document.createElement('span');
+          tag.className = `vtag ${v ? DRAFT_CLASSES[v] : ''}`;
+          tag.textContent = v ? `# ${i + 1} · ${v}` : `# ${i + 1}`;
+          cell.appendChild(tag);
+          // per-row verdict buttons: review mode's rows, now touchable
+          const btns = document.createElement('span');
+          btns.className = 'row-verdicts';
+          for (const [verdict, label] of
+               [['kept', '✓'], ['rejected', '✕'], ['odds', '◑'], ['deferred', '⏸']]) {
+            const b = document.createElement('button');
+            b.className = 'ee-btn row-verdict' + (v === verdict ? ' active' : '');
+            b.textContent = label;
+            b.title = `${verdict} ${m.name}`;
+            b.addEventListener('click', (e) => {
+              e.stopPropagation();
+              gridFocus = i;
+              applyGridVerdict(m, verdict);
+            });
+            btns.appendChild(b);
+          }
+          cell.appendChild(btns);
+        }
+        cell.addEventListener('click', (e) => gridTap(m, i, e));
+        body.appendChild(cell);
       });
-      // meld action bar (bottom, 40px touch targets)
-      const bar = document.createElement('div');
-      bar.className = 'ss-meld-bar';
-      bar.id = 'ss-meld-bar';
-      bar.style.display = 'none';
-      const meldGo = document.createElement('button');
-      meldGo.className = 'ee-btn primary';
-      meldGo.id = 'ss-meld-go';
-      meldGo.textContent = 'Meld these (0)';
-      meldGo.disabled = true;
-      meldGo.addEventListener('click', doMeldHandoff);
-      const meldExit = document.createElement('button');
-      meldExit.className = 'ee-btn';
-      meldExit.textContent = 'Exit meld select';
-      meldExit.addEventListener('click', () => {
-        meldMode = false; meldSel.clear(); paintMeldBar();
-        grid.querySelectorAll('.ss-cell.meldsel').forEach(c => c.classList.remove('meldsel'));
-      });
-      bar.append(meldGo, meldExit);
-      meldBtn.addEventListener('click', () => {
-        meldMode = !meldMode;
-        paintMeldBar();
-      });
-      top.append(info, close,
-        kbdLegendBtn([
-          ['←/→/↑/↓', 'move the focus cell'],
-          ['Enter / Space', 'inspect the focused cell'],
-          ['Esc', 'back to spread'],
-        ]));
-      ov.append(top, grid, bar);
-      el.detail.appendChild(ov);
-      paintSurveyFocus();
+      paintGridFocus();
     }
-    function toggleMeldSel(m, cell) {
-      if (meldSel.has(m.path)) { meldSel.delete(m.path); cell.classList.remove('meldsel'); }
-      else { meldSel.add(m.path); cell.classList.add('meldsel'); }
-      paintMeldBar();
+
+    function paintGridFocus() {
+      const cells = el.detail.querySelectorAll('#ss-grid-body .ss-cell');
+      cells.forEach((c, i) => c.classList.toggle('kbd-focus', i === gridFocus));
+      cells[gridFocus]?.scrollIntoView({ block: 'nearest' });
     }
-    function paintMeldBar() {
-      const bar = el.detail.querySelector('#ss-meld-bar');
-      if (!bar) return;
-      bar.style.display = meldMode ? 'flex' : 'none';
-      const go = bar.querySelector('#ss-meld-go');
-      const n = meldSel.size;
-      go.textContent = `Meld these (${n})`;
-      go.disabled = !meldMode || n < 1 || n > 8;
+
+    function gridStepKey(key) {
+      const cells = [...el.detail.querySelectorAll('#ss-grid-body .ss-cell')];
+      if (!cells.length) return;
+      let delta = 0;
+      if (key === 'ArrowLeft' || key === 'k') delta = -1;
+      else if (key === 'ArrowRight' || key === 'j') delta = 1;
+      else if (key === 'ArrowUp' || key === 'ArrowDown') {
+        if (gridDensity === 'rows') {
+          delta = key === 'ArrowUp' ? -1 : 1;
+        } else {
+          const top0 = cells[0].offsetTop;
+          const cols = Math.max(1,
+            cells.filter(c => c.offsetTop === top0).length);
+          delta = key === 'ArrowUp' ? -cols : cols;
+        }
+      }
+      gridFocus = gridStep(current.members, gridFocus, delta);
+      paintGridFocus();
+    }
+
+    // Apply/toggle one verdict on one member from the grid. Tap-action
+    // semantics: same verdict clears, a different verdict replaces
+    // (mass-mark speed; the rail still requires unmark-first). Stored
+    // verdict values and ledger shape are unchanged.
+    function applyGridVerdict(m, verdict) {
+      const next = gridTapVerdict(verdictOf(m), verdict);
+      if (next === 'kept' || next === 'rejected')
+        sigLogOverride(m.path, next);
+      setVerdict(m.path, next);
+      trace(`grid ${verdict} ${m.name} → ${verdictOf(m) || 'unhandled'}`);
+      renderGridBody();
+    }
+
+    function gridTap(m, i, e) {
+      gridFocus = i;
+      if (gridAction === 'inspect') {
+        el.detail.querySelector('#ss-grid')?.remove();
+        openZoom(i, 'grid');
+        return;
+      }
+      if (gridAction === 'meld') {
+        toggleMeldSel(m);
+        renderGridBody();
+        return;
+      }
+      if (e && e.shiftKey && gridAnchor !== null && gridAnchor !== i) {
+        // range apply: one bulk mutation, one persist
+        const [a, b] = [Math.min(gridAnchor, i), Math.max(gridAnchor, i)];
+        for (const mm of current.members.slice(a, b + 1)) {
+          draft.verdicts[mm.path] = gridAction;
+          if (gridAction === 'kept' && !draft.picks.includes(mm.path))
+            draft.picks.push(mm.path);
+          if (gridAction !== 'kept')
+            draft.picks = draft.picks.filter(p => p !== mm.path);
+        }
+        trace(`grid range ${a}-${b} → ${gridAction}`);
+        persistDraft();
+        updateFacecycleBtn();
+        gridAnchor = i;
+        renderGridBody();
+        return;
+      }
+      gridAnchor = i;
+      applyGridVerdict(m, gridAction);
+    }
+
+    // Keyboard mark on the focused member, then advance to the next
+    // unhandled (the old review-mode flow, harmonized letters).
+    function gridMarkFocused(verdict) {
+      const m = current.members[gridFocus];
+      if (!m) return;
+      const was = verdictOf(m);
+      applyGridVerdict(m, verdict);
+      if (!was && verdictOf(m))
+        gridFocus = nextGridFocus(current.members, draft.verdicts, gridFocus);
+      paintGridFocus();
+    }
+
+    function toggleMeldSel(m) {
+      if (meldSel.has(m.path)) meldSel.delete(m.path);
+      else meldSel.add(m.path);
     }
     // Hand the meld batch to FaceCycle through the SAME jailed-url planner
     // and event the gallery multi-select handoff uses, plus the family
@@ -2587,533 +2778,6 @@ registerModule({
           provenance: { kind: 'dupe', family: familyId, paths: memberPaths },
         },
       }));
-    }
-    function closeSurvey() { el.detail.querySelector('#ss-survey')?.remove(); }
-
-    // ── SIFT view (2026-10-08c) — keep-K-of-N over the family. Same draft
-    // state as the spread (verdicts + picks); marks persist per-mark (Bug 4).
-    // Shows members that are NOT rejected (unhandled + kept) as a grid;
-    // tap toggles keep with an ordinal badge; ✕ rejects individually;
-    // 'Reject the rest' sweeps all unhandled non-kept members to rejected.
-    // Exit ('back to stack') restores the spread with the draft intact.
-    let siftFocus = 0;   // keyboard-highlighted cell index in the sift grid
-    function siftMembers() {
-      return current.members.filter(m => verdictOf(m) !== 'rejected');
-    }
-    function openSift() {
-      closeSift();
-      trace('sift enter');
-      siftFocus = 0;
-      const ov = document.createElement('div');
-      ov.className = 'ss-overlay';
-      ov.id = 'ss-sift';
-      const top = document.createElement('div');
-      top.className = 'ss-ov-top';
-      const info = document.createElement('span');
-      info.textContent = 'Sift — tap to keep (ordered picks) · ✕ rejects · same draft';
-      const close = document.createElement('button');
-      close.className = 'ee-btn';
-      close.textContent = '✕ Back to stack';
-      close.dataset.kbd = 'Esc';
-      close.addEventListener('click', () => { closeSift(); renderSpread(); });
-      const grid = document.createElement('div');
-      grid.className = 'ss-sift-grid';
-      grid.id = 'ss-sift-grid';
-      const bar = document.createElement('div');
-      bar.className = 'ss-sift-bar';
-      const count = document.createElement('span');
-      count.className = 'keep-count';
-      const sweep = document.createElement('button');
-      sweep.className = 'ee-btn sweep';
-      sweep.id = 'ss-sift-sweep';
-      const note = document.createElement('span');
-      note.className = 'note';
-      note.textContent = 'state-in-layout: keeps + counter stay visible here; marks save as you go';
-      sweep.addEventListener('click', () => {
-        try {
-          const n = unhandled().length;
-          for (const m of unhandled()) draft.verdicts[m.path] = 'rejected';
-          trace(`sift sweep — rejected ${n} remainder`);
-          persistDraft();   // one POST for the bulk action
-          renderSiftBody();
-        } catch (err) {
-          job(`sift sweep: ${err.message}`, 'err');
-          console.error('sift sweep failed', err);
-        }
-      });
-      bar.append(count, sweep, note);
-      top.append(info, close, kbdLegendBtn([
-        ['←/→/↑/↓', 'move the focus cell'],
-        ['Enter / P', 'toggle keep on the focused cell'],
-        ['F', 'reject the focused cell'],
-        ['Esc', 'back to stack'],
-      ]));
-      ov.append(top, grid, bar);
-      el.detail.appendChild(ov);
-      renderSiftBody();
-    }
-    function closeSift() { el.detail.querySelector('#ss-sift')?.remove(); }
-
-    function renderSiftBody() {
-      const grid = el.detail.querySelector('#ss-sift-grid');
-      const ov = el.detail.querySelector('#ss-sift');
-      if (!grid || !ov) return;
-      const mem = siftMembers();
-      const keeps = draft.picks.length;
-      const count = ov.querySelector('.keep-count');
-      const sweep = ov.querySelector('#ss-sift-sweep');
-      count.textContent = `${keeps} kept of ${current.members.length}`;
-      sweep.textContent = 'Reject the rest';
-      sweep.disabled = !unhandled().length;
-      grid.innerHTML = '';
-      mem.forEach((m, i) => {
-        const v = verdictOf(m);
-        const cell = document.createElement('div');
-        cell.className = 'ss-cell' + (v === 'kept' ? ' keep' : v ? ` ${DRAFT_CLASSES[v]}` : '');
-        const img = document.createElement('img');
-        img.loading = 'lazy';
-        setImg(img, m);
-        const nm = document.createElement('div');
-        nm.className = 'nm';
-        nm.textContent = m.name;
-        cell.append(img, nm);
-        if (v === 'kept') {
-          const ord = document.createElement('span');
-          ord.className = 'ord-badge';
-          const rank = draft.picks.indexOf(m.path) + 1;
-          ord.textContent = rank === 1 ? '1st' : rank === 2 ? '2nd'
-            : rank === 3 ? '3rd' : `${rank}th`;
-          cell.appendChild(ord);
-        } else if (!v) {
-          const rej = document.createElement('button');
-          rej.className = 'sift-rej';
-          rej.textContent = '✕';
-          rej.title = `reject ${m.name}`;
-          rej.addEventListener('click', e => {
-            e.stopPropagation();
-            try {
-              setVerdict(m.path, 'rejected');   // persists; no spread render
-              trace(`sift reject ${m.name}`);
-              renderSiftBody();
-            }
-            catch (err) { job(`sift reject: ${err.message}`, 'err'); console.error('sift reject failed', err); }
-          });
-          cell.appendChild(rej);
-        }
-        cell.addEventListener('click', () => {
-          try {
-            // draft mutation ONLY — renderSpread would wipe this overlay.
-            if (v === 'kept') {
-              setVerdict(m.path, null);
-            } else if (!v) {
-              setVerdict(m.path, 'kept');
-            }
-            trace(`sift toggle ${m.name} → ${verdictOf(m) || 'unhandled'}`);
-            renderSiftBody();
-          } catch (err) {
-            job(`sift toggle: ${err.message}`, 'err');
-            console.error('sift toggle failed', err);
-          }
-        });
-        grid.appendChild(cell);
-      });
-      siftFocus = Math.max(0, Math.min(siftFocus, mem.length - 1));
-      paintSiftFocus();
-    }
-
-    function paintSiftFocus() {
-      const cells = el.detail.querySelectorAll('#ss-sift-grid .ss-cell');
-      cells.forEach((c, i) => c.classList.toggle('kbd-focus', i === siftFocus));
-      cells[siftFocus]?.scrollIntoView({ block: 'nearest' });
-    }
-    function siftStep(key) {
-      const cells = [...el.detail.querySelectorAll('#ss-sift-grid .ss-cell')];
-      if (!cells.length) return;
-      const top0 = cells[0].offsetTop;
-      const cols = Math.max(1, cells.filter(c => c.offsetTop === top0).length);
-      const moves = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -cols, ArrowDown: cols };
-      siftFocus = Math.max(0, Math.min(cells.length - 1, siftFocus + (moves[key] || 0)));
-      paintSiftFocus();
-    }
-    function siftToggleFocused() {
-      const m = siftMembers()[siftFocus];
-      if (!m) return;
-      const v = verdictOf(m);
-      // draft mutation ONLY — doPick/doReject re-render the spread, which
-      // wipes this overlay; sift re-renders its own body instead.
-      if (v === 'kept') {
-        setVerdict(m.path, null);
-      } else if (!v) {
-        setVerdict(m.path, 'kept');
-      }
-      trace(`sift kbd toggle ${m.name} → ${verdictOf(m) || 'unhandled'}`);
-      renderSiftBody();
-    }
-    function siftRejectFocused() {
-      const m = siftMembers()[siftFocus];
-      if (!m || verdictOf(m)) return;
-      setVerdict(m.path, 'rejected');   // persists; sift re-renders its own body
-      trace(`sift kbd reject ${m.name}`);
-      renderSiftBody();
-    }
-
-    function toolBtn(txt, title, fn) {
-      const b = document.createElement('button');
-      b.className = 'ss-tool';
-      b.textContent = txt;
-      b.title = title;
-      b.addEventListener('click', e => { e.stopPropagation(); fn(); });
-      return b;
-    }
-
-    // Champion gestures: tap=pick, swipe-down=reject, long-press=menu,
-    // buttons for reject + full-size (pilot both reject controls).
-    function bindChampionGestures(champ, m) {
-      let press = null, lpTimer = null;
-      const clear = () => { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } };
-      champ.addEventListener('pointerdown', e => {
-        if (e.target.closest('button')) return;
-        press = { x: e.clientX, y: e.clientY, dy: 0, moved: false, menuFired: false };
-        try { champ.setPointerCapture(e.pointerId); } catch (_) {}
-        clear();
-        lpTimer = setTimeout(() => {
-          if (press && !press.moved) {
-            press.menuFired = true;
-            const r = champ.getBoundingClientRect();
-            openMenu(r.left + r.width / 2, r.top + 20);
-          }
-        }, 500);
-      });
-      champ.addEventListener('pointermove', e => {
-        if (!press) return;
-        const dy = e.clientY - press.y;
-        const dx = e.clientX - press.x;
-        if (Math.hypot(dx, dy) > 10) {
-          press.moved = true;
-          clear();
-        }
-        if (dy > 0) {
-          press.dy = dy;
-          champ.style.transform = `translateY(${Math.min(dy, 200)}px) rotate(${dy / 40}deg)`;
-          champ.style.opacity = String(Math.max(0.3, 1 - dy / 260));
-        }
-      });
-      const finish = (e, cancelled) => {
-        if (!press) return;
-        const { dy, moved, menuFired } = press;
-        press = null;
-        clear();
-        champ.style.transform = '';
-        champ.style.opacity = '';
-        if (cancelled || menuFired) return;
-        if (dy > 80 && moved) { doReject(m); return; }
-        if (!moved) doPick(m);
-      };
-      champ.addEventListener('pointerup', e => finish(e, false));
-      champ.addEventListener('pointercancel', e => finish(e, true));
-    }
-
-    // Picks-strip drag reorder: pointerdown on a chip → track x → live swap.
-    function bindChipDrag(chip, path) {
-      let drag = null;
-      chip.addEventListener('pointerdown', e => {
-        drag = { startX: e.clientX, dx: 0, moved: false };
-        try { chip.setPointerCapture(e.pointerId); } catch (_) {}
-        e.preventDefault();
-      });
-      chip.addEventListener('pointermove', e => {
-        if (!drag) return;
-        drag.dx = e.clientX - drag.startX;
-        if (Math.abs(drag.dx) > 6) drag.moved = true;
-        if (drag.moved) {
-          chip.style.transform = `translateX(${drag.dx}px)`;
-          chip.style.zIndex = '5';
-          const strip = chip.parentElement;
-          const chips = [...strip.querySelectorAll('.ss-pick-chip')]
-            .filter(c => c !== chip);
-          const target = chips.find(c => {
-            const r = c.getBoundingClientRect();
-            return e.clientX >= r.left && e.clientX <= r.right;
-          });
-          if (target) {
-            const from = draft.picks.indexOf(path);
-            const to = draft.picks.indexOf(target.dataset.path);
-            draft.picks.splice(from, 1);
-            draft.picks.splice(to, 0, path);
-            renderStripOnly();
-            // keep dragging the same chip (it was re-rendered)
-            const nue = strip.querySelector(`.ss-pick-chip[data-path="${CSS.escape(path)}"]`);
-            if (nue) { drag.startX = e.clientX; drag.dx = 0; }
-          }
-        }
-      });
-      const end = (cancelled) => {
-        if (!drag) return;
-        const tap = !drag.moved && !cancelled;
-        drag = null;
-        renderStripOnly();
-        if (tap) unPick(current.members.find(m => m.path === path));
-      };
-      chip.addEventListener('pointerup', () => end(false));
-      chip.addEventListener('pointercancel', () => end(true));
-    }
-
-    function renderStripOnly() {
-      const strip = el.detail.querySelector('#ss-strip');
-      if (!strip) return renderSpread();
-      const lbl = strip.querySelector('.lbl');
-      strip.innerHTML = '';
-      strip.appendChild(lbl);
-      const ps = picks();
-      if (draft.melded) {
-        const a = current.members.find(m => m.path === draft.melded[0]);
-        const b = current.members.find(m => m.path === draft.melded[1]);
-        if (a && b) {
-          const chip = document.createElement('div');
-          chip.className = 'ss-meld-chip';
-          chip.title = 'Melded pair — tap to undo';
-          const ia = document.createElement('img'); setImg(ia, a);
-          const ib = document.createElement('img'); setImg(ib, b);
-          const t = document.createElement('span');
-          t.textContent = 'meld';
-          t.style.cssText = 'font-size:11px;color:#7ab8e8;';
-          chip.append(ia, ib, t);
-          chip.addEventListener('click', () => {
-            draft.melded.forEach(p => delete draft.verdicts[p]);
-            draft.melded = null;
-            persistDraft();   // one POST for the undo action
-            renderSpread();
-          });
-          strip.appendChild(chip);
-        }
-      }
-      if (!ps.length && !draft.melded) {
-        const n = document.createElement('span');
-        n.className = 'ss-empty-note';
-        n.textContent = 'tap the big card to pick it';
-        strip.appendChild(n);
-      }
-      ps.forEach((m, i) => {
-        const chip = document.createElement('div');
-        chip.className = 'ss-pick-chip';
-        chip.dataset.path = m.path;
-        chip.title = `pick #${i + 1} — drag to reorder, tap to un-pick`;
-        const img = document.createElement('img');
-        setImg(img, m);
-        const ord = document.createElement('span');
-        ord.className = 'ord';
-        ord.textContent = `#${i + 1}`;
-        chip.append(img, ord);
-        bindChipDrag(chip, m.path);
-        strip.appendChild(chip);
-      });
-    }
-
-    function renderSpread() {
-      if (!current || committed) return;
-      closeMenu();
-      if (fcFamily !== current.id) refreshFacecycle(); else updateFacecycleBtn();
-      const champ = championMember();
-      if (!champ) return;
-      el.detail.innerHTML = '';
-
-      // header
-      const head = document.createElement('div');
-      head.className = 'ss-header';
-      const pk = picks().length, rj = rejectedMembers().length, uh = unhandled().length;
-      const marked = current.members.length - uh;
-      const dots = current.members.map(m => {
-        const v = verdictOf(m);
-        return `<span class="ss-dot ${v ? DRAFT_CLASSES[v] : ''}" title="${m.name}${v ? ' · ' + v : ''}"></span>`;
-      }).join('');
-      head.innerHTML =
-        `<span class="fam-id">${current.id}</span>` +
-        `<span>${current.members.length} members</span>` +
-        `<span class="verdict-tag kept">${pk} picked</span>` +
-        `<span class="verdict-tag rejected">${rj} rejected</span>` +
-        `<span>${uh} unhandled</span>` +
-        `<span class="ss-progress" data-id="ss-progress">${marked} / ${current.members.length} marked</span>` +
-        `<span class="ss-dots">${dots}</span>` +
-        `<span class="ss-kbd-pos" id="ss-kbd-pos">⌨ ${current.members.indexOf(champ) + 1}/${current.members.length}</span>` +
-        `<span class="ss-badge saved" id="ss-save-badge">${saveStateText()}</span>`;
-      head.appendChild(kbdLegendBtn([
-        ['←/→', 'cycle champion through challengers'],
-        ['A', 'pick the champion'],
-        ['F', 'reject the champion'],
-        ['D', 'defer the champion'],
-        ['q/Q', 'odds the champion — not a duplicate'],
-        ['R', 'keyboard review mode — g/b/u per member'],
-        ['Esc', 'back to families'],
-      ]));
-      if (finePointer) {
-        const rv = document.createElement('button');
-        rv.id = 'ss-review-btn';
-        rv.className = 'ee-btn kbd-btn';
-        rv.textContent = '⌨ Review';
-        rv.dataset.kbd = 'R';
-        rv.title = 'keyboard review mode: g keep · b reject · u unmark/defer · Enter commit & next';
-        rv.addEventListener('click', toggleReviewMode);
-        head.appendChild(rv);
-      }
-      el.detail.appendChild(head);
-
-      // fan band
-      const fan = document.createElement('div');
-      fan.className = 'ss-fan';
-      const fm = fanMembers();
-      if (!fm.length) {
-        const n = document.createElement('span');
-        n.className = 'ss-empty-note';
-        n.textContent = current.members.length === 1
-          ? 'single member — pick or reject it below'
-          : 'no challengers left — pick or reject the champion';
-        fan.appendChild(n);
-      }
-      for (const m of fm) {
-        const c = document.createElement('div');
-        c.className = 'ss-fan-card';
-        c.style.position = 'relative';
-        c.title = `tap to duel the champion — ${m.name}`;
-        const img = document.createElement('img');
-        img.loading = 'lazy';
-        setImg(img, m);
-        const nm = document.createElement('div');
-        nm.className = 'nm';
-        nm.textContent = m.name;
-        // prior-verdict history badge, if the operator has judged this
-        // member before (signal chips, never auto-applied)
-        const h = signals && signals.members[m.path];
-        const ht = h && sigChipText(h);
-        if (ht) {
-          const badge = document.createElement('span');
-          badge.className = 'sig-mini ' + (h.last === 'rejected' ? 'reject' : 'keep');
-          badge.textContent = h.last === 'rejected' ? `✕${h.rejected}` : `✓${h.kept}`;
-          badge.title = `prior verdicts: ${ht}`;
-          c.appendChild(badge);
-        }
-        if (signals && signals.conflict_members.includes(m.path)) {
-          const fl = document.createElement('span');
-          fl.className = 'sig-mini';
-          fl.style.color = '#e8c37a';
-          fl.textContent = '⚡';
-          fl.title = 'conflicts with hash tiers — see the signals bar';
-          c.appendChild(fl);
-        }
-        c.append(img, nm);
-        c.addEventListener('click', () => duel(m));
-        fan.appendChild(c);
-      }
-      el.detail.appendChild(fan);
-
-      // stage: champion + side controls
-      const stage = document.createElement('div');
-      stage.className = 'ss-stage';
-      const big = document.createElement('div');
-      big.className = 'ss-champ';
-      const bigImg = document.createElement('img');
-      bigImg.src = thumbUrl(champ.path);
-      bigImg.alt = champ.name;
-      const tools = document.createElement('div');
-      tools.className = 'ss-champ-tools';
-      tools.append(
-        toolBtn('⤢', 'inspect full-size — cycle members, pick/reject in place',
-                () => openZoom(current.members.indexOf(champ), 'spread')),
-        toolBtn('☰', 'actions: meld / defer / reject remainder', (e) => {
-          const r = e.target.getBoundingClientRect();
-          openMenu(r.left, r.bottom + 6);
-        }),
-      );
-      const nmBar = document.createElement('div');
-      nmBar.className = 'nm';
-      nmBar.textContent = `${champ.name}${verdictOf(champ) ? ' · ' + verdictOf(champ) : ''}`;
-      big.append(bigImg, tools, nmBar);
-      bindChampionGestures(big, champ);
-
-      const side = document.createElement('div');
-      side.className = 'ss-side';
-      const rejBtn = document.createElement('button');
-      rejBtn.id = 'ss-reject';
-      rejBtn.className = 'ee-btn ss-reject';
-      rejBtn.textContent = '✕ Reject';
-      rejBtn.dataset.kbd = 'F';
-      rejBtn.title = 'reject — or swipe the big card down';
-      rejBtn.addEventListener('click', () => doReject(champ));
-      const survBtn = document.createElement('button');
-      survBtn.id = 'ss-survey-btn';
-      survBtn.className = 'ee-btn';
-      survBtn.textContent = '▦ Survey';
-      survBtn.dataset.kbd = 'Esc';
-      survBtn.title = 'spread all members into a grid (or pinch out)';
-      survBtn.addEventListener('click', openSurvey);
-      const siftBtn = document.createElement('button');
-      siftBtn.id = 'ss-sift-btn';
-      siftBtn.className = 'ee-btn';
-      siftBtn.textContent = '⇅ Sift';
-      siftBtn.title = 'keep-K-of-N pass over the whole family (same draft)';
-      siftBtn.addEventListener('click', openSift);
-      const hint = document.createElement('div');
-      hint.className = 'ss-gesture-hint';
-      hint.textContent = 'tap = pick · swipe down = reject · hold = menu · pinch out = survey';
-      side.append(rejBtn, survBtn, siftBtn, hint);
-      stage.append(big, side);
-      el.detail.appendChild(stage);
-
-      // discard row (face-down, tap to un-reject)
-      const discard = document.createElement('div');
-      discard.className = 'ss-discard';
-      const dl = document.createElement('span');
-      dl.className = 'lbl';
-      dl.textContent = `rejected (${rejectedMembers().length}) — tap to undo`;
-      discard.appendChild(dl);
-      for (const m of rejectedMembers()) {
-        const d = document.createElement('div');
-        d.className = 'ss-dead';
-        d.title = `rejected — tap to restore: ${m.name}`;
-        const img = document.createElement('img');
-        setImg(img, m);
-        d.appendChild(img);
-        d.addEventListener('click', () => unReject(m));
-        discard.appendChild(d);
-      }
-      if (!rejectedMembers().length) {
-        const n = document.createElement('span');
-        n.className = 'ss-empty-note';
-        n.textContent = 'none yet';
-        discard.appendChild(n);
-      }
-      el.detail.appendChild(discard);
-
-      // picks strip
-      const strip = document.createElement('div');
-      strip.className = 'ss-strip';
-      strip.id = 'ss-strip';
-      const sl = document.createElement('span');
-      sl.className = 'lbl';
-      sl.textContent = `picks (${pk}) — drag to reorder · tap to un-pick`;
-      strip.appendChild(sl);
-      el.detail.appendChild(strip);
-      renderStripOnly();
-
-      // pinch-out on the fan band opens survey
-      let pinch = null;
-      fan.addEventListener('touchstart', e => {
-        if (e.touches.length === 2) {
-          const [a, b] = e.touches;
-          pinch = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-        }
-      }, { passive: true });
-      fan.addEventListener('touchmove', e => {
-        if (pinch && e.touches.length === 2) {
-          const [a, b] = e.touches;
-          const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-          if (d / pinch > 1.4) { pinch = null; openSurvey(); }
-        }
-      }, { passive: true });
-      fan.addEventListener('touchend', () => { pinch = null; }, { passive: true });
-
-      // signals bar survives spread re-renders (renderSpread wipes
-      // el.detail) — re-hung after every rebuild, suggestion state intact
-      renderSignalsBar();
     }
 
     function renderCommitted(summary) {
@@ -3136,11 +2800,14 @@ registerModule({
       const backBtn = document.createElement('button');
       backBtn.className = 'ee-btn primary';
       backBtn.textContent = '← Back to families';
-      backBtn.addEventListener('click', () => renderList());
+      backBtn.addEventListener('click', () => {
+        pendingScrollFid = current && current.id;
+        renderList();
+      });
       // Frozen verdict badges (Task 4): read-only thumbs, verdict source =
       // the latest ledger entry (draft.verdicts was preloaded from it).
       const frozen = document.createElement('div');
-      frozen.className = 'ss-survey-grid';
+      frozen.className = 'ss-grid-cells';
       frozen.style.cssText = 'flex:0 1 auto;max-height:46vh;width:100%';
       for (const m of current.members) {
         const v = draft.verdicts[m.path];
@@ -3192,26 +2859,33 @@ registerModule({
       el.detail.appendChild(box);
     }
 
-    async function renderDetail(fid) {
+    async function renderDetail(fid, prefetched = null) {
       const seq = ++viewSeq;
       detailPending = true;   // background list revalidation must not race us
       trace(`renderDetail(${fid}, seq=${seq})`);
       job('loading family…');
       try {
-        const f = await api(`/families/${fid}`);
+        const f = prefetched || await api(`/families/${fid}`);
         if (seq !== viewSeq) { trace(`renderDetail(${fid}) stale — a newer render won`); detailPending = false; return; }
         current = f;
+        // Keep the snapshot position honest however we arrived here
+        // (card click, advance, meld return): if this family is in the
+        // snapshot, that index is where advance continues from.
+        if (queueSnap) {
+          const qi = queueSnap.ids.indexOf(fid);
+          if (qi >= 0) queueSnap.pos = qi;
+        }
+        paintQueuePos();
         committed = false;
         commitSummary = null;
-        reviewMode = false;              // every new family opens in the spread/zoom
         sessionSeen.add(f.id);           // review-mode session progress
         // fresh family, fresh save display (the queue itself is untouched —
         // an in-flight POST from the previous family still completes).
         saveState = 'idle'; saveStamp = '';
         updateSaveBadge();
-        // TWIN-CLEARING ORDER (2026-10-08m): applied once here, so spread,
-        // survey, zoom and kbCycle all traverse nearest-hash-neighbors
-        // first — twins get judged back-to-back.
+        // TWIN-CLEARING ORDER (2026-10-08m): applied once here, so review,
+        // grid and the thumbnail strip all traverse nearest-hash-neighbors
+          // first — twins get judged back-to-back.
         current.members = orderBySimilarity(f.members);
         twinMap = twinInfo(current.members, f.edges || []);
         // Restore a tab-switched draft, else start fresh.
@@ -3228,7 +2902,6 @@ registerModule({
           if (v === 'kept') draft.picks.push(p);
         }
         el.note.value = f.note || '';
-        championIdx = 0;
         if (f.reopened && f.prior_verdicts) {
           // Re-opened for review (Task 4): the last committed verdicts seed a
           // fresh draft seeded from the prior verdicts; new marks persist
@@ -3253,36 +2926,43 @@ registerModule({
         }
         el.list.classList.add('open');     // hide list (open = hidden)
         el.detail.classList.add('open');   // show detail
-        el.bottom.style.display = 'flex';
+        // TAKEOVER (2026-12-12): the detail replaces the whole panel —
+        // pills, Load more and the bottom bar are gone during review;
+        // back/queue/note/FaceCycle/commit live in the review header,
+        // verdict rail and ⋯ menu instead.
+        el.wrap.classList.add('takeover');
+        el.bottom.style.display = 'none';
         paintMass();   // mass bar/toggle never ride into detail
         el.scroll.scrollTop = 0;
-      // ZOOM-FIRST ENTRY (2026-10-08p): opening a family lands directly in
-      // the working zoom view. The spread DOM is still built underneath as
-      // the zoom's 'back' origin; survey stays reachable from inside zoom
-      // (▦ Survey toggle). The spread/survey are secondary views now —
-      // never a mandatory intermediate step.
+      // REVIEW-FIRST ENTRY (2026-12-12 redesign): opening a family lands
+      // directly in the takeover review surface — stage + verdict rail.
+      // The thumbnail strip is the overview; Grid is the mass-mark
+      // surface. No intermediate spread exists anymore.
       el.commit.textContent = 'Commit & next family ›';
       el.commit.style.background = '';
       el.commit.style.borderColor = '';
       try {
+        el.detail.innerHTML = '';   // previous family surface never lingers
         if (committed) renderCommitted(commitSummary);
         else {
-          renderSpread();
           // Bug 6 resume: land on the first unmarked member. The draft
           // was seeded from the family's latest ledger entry above, so
           // this is the resume point across sessions — no localStorage.
           const firstOpen = current.members.findIndex(m => !draft.verdicts[m.path]);
-          openZoom(firstOpen < 0 ? 0 : firstOpen, 'spread');
+          openZoom(firstOpen < 0 ? 0 : firstOpen, 'review');
         }
       } catch (renderErr) {
           // red error panel INSIDE the detail — never a silent blank view
-          console.error('dupe renderSpread failed', renderErr);
-          trace(`renderSpread threw: ${renderErr.message}`);
+          console.error('dupe review render failed', renderErr);
+          trace(`review render threw: ${renderErr.message}`);
           el.detail.innerHTML =
             `<div style="padding:16px;color:#e87a7a;font-size:13px;">` +
             `detail render failed: ${renderErr.message}</div>`;
         }
         trace(`detail open (list display=${getComputedStyle(el.list).display})`);
+        detailPending = false;   // was never reset on success: background
+        // list revalidation could never repaint after the first family
+        // open, so the listing went stale until a forced refetch
         job('');
       } catch (e) {
         trace(`renderDetail(${fid}) failed: ${e.message}`);
@@ -3292,7 +2972,6 @@ registerModule({
     }
 
     el.back.addEventListener('click', () => {
-      reviewMode = false;
       // Draft-loss report (2026-12-10): marks are ledgered per-mark, so the
       // in-session cache is safe to drop — but say so instead of looking
       // destructive.
@@ -3300,6 +2979,7 @@ registerModule({
       const nv = d && d.verdicts ? Object.keys(d.verdicts).length : 0;
       if (nv) job(`draft saved per-mark (${nv} marked) — resumable via re-open`, 'ok');
       familyDrafts.delete(current?.id);
+      pendingScrollFid = current && current.id;
       renderList();
     });
 
@@ -3371,10 +3051,10 @@ registerModule({
     // reads as not-committed. No next family → back to the browser grid.
     // Used by BOTH the bottom-right button (#dupe-commit) and the zoom C
     // shortcut / #ss-zoom-commit — same action in every state.
-    // Advance-to-next helper (2026-12-10): shared by Commit & next and the
-    // meld-saved fully-resolved path. Behavior identical to the original
-    // commitAndNext loop: skip the just-committed family and any families
-    // deferred this session; no next family → back to the browser grid.
+    // Advance-to-next helper (2026-12-10; snapshot order 2026-12-12):
+    // shared by Commit & next and the meld-saved fully-resolved path.
+    // Skips the just-committed family and any families deferred this
+    // session; no next family → back to the browser grid.
     // Staleness guard: if the user navigated away while a commit/flash was
     // in flight (current null or a different family), no-op — never yank
     // the UI to a family they didn't ask for.
@@ -3382,13 +3062,62 @@ registerModule({
       if (!current || current.id !== fid) return;
       deferredFamilies.add(fid);
       job('loading next family…');
+      // QUEUE SNAPSHOT (2026-12-12): advance to the next family AFTER
+      // the current position in the list Alexander was looking at —
+      // including when he skipped ahead to an easy group. Candidates
+      // ruled since capture (mass mode, tombstones) are skipped via
+      // the detail fetch itself (resolved/missing tolerated, bounded
+      // by the snapshot + page chain). End of the loaded snapshot
+      // fetches the scope's next page and extends; true exhaustion
+      // returns to the listing and says so — never a silent wrap to
+      // the beginning. No snapshot (opened from outside the listing,
+      // or scope changed under it) keeps the old top-of-queue walk.
+      const snap = (queueSnap && queueSnap.scope === queueScope() &&
+                    queueSnap.ids.includes(fid)) ? queueSnap : null;
+      if (snap) {
+        try {
+          let skips = 0;
+          for (;;) {
+            let idx = nextQueueIndex(snap, deferredFamilies);
+            if (idx < 0 && snap.cursor) {
+              const data = await api(familiesUrl(snap.cursor));
+              if (!current || current.id !== fid) return;
+              queueSnap = extendQueueSnapshot(
+                snap, queueOrder(data.items, viewMode),
+                data.next_cursor);
+              Object.assign(snap, queueSnap);
+              idx = nextQueueIndex(snap, deferredFamilies);
+            }
+            if (idx < 0) break;
+            const cand = snap.ids[idx];
+            snap.pos = idx;
+            let f = null;
+            try {
+              f = await api(`/families/${cand}`);
+            } catch (_) { f = null; }   // tombstoned/gone since capture
+            if (!current || current.id !== fid) return;
+            if (f && f.state === 'unresolved') {
+              pendingScrollFid = cand;
+              await renderDetail(cand, f);
+              return;
+            }
+            if (++skips > 200) break;   // pathological stale snapshot
+          }
+          pendingScrollFid = fid;
+          await renderList();
+          job('end of this list — no more families after this one', 'ok');
+          return;
+        } catch (e) {
+          job(`next family failed: ${e.message}`, 'err');
+          renderList();
+          return;
+        }
+      }
       try {
         let cursor = '';
         for (;;) {
           // tier filter threads through advance (2026-12-11): browsing
-          // one tier exclusively must not advance out of it. (Source /
-          // proposals scope still not threaded — snapshot advance is
-          // the later phase that fixes ordering wholesale.)
+          // one tier exclusively must not advance out of it.
           const data = await api(`/families?state=unresolved&tier=${tierFilter}&cursor=${encodeURIComponent(cursor)}`);
           const next = data.items.find(it =>
             it.id !== fid && !deferredFamilies.has(it.id));

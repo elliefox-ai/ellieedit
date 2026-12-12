@@ -261,10 +261,21 @@ export function proposalChip(f) {
 // melded = merge into the proposed family · kept = stays its own family ·
 // rejected = the new file is a discard (no merge).
 export const PROPOSAL_HINT =
-  'Meld = merge into the family · Keep = stays separate · Reject = discard the new file';
+  'Meld = merge into the family · Keep = stays separate as its own family · Reject = discard the new file';
+
+// Member-count-aware ruling copy (2026-12-12): with 2+ staging
+// members, Keep breaks the staging set off as its OWN family (the
+// pair that matches each other, not the proposed target) — say so
+// plainly instead of the ambiguous "stays separate".
+export function proposalHint(members) {
+  const n = Array.isArray(members) ? members.length : 0;
+  return n > 1
+    ? 'Meld = merge into the family · Keep together = break off as their own family · Reject = discard the new files'
+    : PROPOSAL_HINT;
+}
 
 // Click-label vocabulary (2026-12-10): one set of words for the verdict
-// buttons across spread/zoom/sift/review. Label-only — the stored verdict
+// buttons across review/grid. Label-only — the stored verdict
 // keys and API payloads stay kept/rejected/melded/deferred.
 export const VERDICT_CLICK_LABELS = {
   keep: 'Keep', reject: 'Reject', unkeep: 'Un-keep', unreject: 'Un-reject',
@@ -310,7 +321,7 @@ export function proposalPanelHtml(pm, members) {
     `<div class="ss-proposal-pair">` +
     fig(mine, `new: ${(mine && mine.name) || ''}${extra}`) +
     fig(pm.matched, `in family: ${(pm.matched && pm.matched.name) || pm.matched_member || ''}`) +
-    `</div><div class="ss-proposal-hint">${esc(PROPOSAL_HINT)}</div>` +
+    `</div><div class="ss-proposal-hint">${esc(proposalHint(members))}</div>` +
     `<label class="ss-proposal-move">` +
     `<input type="checkbox" id="ss-move-into-family"> ` +
     `${esc(PROPOSAL_MOVE_LABEL)}</label>`;
@@ -430,55 +441,31 @@ export function groupByDate(items) {
   return out;
 }
 
-// ── Review mode (keyboard-first batch review, 2026-12-09) ──────────────
-// Pure helpers for the dupe tab's review mode: keymap, focus stepping,
-// and the session progress line. No DOM, no verdict mutation — dupe.js
-// owns the state and the actual setVerdict/commitAndNext calls.
-export const REVIEW_KEYMAP = [
-  ['g', 'keep (marked member advances)'],
-  ['b', 'reject (marked member advances)'],
-  ['u', 'unmark — or defer if unmarked'],
-  ['j/↓', 'next member'],
-  ['k/↑', 'previous member'],
-  ['Enter/c', 'commit & next family'],
-  ['d', 'defer the rest, commit, skip'],
-  ['D', 'defer this member'],
-  ['q/Q', 'odds — not a duplicate'],
-  ['Esc', 'exit review mode'],
-];
+// ── Grid/Rows mass-mark (2026-12-12 redesign) ───────────────────────
+// Pure helpers for the consolidated Grid/Rows surface (survey + sift +
+// review mode absorbed). Harmonized verdict keys A/F/Q/D everywhere;
+// the review-mode g/b/u vocabulary and its d defer-all-and-commit trap
+// are retired. No DOM — dupe.js owns state and persistence.
 
-export const REVIEW_HINT_TEXT = REVIEW_KEYMAP
-  .map(([k, v]) => `${k} ${v}`)
-  .join(' · ');
-
-// Key → review action. Lowercase single letters; Enter and 'c' both
-// commit. Returns null for anything unbound (mode ignores it).
-export function reviewAction(key) {
-  switch (key) {
-    case 'g': case 'G': return 'keep';
-    case 'b': case 'B': return 'reject';
-    case 'u': case 'U': return 'unmark';
-    case 'j': case 'J': case 'ArrowDown': return 'next';
-    case 'k': case 'K': case 'ArrowUp': return 'prev';
-    case 'Enter': case 'c': case 'C': return 'commit';
-    case 'd': return 'defer-skip';
-    case 'D': return 'defer-member';
-    case 'q': case 'Q': return 'odds-member';   // q case-insensitive (2026-12-10)
-    default: return null;
-  }
+// Tap-action verdict resolution: tapping the current verdict clears it,
+// tapping a different verdict replaces it (mass-mark speed). Returns
+// the verdict to store, or null to clear.
+export function gridTapVerdict(currentVerdict, action) {
+  if (!action || action === "inspect" || action === "meld") return null;
+  return currentVerdict === action ? null : action;
 }
 
-// Move the review focus within [0, members.length-1]; never wraps (a
-// long stack should stop at its ends, not teleport).
-export function reviewStep(members, idx, dir) {
+// Move the grid focus by delta within [0, members.length-1]; never
+// wraps (a long stack should stop at its ends, not teleport).
+export function gridStep(members, idx, delta) {
   const n = Array.isArray(members) ? members.length : 0;
   if (!n) return 0;
-  return Math.max(0, Math.min(n - 1, (idx || 0) + (dir >= 0 ? 1 : -1)));
+  return Math.max(0, Math.min(n - 1, (idx || 0) + (delta || 0)));
 }
 
-// After a g/b/u mark, land on the next unhandled member (nearest below
-// the marked index, wrapping once; -1 input tolerated → first unhandled).
-export function nextReviewFocus(members, verdicts, fromIdx) {
+// After a keyboard mark, land on the next unhandled member (nearest
+// below the marked index, wrapping once; -1 input tolerated).
+export function nextGridFocus(members, verdicts, fromIdx) {
   const n = Array.isArray(members) ? members.length : 0;
   if (!n) return 0;
   const start = fromIdx == null ? -1 : fromIdx;
@@ -486,12 +473,151 @@ export function nextReviewFocus(members, verdicts, fromIdx) {
     const i = ((start + s) % n + n) % n;
     if (!verdicts[members[i].path]) return i;
   }
-  // everything handled → stay put (clamped)
   return Math.max(0, Math.min(n - 1, start));
 }
 
-// "12/57 resolved this session" — kept/rejected/melded commits count;
-// seen counts distinct families opened this session.
-export function reviewProgressText(resolved, seen) {
+// "12/57 resolved this session" — commits count; seen counts distinct
+// families opened this session.
+export function sessionProgressText(resolved, seen) {
   return `${resolved}/${seen} resolved this session`;
+}
+
+// ── QUEUE SNAPSHOT ADVANCE (2026-12-12) ─────────────────────────────
+// Commit & next used to refetch plain unresolved from the top and open
+// the first family — ignoring where Alexander was in the list he was
+// looking at (skip ahead to an easy group, commit, get dumped back at
+// the beginning). The snapshot captures the listing scope's ordered
+// ids + the opened family's position; advance walks FORWARD from
+// there. Pure helpers, node-tested; dupe.js owns the fetching.
+
+// Rows in the order they are RENDERED: Dates regroups the same rows
+// into day buckets, so list order and visual order differ there.
+export function queueOrder(items, viewMode) {
+  const rows = Array.isArray(items) ? items : [];
+  return viewMode === "dates"
+    ? groupByDate(rows).flatMap(g => g.items)
+    : rows.slice();
+}
+
+// Capture at card-open time. cursor = next-page cursor for the scope
+// ('' when the loaded pages exhaust it); matched = scope total from
+// the listing payload (the honest M in "family N of M", even when
+// only the first pages are loaded — pages load in order, so pos+1 is
+// the true ordinal). Returns null when fid is not in the loaded rows
+// (opened from elsewhere — advance falls back to the old behavior).
+export function captureQueueSnapshot(items, fid, opts = {}) {
+  const ids = (Array.isArray(items) ? items : [])
+    .map(f => f && f.id).filter(Boolean);
+  const pos = ids.indexOf(fid);
+  if (pos < 0) return null;
+  return {
+    ids,
+    pos,
+    scope: opts.scope || "",
+    cursor: opts.cursor || "",
+    matched: opts.matched != null ? opts.matched : ids.length,
+  };
+}
+
+// Next index after the current position that is not in the skip set
+// (deferred this session / just committed). -1 = snapshot exhausted
+// (caller may extend from the next page, then ask again).
+export function nextQueueIndex(snap, skip) {
+  if (!snap) return -1;
+  const skipSet = skip instanceof Set ? skip : new Set(skip || []);
+  for (let i = snap.pos + 1; i < snap.ids.length; i++) {
+    if (!skipSet.has(snap.ids[i])) return i;
+  }
+  return -1;
+}
+
+// Append a fetched next page: ids not already present (a family ruled
+// since capture can reappear in a later page window — never twice),
+// cursor advances to the page's own next_cursor ('' = exhausted).
+export function extendQueueSnapshot(snap, items, nextCursor) {
+  if (!snap) return snap;
+  const have = new Set(snap.ids);
+  const ids = snap.ids.slice();
+  for (const f of Array.isArray(items) ? items : []) {
+    if (f && f.id && !have.has(f.id)) { have.add(f.id); ids.push(f.id); }
+  }
+  return { ...snap, ids, cursor: nextCursor || "" };
+}
+
+// "family 12 of 215 in this list" — M is the scope total at capture;
+// it shrinks as families resolve, so this is position-at-capture
+// honesty, not a live countdown.
+export function queuePositionText(snap) {
+  if (!snap || snap.pos < 0) return "";
+  const total = Math.max(snap.matched || 0, snap.ids.length, snap.pos + 1);
+  return `family ${snap.pos + 1} of ${total} in this list`;
+}
+
+// Scroll-restore target on return to the listing: the card he came
+// from if still rendered, else the nearest surviving card at/after
+// his position, else the nearest before it, else null.
+export function restoreQueueFid(snap, renderedIds) {
+  if (!snap) return null;
+  const rendered = new Set(renderedIds || []);
+  for (let i = snap.pos; i < snap.ids.length; i++) {
+    if (rendered.has(snap.ids[i])) return snap.ids[i];
+  }
+  for (let i = snap.pos - 1; i >= 0; i--) {
+    if (rendered.has(snap.ids[i])) return snap.ids[i];
+  }
+  return null;
+}
+
+// ── TAKEOVER HEADER TIER CHIP (2026-12-12 redesign) ─────────────────
+// The detail payload carries edges, not the listing's tier set — derive
+// the family's strongest tier from its edges, mirroring the backend
+// partition (exact > near-identical > regional > style; pixel-identical
+// folds into exact; related is never grouping evidence). Null when no
+// recognized tier — the chip hides rather than guessing.
+const EDGE_TIER_RANK = { "exact": 0, "pixel-identical": 0,
+  "near-identical": 1, "regional": 2, "style": 3 };
+export function strongestTierFromEdges(edges) {
+  let best = null;
+  for (const e of Array.isArray(edges) ? edges : []) {
+    const t = e && e.tier;
+    const rank = EDGE_TIER_RANK[t];
+    if (rank === undefined) continue;
+    const canon = t === "pixel-identical" ? "exact" : t;
+    if (best === null || rank < EDGE_TIER_RANK[best]) best = canon;
+  }
+  return best;
+}
+
+// ── CONTAINED ZOOM MATH (2026-12-12 redesign) ───────────────────────
+// Pinch/wheel/double-tap/+− all funnel through these: scale clamped
+// 1–3×, zoom toward a point relative to the stage center (transform
+// origin is the image-box center, which fills the stage). Pure.
+export function clampZoomScale(scale) {
+  if (!isFinite(scale)) return 1;
+  return Math.max(1, Math.min(3, scale));
+}
+
+// Wheel: exponential in deltaY so trackpad and notch wheels both feel
+// proportional; deltaY<0 (scroll up) zooms in.
+export function wheelZoomScale(scale, deltaY) {
+  return clampZoomScale(scale * Math.exp(-(deltaY || 0) * 0.0015));
+}
+
+// Keep the image point under (px, py) stationary across a scale change:
+// p = t + s·u  =>  t' = p − (p − t)·(s'/s).
+export function zoomToward(tx, ty, scale, nextScale, px, py) {
+  const s = clampZoomScale(scale);
+  const ns = clampZoomScale(nextScale);
+  if (ns === 1) return { tx: 0, ty: 0, scale: 1 };
+  const ratio = ns / s;
+  return {
+    tx: px - (px - tx) * ratio,
+    ty: py - (py - ty) * ratio,
+    scale: ns,
+  };
+}
+
+// Double-tap toggles fit ↔ 2×.
+export function doubleTapZoomScale(scale) {
+  return scale > 1.001 ? 1 : 2;
 }

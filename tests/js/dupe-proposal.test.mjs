@@ -2,7 +2,7 @@
 // Pure tests. Run: node --test tests/js/dupe-proposal.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { proposalChip, proposalPanelHtml, PROPOSAL_HINT, familyMtime,
+import { proposalChip, proposalPanelHtml, PROPOSAL_HINT, proposalHint, familyMtime,
   dayKey, groupByDate } from '../../frontend/js/modules/dupe-view.js';
 
 test('chip only for proposal families; id is escaped', () => {
@@ -67,4 +67,16 @@ test('groupByDate does not mutate its input', () => {
   const copy = JSON.stringify(rows);
   groupByDate(rows);
   assert.equal(JSON.stringify(rows), copy);
+});
+
+test('hint: 2+ staging members say Keep together = own family', () => {
+  assert.match(proposalHint([{ name: 'a' }, { name: 'b' }]),
+    /Keep together = break off as their own family/);
+  assert.match(proposalHint([{ name: 'a' }]),
+    /Keep = stays separate as its own family/);
+  const pm = { family_id: 'fam-1', matched_member: 'F1.png',
+    matched: { name: 'F1.png', thumb: '/t/f1' } };
+  const h = proposalPanelHtml(pm,
+    [{ name: 'a', thumb: '/a' }, { name: 'b', thumb: '/b' }]);
+  assert.match(h, /Keep together = break off as their own family/);
 });
