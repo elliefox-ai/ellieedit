@@ -12,7 +12,7 @@ test('backgroundRefresh defines q before using it (was undefined: refetch never 
   // which defines q (with tier + judgeable scope) before interpolating.
   const fn = dupe.slice(dupe.indexOf('function familiesUrl'));
   const body = fn.slice(0, fn.indexOf('\n    function cacheScope'));
-  assert.match(body, /const q = listQuery\(filter, \{ tier: tierFilter, judgeable: massMode \}\);/);
+  assert.match(body, /const q = listQuery\(filter, \{ tier: tierFilter,/);
   assert.ok(body.indexOf('const q = listQuery(') <
             body.indexOf('${q.state}'), 'q defined before use');
   const bg = dupe.slice(dupe.indexOf('async function backgroundRefresh'));

@@ -16,7 +16,8 @@ import { isTypingTarget } from '../key-guards.js';
 import { sigIsOverride, sigChipText } from './dupe-signals.js';
 import { zoomMembers, orderBySimilarity, twinInfo, nextUnhandled,
          TWIN_NEAR, listCacheDecision, listQuery, listCacheKey,
-         TIER_CHIPS, tierChipLabel, stragglerChips,
+         TIER_CHIPS, tierChipLabel, VERDICT_CHIPS, verdictChipLabel,
+         stragglerChips,
          proposalChip, proposalPanelHtml, groupByDate,
          stragglerProgressText, proposalResultText, PROPOSAL_MOVE_LABEL,
          gridStep, nextGridFocus, sessionProgressText, gridTapVerdict,
@@ -26,7 +27,8 @@ import { zoomMembers, orderBySimilarity, twinInfo, nextUnhandled,
          nextQueueIndex, extendQueueSnapshot, queuePositionText,
          restoreQueueFid, strongestTierFromEdges,
          clampZoomScale, wheelZoomScale, zoomToward,
-         doubleTapZoomScale } from './dupe-view.js';
+         doubleTapZoomScale, similarStateLabel,
+         similarDistanceLabel } from './dupe-view.js';
 
 const api = (p, opts) => fetch(`/api/dupe${p}`, opts).then(r => {
   if (!r.ok) return r.json().then(e => Promise.reject(new Error(e.detail || r.status)));
@@ -98,7 +100,19 @@ registerModule({
       .ss-odds { background:#262038; border-color:#4a3a6c; color:#b9a8e8; font-size:15px; }
       .ss-odds:hover:not(:disabled) { background:#382e52; }
       .ss-odds:disabled { opacity:.45; }
-      .ss-rail .rail-commit { margin-top:auto; min-height:52px;
+      /* Commit pinned to the rail BOTTOM (Alexander, 2026-12-12):
+         closer to the thumb, consistently placed — the proposal
+         ruling box must never offset it. Sticky wrap (marked count +
+         button) stays visible while rail options scroll under it;
+         margin-top:auto holds it at the bottom when content is
+         short; negative bottom/margin cancel the rail's 10px
+         padding so no gap opens below. */
+      .ss-rail .rail-commit-wrap { position:sticky; bottom:-10px; z-index:5;
+                                   background:#12121f; margin:auto 0 -10px;
+                                   padding:8px 0 10px; display:flex;
+                                   flex-direction:column; gap:4px;
+                                   border-top:1px solid #2a2a44; }
+      .ss-rail .rail-commit { min-height:52px;
                                text-align:center; font-size:15px; }
       .ss-rail .rail-note-row { display:flex; }
       .ss-rail .rail-note-row .dupe-note { min-width:0; width:100%;
@@ -129,7 +143,9 @@ registerModule({
         .ss-rail .rail-meta, .ss-rail .rail-count { flex:1 1 100%; }
         .ss-rail .rail-proposal { flex:1 1 100%; flex-direction:row;
                                    flex-wrap:wrap; align-items:center; }
-        .ss-rail .rail-commit { margin-top:0; flex:1 1 100%; }
+        .ss-rail .rail-commit-wrap { position:static; order:99;
+                                      flex:1 1 100%; margin:0; padding:6px 0 0; }
+        .ss-rail .rail-commit { flex:1 1 100%; }
       }
       .fam-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(340px,1fr)); gap:12px; }
       .fam-card { background:#161628; border:1px solid #2a2a44; border-radius:8px;
@@ -186,6 +202,7 @@ registerModule({
       #ss-suggest .lbl { color:#7de08a; }
       #ss-suggest .ee-btn { font-size:11px; padding:8px 14px; min-height:40px; }
       .verdict-tag.melded { background:#1d2a3a; color:#7ab8e8; }
+      .verdict-tag.odds { background:#262038; color:#b9a8e8; }
       .dupe-more { display:flex; justify-content:center; padding:12px; }
       .dupe-count { text-align:center; font-size:11px; color:#8a8aaa; padding:2px 0 8px; }
       .fam-card.skel { opacity:0.5; pointer-events:none; }
@@ -295,6 +312,22 @@ registerModule({
                       justify-content:center; gap:12px; padding:20px; }
       .ss-committed .big { font-size:16px; color:#7de08a; }
       .ss-committed .sum { font-size:12px; color:#8a8aaa; }
+      /* Find-similar results (2026-12-12): ranked grid, distance +
+         state badges, multi-select for manual linking */
+      .ss-similar-bar { display:flex; gap:8px; align-items:center;
+        flex-wrap:wrap; padding:8px 10px; border-top:1px solid #2a2a44; }
+      .ss-similar-bar .note { font-size:11px; color:#8a8aaa; flex:1;
+        min-width:160px; }
+      .ss-similar-bar .ee-btn { min-height:44px; }
+      .ss-cell .sim-badge { display:block; font-size:10px;
+        color:#b0b0d0; padding:1px 4px; overflow:hidden;
+        text-overflow:ellipsis; white-space:nowrap; }
+      .ss-cell .sim-badge.odds-barred { color:#b9a8e8; }
+      .ss-cell .sim-badge.rejected { color:#e87a7a; }
+      .ss-cell .sim-badge.library { color:#9fd0ae; }
+      .ss-cell.sim-selected { border-color:#e8c37a;
+        box-shadow:0 0 0 2px #e8c37a; }
+      .ss-cell.sim-blocked { opacity:0.5; cursor:default; }
       .dupe-detail .err { color:#e87a7a; }
 
       /* ── GRID / ROWS (2026-12-12) — mass-mark surface. Rejected/odds
@@ -392,6 +425,8 @@ registerModule({
         </span>
         <button class="ee-btn" id="dupe-mass-toggle" aria-pressed="false"
           title="mass-resolve: select whole families on this screen, then submit them all Odd or Approve">☑ Mass resolve</button>
+        <span class="seg" id="dupe-verdictseg" style="display:none"
+          title="filter committed families by verdict — a family matches when ANY member carries it (mixed families appear under each of their verdicts)"></span>
         <span class="seg" id="dupe-tierseg"
           title="filter by strongest tier — each family in exactly one category (exact &gt; near-identical &gt; regional &gt; style; pixel-identical counts as exact). Style = style is the best evidence they belong together"></span>
         <span class="status" id="dupe-status"></span>
@@ -406,8 +441,10 @@ registerModule({
       </div>
       <div id="dupe-mass-bar" style="display:none">
         <span id="dupe-mass-count">0 selected</span>
-        <button class="ee-btn ss-odds" id="dupe-mass-odds">◑ Mark Odd</button>
+        <button class="ee-btn ss-odds" id="dupe-mass-odds" title="Odds = never pair again: these images are barred from all future scans">◑ Mark Odd — never pair again</button>
         <button class="ee-btn primary" id="dupe-mass-approve">✓ Approve</button>
+        <button class="ee-btn ss-odds" id="dupe-mass-release" style="display:none" title="release the Odds barring — released images may re-pool in the next scan and pair again">◐ Release Odds</button>
+        <button class="ee-btn" id="dupe-mass-reopen" style="display:none" title="re-open the selected committed families for review">↺ Re-open</button>
         <button class="ee-btn" id="dupe-mass-clear">Clear selection</button>
         <button class="ee-btn" id="dupe-mass-exit">Exit mode</button>
         <span class="mass-note">click families to select · shift-click for a range</span>
@@ -448,9 +485,13 @@ registerModule({
       massClear: panel.querySelector('#dupe-mass-clear'),
       massExit: panel.querySelector('#dupe-mass-exit'),
       tierSeg: panel.querySelector('#dupe-tierseg'),
+      verdictSeg: panel.querySelector('#dupe-verdictseg'),
+      massRelease: panel.querySelector('#dupe-mass-release'),
+      massReopen: panel.querySelector('#dupe-mass-reopen'),
     };
     let viewMode = 'families';   // 'families' | 'dates' (inc.3: pure regrouping)
     let tierFilter = '';         // strongest-tier category ('' = all tiers)
+    let verdictFilter = '';      // committed verdict chip ('' = all verdicts)
     // Mass-resolve mode (2026-12-11): listing-level bulk triage. The
     // family is the unit; selection is by family id (grouping-agnostic).
     let massMode = false;
@@ -805,14 +846,19 @@ registerModule({
     // cross-contaminate (2026-12-11 tier filter + mass-view judgeable)
     const listCache = new Map();        // scope -> {items, next_cursor, counts, total, matched, tier_counts}
     function familiesUrl(cursor) {
-      const q = listQuery(filter, { tier: tierFilter, judgeable: massMode });
+      // judgeable scopes the unresolved mass-resolve view only; the
+      // committed select view browses resolved families as-is.
+      const q = listQuery(filter, { tier: tierFilter,
+        judgeable: massMode && filter !== 'resolved',
+        verdict: verdictFilter });
       return `/families?state=${q.state}&source=${q.source}` +
         `&proposals=${q.proposals || 0}&tier=${q.tier || ''}` +
-        `&judgeable=${q.judgeable || 0}` +
+        `&judgeable=${q.judgeable || 0}&verdict=${q.verdict || ''}` +
         `&cursor=${encodeURIComponent(cursor || '')}`;
     }
     function cacheScope() {
-      return listCacheKey(filter, tierFilter, massMode);
+      return listCacheKey(filter, tierFilter,
+        massMode && filter !== 'resolved', verdictFilter);
     }
 
     function job(text, cls = '') {
@@ -835,19 +881,40 @@ registerModule({
     function massFilterEligible() {
       return filter !== 'resolved' && filter !== 'proposals';
     }
+    // Committed select (2026-12-12 family view): the same selection
+    // machinery, different acts — Release Odds / Re-open over resolved
+    // families. Mass-resolve (Odd/Approve) stays unresolved-only.
+    function committedSelect() { return filter === 'resolved'; }
+    function selectFilterEligible() {
+      return massFilterEligible() || committedSelect();
+    }
     function massEligible(f) {
+      if (committedSelect()) return massMode && f.state === 'resolved';
       return massMode && f.state === 'unresolved' && !f.proposed_merge;
     }
     function paintMass() {
-      el.massToggle.disabled = !massFilterEligible() || !!current;
+      el.massToggle.disabled = !selectFilterEligible() || !!current;
       el.massToggle.classList.toggle('active', massMode);
       el.massToggle.setAttribute('aria-pressed', massMode ? 'true' : 'false');
+      el.massToggle.textContent = committedSelect()
+        ? '☑ Select' : '☑ Mass resolve';
+      el.massToggle.title = committedSelect()
+        ? 'select committed families, then Release Odds or Re-open them in bulk'
+        : 'mass-resolve: select whole families on this screen, then submit them all Odd (never pair again) or Approve';
       el.massBar.style.display = massMode && !current ? 'flex' : 'none';
       el.massCount.textContent = `${massSel.size} selected`;
       const dis = !massSel.size || massBusy;
       el.massOdds.disabled = dis;
       el.massApprove.disabled = dis;
       el.massClear.disabled = dis;
+      // bar acts swap by view: Odd/Approve (unresolved) vs
+      // Release/Re-open (committed)
+      el.massOdds.style.display = committedSelect() ? 'none' : '';
+      el.massApprove.style.display = committedSelect() ? 'none' : '';
+      el.massRelease.style.display = committedSelect() ? '' : 'none';
+      el.massReopen.style.display = committedSelect() ? '' : 'none';
+      el.massRelease.disabled = dis;
+      el.massReopen.disabled = dis;
     }
     function paintMassSelection() {
       el.list.querySelectorAll('.fam-card[data-fid]').forEach(card => {
@@ -855,7 +922,7 @@ registerModule({
       });
     }
     function setMassMode(on) {
-      if (on && !massFilterEligible()) return;
+      if (on && !selectFilterEligible()) return;
       queueSnap = null;   // scope changes under the snapshot
       massMode = on;
       if (!on) { massSel.clear(); massAnchor = null; }
@@ -900,7 +967,9 @@ registerModule({
         ? `Mark ${ids.length} ${noun} Odd?`
         : `Approve ${ids.length} ${noun}?`;
       const warn = verdict === 'odds'
-        ? '\n\nOdds-ruled images never re-pool in future scans.' : '';
+        ? '\n\nOdds = never pair again. Odds-ruled images never ' +
+          're-pool in future scans. (Release exists in Committed if ' +
+          'this is not what you mean.)' : '';
       if (!confirm(label + warn)) return;
       massBusy = true;
       paintMass();
@@ -932,6 +1001,58 @@ registerModule({
     }
     el.massToggle.addEventListener('click', () => setMassMode(!massMode));
     el.massExit.addEventListener('click', () => setMassMode(false));
+    // Committed bulk acts (2026-12-12): Release Odds / Re-open over the
+    // selection, count-confirmed like mass-resolve. Ineligible cards
+    // (e.g. no odds members for Release) come back in failed[] and
+    // stay selected — reported, never silently skipped.
+    async function submitCommittedBulk(act) {
+      if (!massMode || massBusy || !massSel.size || current) return;
+      const ids = [...massSel];
+      if (ids.length > 200) {
+        job(`${act}: ${ids.length} selected — max 200 per submit`, 'err');
+        return;
+      }
+      const noun = ids.length === 1 ? 'family' : 'families';
+      const label = act === 'release'
+        ? `Release Odds in ${ids.length} ${noun}?\n\nReleased images ` +
+          'may re-pool in the next scan and pair again. Families with ' +
+          'no Odds members are reported, not skipped.'
+        : `Re-open ${ids.length} ${noun} for review?`;
+      if (!confirm(label)) return;
+      massBusy = true;
+      paintMass();
+      try {
+        const data = await api(act === 'release' ? '/bulk-release'
+                                                 : '/bulk-reopen', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ family_ids: ids }),
+        });
+        const done = (act === 'release' ? data.released : data.reopened)
+          || [];
+        const failed = data.failed || [];
+        massSel = new Set(failed.map(x => x.id));
+        massAnchor = null;
+        listDirty = true;
+        const verb = act === 'release' ? 'released' : 're-opened';
+        const msg = failed.length
+          ? [`${act}: ${done.length} ${verb} · ${failed.length} ` +
+             'ineligible — ' +
+             failed.map(x => `${x.id} (${x.reason})`).join(', '), 'err']
+          : [`${act}: ${done.length} ${noun} ${verb}`, 'ok'];
+        await renderList();
+        job(msg[0], msg[1]);
+      } catch (err) {
+        job(`${act} failed: ${err.message} — selection kept`, 'err');
+      } finally {
+        massBusy = false;
+        paintMass();
+      }
+    }
+    el.massRelease.addEventListener('click',
+      () => submitCommittedBulk('release'));
+    el.massReopen.addEventListener('click',
+      () => submitCommittedBulk('reopen'));
     // Tier filter chips (2026-12-11): strongest-tier partition, counts
     // from the payload's tier_counts. A tier change replaces the
     // visible set, so it clears the mass selection like a pill change.
@@ -958,6 +1079,37 @@ registerModule({
         b.textContent = tierChipLabel(chip, data && data.tier_counts);
       }
     }
+    // Verdict chips (2026-12-12 family view): Committed view only —
+    // any-member rule server-side, counts from verdict_counts. A chip
+    // change replaces the visible set, so it clears the selection.
+    const verdictChips = VERDICT_CHIPS.map(chip => {
+      const b = document.createElement('span');
+      b.className = 'seg-btn' + (chip.verdict === verdictFilter
+        ? ' active' : '');
+      b.dataset.verdict = chip.verdict;
+      b.textContent = chip.label;
+      if (chip.verdict === 'odds')
+        b.title = 'families with Odds members — Odds = never pair again; release them here';
+      b.addEventListener('click', () => {
+        if (verdictFilter === chip.verdict) return;
+        verdictFilter = chip.verdict;
+        queueSnap = null;
+        massSel.clear(); massAnchor = null;
+        paintVerdictChips(lastListData);
+        paintMass();
+        renderList();
+      });
+      el.verdictSeg.appendChild(b);
+      return { chip, el: b };
+    });
+    function paintVerdictChips(data) {
+      el.verdictSeg.style.display = filter === 'resolved' ? '' : 'none';
+      for (const { chip, el: b } of verdictChips) {
+        b.classList.toggle('active', chip.verdict === verdictFilter);
+        b.textContent = verdictChipLabel(chip,
+          data && data.verdict_counts);
+      }
+    }
     el.massClear.addEventListener('click', () => {
       massSel.clear(); massAnchor = null;
       paintMassSelection(); paintMass();
@@ -970,9 +1122,12 @@ registerModule({
       filter = p.dataset.f;
       queueSnap = null;
       // a filter change replaces the visible set: drop the selection;
-      // Committed/Proposals cannot run the mode at all
+      // Proposals cannot run select mode at all, and the verdict
+      // filter is a Committed-view scope
       massSel.clear(); massAnchor = null;
-      if (!massFilterEligible()) massMode = false;
+      if (!selectFilterEligible()) massMode = false;
+      if (filter !== 'resolved') verdictFilter = '';
+      paintVerdictChips(lastListData);
       paintMass();
       renderList();
     }));
@@ -981,6 +1136,7 @@ registerModule({
       queueSnap = null;
       filter = 'folder';
       tierFilter = '';   // land on the scan results unfiltered by tier
+      verdictFilter = '';   // verdict chips are Committed-only
       listDirty = true;
       renderList();
     });
@@ -1103,6 +1259,14 @@ registerModule({
         (f.tiers || []).map(t => `<span class="tier-badge ${t}">${t}</span>`).join('') +
         (f.conflict ? '<span class="sig-flag" title="signal conflict — prior verdict splits members the hashes call near-identical">⚡</span>' : '') +
         (f.state === 'resolved' ? '<span class="verdict-tag kept">resolved</span>' : '') +
+        ['kept', 'rejected', 'odds', 'melded']
+          .filter(v => f.verdict_counts && f.verdict_counts[v])
+          .map(v => `<span class="verdict-tag ${v}"` +
+            (v === 'odds'
+              ? ' title="Odds = never pair again — release in Committed"'
+              : '') +
+            `>${v === 'odds' ? '◑ odds' : v} ×${f.verdict_counts[v]}</span>`)
+          .join('') +
         ghostChips + proposalChip(f);
       card.append(strip, meta);
       card.addEventListener('click', e => {
@@ -1185,6 +1349,7 @@ registerModule({
       const pPill = el.pills.find(p => p.dataset.f === 'proposals');
       if (pPill) pPill.textContent = pills.proposals;
       paintTierChips(data);
+      paintVerdictChips(data);
       renderCountLine(shownItems.length, data);
       paintMass();
       // Scroll restore (2026-12-12): returning from a family lands back
@@ -1223,7 +1388,8 @@ registerModule({
         listCache.set(scope, { items: data.items,
           next_cursor: data.next_cursor || '',
           counts: data.counts, total: data.total,
-          matched: data.matched, tier_counts: data.tier_counts });
+          matched: data.matched, tier_counts: data.tier_counts,
+          verdict_counts: data.verdict_counts });
         if (!current && !detailPending &&
             !el.detail.classList.contains('open')) {
           renderCards(data.items, data, false);
@@ -1289,6 +1455,7 @@ registerModule({
         cached.total = data.total;
         cached.matched = data.matched;
         cached.tier_counts = data.tier_counts;
+        cached.verdict_counts = data.verdict_counts;
         listCache.set(scope, cached);
         renderCards(data.items, data, !firstPage);
         cursor = data.next_cursor || '';
@@ -1330,7 +1497,9 @@ registerModule({
     }
 
     function stepBackLevel() {
-      // Esc = back exactly one level: Grid → Review → Families.
+      // Esc = back exactly one level: Similar → Grid → Review → Families.
+      const similar = el.detail.querySelector('#ss-similar');
+      if (similar) { similar.querySelector('#ss-similar-back')?.click(); return; }
       const grid = el.detail.querySelector('#ss-grid');
       if (grid) { grid.querySelector('#ss-grid-back')?.click(); return; }
       const zoom = el.detail.querySelector('#ss-zoom');
@@ -1352,6 +1521,9 @@ registerModule({
         const raw = e.key;
         const k = raw.length === 1 ? raw.toLowerCase() : raw;
         if (k === 'Escape') { stepBackLevel(); e.preventDefault(); return; }
+        // find-similar overlay owns the surface: verdict keys must not
+        // mark members behind it
+        if (el.detail.querySelector('#ss-similar')) return;
         const grid = el.detail.querySelector('#ss-grid');
         if (grid) {                       // GRID level: harmonized keys
           if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'j', 'k'].includes(k)) {
@@ -1728,6 +1900,10 @@ registerModule({
           mk(picksN === 2 ? 'Meld the 2 picks (blend entry)'
                            : `Meld (needs exactly 2 picks — have ${picksN})`,
              doMeld, picksN !== 2),
+          mk('◎ Find similar', () => {
+            const m = list[idx];
+            if (m) openSimilar(m, current.id);
+          }, !list.length),
           mk('Defer family (mark unhandled → deferred)', doDeferFamily, false),
           mk('Reject family remainder', doRejectRemainder, false));
         if (sourceReason) {
@@ -1905,7 +2081,7 @@ registerModule({
       oddsBtn.style.minHeight = '44px';
       oddsBtn.dataset.kbd = 'Q';   // harmonized odds key
       oddsBtn.id = 'ss-zoom-odds';
-      oddsBtn.title = 'odds — not a duplicate, excluded from this family · tap again to clear';
+      oddsBtn.title = 'odds — never pair again: not a duplicate, excluded from this family and barred from future scans · tap again to clear';
       // Back to source folder (Alexander, 2026-12-11): acts on the
       // member currently shown; paint() re-aims it on every member
       // change. Backend resolution chain: bank containment, then an
@@ -2044,7 +2220,7 @@ registerModule({
         deferBtn.disabled = !!v && v !== 'deferred';
         deferBtn.style.borderColor = v === 'deferred' ? '#bfa84f' : '';
         deferBtn.style.color = v === 'deferred' ? '#e8c37a' : '';
-        oddsBtn.textContent = v === 'odds' ? '◐ Not odds' : '◑ Odds';
+        oddsBtn.textContent = v === 'odds' ? '◐ Not odds' : '◑ Odds — never pair again';
         oddsBtn.disabled = !!v && v !== 'odds';
         oddsBtn.style.borderColor = v === 'odds' ? '#8a6fcf' : '';
         oddsBtn.style.color = v === 'odds' ? '#d9ccff' : '';
@@ -2352,7 +2528,7 @@ registerModule({
           ['←/→', 'cycle members'],
           ['A', 'keep this member'],
           ['F', 'reject this member'],
-          ['Q', 'odds — not a duplicate'],
+          ['Q', 'odds — never pair again'],
           ['D', 'defer this member'],
           ['P', 'pin / unpin'],
           ['Space', 'flip pinned ↔ current'],
@@ -2454,9 +2630,12 @@ registerModule({
           b.style.color = active ? '#e8c37a' : '';
         }
       };
+      const commitWrap = document.createElement('div');
+      commitWrap.className = 'rail-commit-wrap';
+      commitWrap.append(count, commitNext);
       rail.append(railMeta, twinChip, pickBtn, rejBtn, oddsBtn, deferBtn,
-        count, pinBtn, flipBtn, gridBtn, sourceBtn, noteBtn, noteRow,
-        ...(pm ? [rulingBox] : []), commitNext);
+        pinBtn, flipBtn, gridBtn, sourceBtn, noteBtn, noteRow,
+        ...(pm ? [rulingBox] : []), commitWrap);
       const stageCol = document.createElement('div');
       stageCol.className = 'ss-stage-col';
       stageCol.append(stage, thumbStrip);
@@ -2537,9 +2716,10 @@ registerModule({
         [['inspect', 'Inspect', 'tap opens the member in review'],
          ['kept', '✓ Keep', 'tap toggles Keep (A)'],
          ['rejected', '✕ Reject', 'tap toggles Reject (F)'],
-         ['odds', '◑ Odds', 'tap toggles Odds — not a duplicate (Q)'],
+         ['odds', '◑ Odds', 'tap toggles Odds — never pair again: barred from future scans (Q)'],
          ['deferred', '⏸ Defer', 'tap toggles Defer (D)'],
-         ['meld', '⑂ Meld', 'multi-select 1–8 to blend in FaceCycle']],
+         ['meld', '⑂ Meld', 'multi-select 1–8 to blend in FaceCycle'],
+         ['similar', '◎ Similar', 'tap finds nearest neighbors to link manually']],
         gridAction, (v) => { gridAction = v; openGrid(gridFocus); },
         'ss-grid-action');
       const sessionPos = document.createElement('span');
@@ -2655,7 +2835,9 @@ registerModule({
             const b = document.createElement('button');
             b.className = 'ee-btn row-verdict' + (v === verdict ? ' active' : '');
             b.textContent = label;
-            b.title = `${verdict} ${m.name}`;
+            b.title = verdict === 'odds'
+              ? `odds ${m.name} — never pair again`
+              : `${verdict} ${m.name}`;
             b.addEventListener('click', (e) => {
               e.stopPropagation();
               gridFocus = i;
@@ -2712,6 +2894,10 @@ registerModule({
 
     function gridTap(m, i, e) {
       gridFocus = i;
+      if (gridAction === 'similar') {
+        openSimilar(m, current.id);
+        return;
+      }
       if (gridAction === 'inspect') {
         el.detail.querySelector('#ss-grid')?.remove();
         openZoom(i, 'grid');
@@ -2780,6 +2966,180 @@ registerModule({
       }));
     }
 
+    // ── FIND SIMILAR + MANUAL LINKING (2026-12-12) ───────────────────
+    // Nearest neighbors of one member across every fingerprinted
+    // image (Odds-barred included — his eye corrects mistakes),
+    // ranked by best-channel proximity with distance + state badges.
+    // Multi-select, then add to the current family or form a new one;
+    // landing kept by default (his eye judged) or send to queue.
+    // Rejected/library results render for reference, unselectable,
+    // with the server's block reason as the tooltip.
+    async function openSimilar(member, contextFid) {
+      closeMenu();
+      const queryPath = member.path;
+      trace(`similar open ${member.name} ctx=${contextFid || 'none'}`);
+      job(`finding similar to ${member.name}…`);
+      let data;
+      try {
+        data = await api(
+          `/similar?path=${encodeURIComponent(queryPath)}&limit=60`);
+      } catch (e) { job(`find similar: ${e.message}`, 'err'); return; }
+      job('');
+      el.detail.querySelector('#ss-similar')?.remove();
+      const ov = document.createElement('div');
+      ov.className = 'ss-overlay';
+      ov.id = 'ss-similar';
+      const top = document.createElement('div');
+      top.className = 'ss-review-head';
+      const back = document.createElement('button');
+      back.className = 'ee-btn';
+      back.id = 'ss-similar-back';
+      back.textContent = '‹ back';
+      back.title = 'back (Esc)';
+      back.addEventListener('click', () => ov.remove());
+      const info = document.createElement('span');
+      info.id = 'ss-similar-info';
+      info.textContent = `◎ Similar to ${member.name} — ` +
+        `${data.results.length} nearest of ` +
+        `${data.coverage.indexed} fingerprinted`;
+      top.append(back, info);
+      const body = document.createElement('div');
+      body.className = 'ss-grid-cells';
+      body.id = 'ss-similar-body';
+      const sel = new Set();
+      const bar = document.createElement('div');
+      bar.className = 'ss-similar-bar';
+      bar.id = 'ss-similar-bar';
+      const note = document.createElement('span');
+      note.className = 'note';
+      note.textContent = data.coverage.note +
+        (data.coverage.unresolvable_cache_rows
+          ? ` · ${data.coverage.unresolvable_cache_rows} cache rows ` +
+            'have no resolvable path and are not searchable'
+          : '') +
+        (data.coverage.dropped_missing
+          ? ` · ${data.coverage.dropped_missing} missing files skipped`
+          : '');
+      const includeQ = document.createElement('label');
+      includeQ.title = 'include the query image itself in a new family';
+      const includeBox = document.createElement('input');
+      includeBox.type = 'checkbox';
+      includeBox.id = 'ss-similar-include-query';
+      includeBox.checked = true;
+      includeQ.append(includeBox,
+        document.createTextNode(' include this image'));
+      const landingSeg = document.createElement('span');
+      landingSeg.className = 'seg';
+      landingSeg.id = 'ss-similar-landing';
+      landingSeg.title = 'landing state: Kept = resolved by your eye; ' +
+        'Queue = unresolved, judge it in the normal flow';
+      let landing = 'kept';
+      for (const [val, label] of [['kept', 'Land kept'],
+                                  ['queue', 'Send to queue']]) {
+        const b = document.createElement('span');
+        b.className = 'seg-btn' + (val === landing ? ' active' : '');
+        b.dataset.val = val;
+        b.textContent = label;
+        b.addEventListener('click', () => {
+          landing = val;
+          landingSeg.querySelectorAll('.seg-btn').forEach(x =>
+            x.classList.toggle('active', x.dataset.val === landing));
+        });
+        landingSeg.appendChild(b);
+      }
+      const addBtn = document.createElement('button');
+      addBtn.className = 'ee-btn primary';
+      addBtn.id = 'ss-similar-add';
+      addBtn.textContent = 'Add selected to this family';
+      addBtn.style.display = contextFid ? '' : 'none';
+      const newBtn = document.createElement('button');
+      newBtn.className = 'ee-btn';
+      newBtn.id = 'ss-similar-new';
+      newBtn.textContent = 'Form new family from selection';
+      const paintBar = () => {
+        addBtn.disabled = !sel.size;
+        addBtn.textContent =
+          `Add selected (${sel.size}) to this family`;
+        const n = sel.size + (includeBox.checked ? 1 : 0);
+        newBtn.disabled = n < 2;
+        newBtn.textContent =
+          `Form new family from selection (${n})`;
+      };
+      includeBox.addEventListener('change', paintBar);
+      const submitLink = async (familyId) => {
+        const paths = familyId
+          ? [...sel]
+          : [...(includeBox.checked ? [queryPath] : []), ...sel];
+        if (!paths.length) return;
+        const noun = paths.length === 1 ? 'image' : 'images';
+        if (!confirm(familyId
+            ? `Add ${paths.length} ${noun} to this family?`
+            : `Form a new family from ${paths.length} ${noun}?` +
+              `\n\nLanding: ${landing === 'kept'
+                ? 'kept (resolved by your eye)'
+                : 'unresolved queue'}.`)) return;
+        try {
+          const d = await api('/manual-link', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ paths, family_id: familyId || '',
+              anchor_path: queryPath, landing }),
+          });
+          listDirty = true;
+          ov.remove();
+          job(`linked ${d.size} images into ${d.family_id}` +
+            (d.released_odds.length
+              ? ` · released Odds on ${d.released_odds.length}` : '') +
+            (d.source_families.some(s => s.dissolved)
+              ? ' · a source family dissolved' : ''), 'ok');
+          renderDetail(d.family_id);
+        } catch (e) { job(`manual link: ${e.message}`, 'err'); }
+      };
+      addBtn.addEventListener('click', () => submitLink(contextFid));
+      newBtn.addEventListener('click', () => submitLink(''));
+      bar.append(note, includeQ, landingSeg, addBtn, newBtn);
+      for (const r of data.results) {
+        const cell = document.createElement('div');
+        cell.className = 'ss-cell' +
+          (r.linkable ? '' : ' sim-blocked');
+        cell.dataset.path = r.path;
+        if (!r.linkable) cell.title = r.link_block_reason || '';
+        const img = document.createElement('img');
+        img.loading = 'lazy';
+        setImg(img, r);
+        const nm = document.createElement('div');
+        nm.className = 'nm';
+        nm.textContent = r.name;
+        const dist = document.createElement('span');
+        dist.className = 'sim-badge';
+        dist.textContent = similarDistanceLabel(r);
+        const state = document.createElement('span');
+        state.className = `sim-badge ${r.state}`;
+        state.textContent = similarStateLabel(r);
+        cell.append(img, nm, dist, state);
+        cell.addEventListener('click', () => {
+          if (!r.linkable) {
+            job(`cannot link ${r.name}: ${r.link_block_reason}`, 'err');
+            return;
+          }
+          if (sel.has(r.path)) sel.delete(r.path);
+          else sel.add(r.path);
+          cell.classList.toggle('sim-selected', sel.has(r.path));
+          paintBar();
+        });
+        body.appendChild(cell);
+      }
+      if (!data.results.length) {
+        const empty = document.createElement('div');
+        empty.className = 'note';
+        empty.textContent = 'no fingerprinted neighbors found';
+        body.appendChild(empty);
+      }
+      ov.append(top, body, bar);
+      el.detail.appendChild(ov);
+      paintBar();
+    }
+
     function renderCommitted(summary) {
       el.detail.innerHTML = '';
       const box = document.createElement('div');
@@ -2819,9 +3179,16 @@ registerModule({
         const nm = document.createElement('div');
         nm.className = 'nm';
         const glyph = v === 'kept' ? '✓ ' : v === 'rejected' ? '✗ '
-          : v === 'melded' ? '⑂ ' : v === 'deferred' ? '… ' : '';
+          : v === 'melded' ? '⑂ ' : v === 'deferred' ? '… '
+          : v === 'odds' ? '◑ ' : v === 'released' ? '◐ ' : '';
         nm.textContent = glyph + m.name;
-        cell.append(img, nm);
+        const simBtn = document.createElement('button');
+        simBtn.className = 'ee-btn sim-btn';
+        simBtn.textContent = '◎ similar';
+        simBtn.title = 'find nearest neighbors and link manually';
+        simBtn.addEventListener('click', () =>
+          openSimilar(m, current.id));
+        cell.append(img, nm, simBtn);
         frozen.appendChild(cell);
       }
       const reopen = document.createElement('button');
@@ -2838,7 +3205,37 @@ registerModule({
           renderDetail(current.id);
         } catch (e) { job(`re-open: ${e.message}`, 'err'); }
       });
-      box.append(big, sum, row, frozen, reopen, backBtn);
+      // Odds release (2026-12-12): single-family un-bar from the
+      // committed detail, shown only when odds members are present.
+      const oddsN = current.members
+        .filter(m => draft.verdicts[m.path] === 'odds').length;
+      const releaseBtn = document.createElement('button');
+      releaseBtn.className = 'ee-btn ss-odds';
+      releaseBtn.id = 'ss-release-odds';
+      releaseBtn.style.minHeight = '44px';
+      releaseBtn.textContent =
+        `◐ Release Odds (${oddsN}) — allow re-pairing`;
+      releaseBtn.title = 'Odds = never pair again; releasing lifts ' +
+        'the barring so these images may re-pool in the next scan';
+      releaseBtn.style.display = oddsN ? '' : 'none';
+      releaseBtn.addEventListener('click', async () => {
+        if (!confirm(`Release ${oddsN} Odds member` +
+            `${oddsN === 1 ? '' : 's'}?\n\nThey may re-pool in the ` +
+            'next scan and pair again.')) return;
+        try {
+          const d = await api(`/families/${current.id}/release`,
+            { method: 'POST' });
+          listDirty = true;
+          job(d.retired
+            ? `odds released — family retired, ${d.members.length} ` +
+              'images may re-pool'
+            : `odds released — ${d.members.length} images may ` +
+              `re-pool, ${d.remaining} stay in the family`, 'ok');
+          if (d.retired) renderList();
+          else renderDetail(current.id);
+        } catch (e) { job(`release: ${e.message}`, 'err'); }
+      });
+      box.append(big, sum, row, frozen, releaseBtn, reopen, backBtn);
       // Meld result in place of the melded group (Save back flow): the
       // blend itself + which components collapsed into it.
       if (current.meld) {

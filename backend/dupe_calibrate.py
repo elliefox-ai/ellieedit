@@ -28,6 +28,15 @@ Formats (read from the code, not guessed):
     dissolve (signal "dissolved"), reformed clearing (empty members,
     signal "reformed") — all parse through the same latest-wins path;
     a ghost-tombstoned family counts as retired, not deferred.
+    Odds release (2026-12-12, signal "release", members
+    {path: "released"}) folds into the previous verdict map (mirrors
+    routers.dupe._apply_verdict_entry): released members no longer
+    count as Odds — the un-bar is a retraction of that signal, and the
+    append-only history keeps the original ruling for anyone reading
+    past the latest entry. Manual-link entries (signal "manual-link",
+    same date) carry ordinary kept verdicts (or an empty map for
+    send-to-queue) and parse as plain latest-wins; manual edges
+    (mode "manual") are excluded from buckets like "related" links.
   * Proposal rulings are NOT an explicit ledger field. They are
     derived exactly as routers.dupe._proposal_decisions derives them:
     a proposed_merge family whose latest verdicts contain melded was
@@ -149,7 +158,10 @@ def edge_channel_bucket(edge: dict) -> tuple[str, str] | None:
     tier = edge.get("tier")
     mode = edge.get("mode")
     dist = edge.get("distance")
-    if tier == "related":
+    if tier == "related" or mode == "manual":
+        # manual edges (2026-12-12) are human assertions with a measured
+        # distance recorded for provenance — not hash evidence, so they
+        # must not credit/blame a channel bucket.
         return None
     if mode == "exact" or tier in ("exact", "pixel-identical"):
         return "exact", "0"
@@ -184,7 +196,18 @@ def load_ledger(path: Path) -> dict[str, dict]:
             if not (isinstance(e, dict) and e.get("family")):
                 continue
             fam = e["family"]
-            if e.get("death_row_dismissed") and not e.get("members") \
+            if e.get("signal") == "release" and fam in out:
+                # Odds release (2026-12-12) mirrors routers.dupe: fold
+                # the released members into the previous verdict map
+                # instead of replacing it, so a mixed kept+odds family
+                # keeps its kept ruling (and its affirmed outcome) and
+                # only the released members stop counting as Odds.
+                prev = out[fam]
+                out[fam] = {**prev,
+                            "members": {**(prev.get("members") or {}),
+                                        **(e.get("members") or {})},
+                            "signal": "release"}
+            elif e.get("death_row_dismissed") and not e.get("members") \
                     and fam in out:
                 # signal rides along (#66 ghost vs operator dismissal),
                 # mirroring routers.dupe._verdicts

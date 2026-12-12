@@ -172,7 +172,28 @@ export function listQuery(filter, opts = {}) {
   else q = { state: filter, source: "" };
   if (opts.tier) q.tier = opts.tier;
   if (opts.judgeable) q.judgeable = 1;
+  if (opts.verdict) q.verdict = opts.verdict;
   return q;
+}
+
+// Verdict filter chips (2026-12-12 family view): Committed-view
+// Kept / Rejected / Odds / Melded. Server rule is any-member (a mixed
+// kept+odds family matches both chips, counts overlap); the All chip
+// reads verdict_counts.all (the scope size), never a sum of buckets.
+export const VERDICT_CHIPS = [
+  { verdict: "", label: "All" },
+  { verdict: "kept", label: "Kept" },
+  { verdict: "rejected", label: "Rejected" },
+  { verdict: "odds", label: "Odds" },
+  { verdict: "melded", label: "Melded" },
+];
+
+export function verdictChipLabel(chip, verdictCounts) {
+  if (!verdictCounts) return chip.label;
+  const n = chip.verdict
+    ? (verdictCounts[chip.verdict] || 0)
+    : (verdictCounts.all || 0);
+  return `${chip.label} (${n})`;
 }
 
 // Tier filter chips (2026-12-11): STRONGEST tier partitions the queue
@@ -195,11 +216,12 @@ export function tierChipLabel(chip, tierCounts) {
   return `${chip.label} (${n})`;
 }
 
-// List-cache key (2026-12-11): the cached listing payload is scoped by
-// pill filter AND tier filter AND mass-view judgeable scope — keying
-// by filter alone would cross-contaminate payloads between scopes.
-export function listCacheKey(filter, tier, judgeable) {
-  return `${filter}|${tier || ""}|${judgeable ? 1 : 0}`;
+// List-cache key (2026-12-11; verdict scope 2026-12-12): the cached
+// listing payload is scoped by pill filter AND tier filter AND
+// mass-view judgeable scope AND verdict filter — keying by filter
+// alone would cross-contaminate payloads between scopes.
+export function listCacheKey(filter, tier, judgeable, verdict) {
+  return `${filter}|${tier || ""}|${judgeable ? 1 : 0}|${verdict || ""}`;
 }
 
 // Honest pill badges (2026-12-10): every count comes from the filter whose
@@ -451,7 +473,8 @@ export function groupByDate(items) {
 // tapping a different verdict replaces it (mass-mark speed). Returns
 // the verdict to store, or null to clear.
 export function gridTapVerdict(currentVerdict, action) {
-  if (!action || action === "inspect" || action === "meld") return null;
+  if (!action || action === "inspect" || action === "meld" ||
+      action === "similar") return null;
   return currentVerdict === action ? null : action;
 }
 
@@ -620,4 +643,31 @@ export function zoomToward(tx, ty, scale, nextScale, px, py) {
 // Double-tap toggles fit ↔ 2×.
 export function doubleTapZoomScale(scale) {
   return scale > 1.001 ? 1 : 2;
+}
+
+// ── FIND SIMILAR (2026-12-12) ───────────────────────────────────────
+// Pure badge/distance labels for nearest-neighbor results. State is
+// the server's badge (rejected > odds-barred > library > in-family >
+// claimed > unclaimed); distance is the winning channel's raw value
+// (Hamming for hashes, Pearson r for style — higher r is nearer).
+export function similarStateLabel(r) {
+  if (!r) return '';
+  switch (r.state) {
+    case 'rejected': return '✗ rejected / pending delete';
+    case 'odds-barred': return '◑ odds-barred — never pair again (linking releases it)';
+    case 'library': return '✓ in Library (reference only)';
+    case 'in-family':
+      return `in ${r.family_id || 'a family'}` +
+        (r.family_state ? ` · ${r.family_state}` : '') +
+        (r.verdict ? ` · ${r.verdict}` : '');
+    case 'claimed': return 'claimed by a retired family';
+    default: return 'unclaimed';
+  }
+}
+
+export function similarDistanceLabel(r) {
+  if (!r) return '';
+  if (r.channel === 'style') return `style r=${r.distance}`;
+  if (r.channel === 'phash63') return `phash63 Δ${r.distance}`;
+  return `dhash Δ${r.distance}`;
 }

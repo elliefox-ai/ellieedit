@@ -70,7 +70,11 @@ _TIER_BY_CODE = {0: TIER_EXACT, 1: TIER_NEAR, 2: TIER_REGIONAL, 3: TIER_STYLE}
 # stay stored as cross-family links (see reform_families), never as
 # grouping evidence.
 GROUPING_TIERS = frozenset({
-    TIER_EXACT, TIER_NEAR, TIER_REGIONAL, TIER_STYLE, "pixel-identical"})
+    TIER_EXACT, TIER_NEAR, TIER_REGIONAL, TIER_STYLE, "pixel-identical",
+    # manual (2026-12-12 find-similar linking): a human-asserted family
+    # edge is grouping evidence by definition — reform must never split
+    # a manually linked family for lacking hash tiers.
+    "manual"})
 
 # Attachment pass (2026-12-11): greedy 1:1 pairing can leave a chain
 # loser unmatched even when it plainly belongs to the resulting pair.

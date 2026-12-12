@@ -180,8 +180,24 @@ def collect_images(root: Path, exclude_dirs: set[str] = frozenset()) -> list[Pat
     return sorted(out)
 
 
-def ledger_paths(ledger: Path, dupe_root: Path) -> set[str]:
-    """Absolute paths barred from re-pooling by a ledger DECISION.
+BARRING_VERDICTS = ("kept", "rejected", "odds", "melded")
+
+
+def _ledger_abs(rel: str, dupe_root: Path) -> str | None:
+    rel = str(rel).replace("\\", "/")
+    if not rel:
+        return None
+    try:
+        p = Path(rel)
+        return str(p.resolve()) if p.is_absolute() \
+            else str((dupe_root / rel.lstrip("/")).resolve())
+    except OSError:
+        return None
+
+
+def ledger_barring(ledger: Path, dupe_root: Path) -> dict[str, set[str]]:
+    """Absolute path -> set of verdicts currently barring it from
+    re-pooling, folded CHRONOLOGICALLY over the append-only ledger.
 
     Issue #66 Phase A (2026-12-11): kept / rejected / odds / melded members
     never re-pool — the asymmetry is deliberate (kept = claimed by a
@@ -192,13 +208,21 @@ def ledger_paths(ledger: Path, dupe_root: Path) -> set[str]:
     latest — a later re-open/defer does not un-decide an earlier ruling;
     the member stays claimed by its family file meanwhile.
 
+    Release (2026-12-12, family view): an entry with
+    ``signal: "release"`` naming members ``{path: "released"}`` cancels
+    ONLY the odds barring for those paths — kept/rejected/melded claims
+    are not releasable this way (a file kept in one family and Odd in
+    another stays claimed). A later decision re-bars. This is the
+    un-bar for Odds rulings made under the "separate this pairing"
+    misunderstanding: Odds means never pair again, release undoes it.
+
     Member keys keep their stored form: dupe-relative for dupe-root
     members, ABSOLUTE for gather/gallery members. The old reader joined
     every key under dupe_root after lstrip("/"), so absolute keys never
     matched a pool path and ruled gather/gallery members could silently
     re-pool — the hole this fixes. Absolute keys now resolve as absolute.
     """
-    out: set[str] = set()
+    out: dict[str, set[str]] = {}
     try:
         text = ledger.read_text()
     except OSError:
@@ -213,19 +237,28 @@ def ledger_paths(ledger: Path, dupe_root: Path) -> set[str]:
             continue
         if not isinstance(e, dict):
             continue
+        release = e.get("signal") == "release"
         for rel, verdict in (e.get("members") or {}).items():
-            if verdict == "deferred":
-                continue                  # a note, not a decision
-            rel = str(rel).replace("\\", "/")
-            if not rel:
+            ap = _ledger_abs(rel, dupe_root)
+            if ap is None:
                 continue
-            try:
-                p = Path(rel)
-                out.add(str(p.resolve()) if p.is_absolute()
-                        else str((dupe_root / rel.lstrip("/")).resolve()))
-            except OSError:
-                continue
+            if release or verdict == "released":
+                # cancels odds barring only — never a kept/rejected/
+                # melded claim on the same file
+                if ap in out:
+                    out[ap].discard("odds")
+                    if not out[ap]:
+                        del out[ap]
+            elif verdict in BARRING_VERDICTS:
+                out.setdefault(ap, set()).add(verdict)
+            # deferred (and anything unknown) neither bars nor un-bars
     return out
+
+
+def ledger_paths(ledger: Path, dupe_root: Path) -> set[str]:
+    """Absolute paths barred from re-pooling by a ledger DECISION.
+    See ledger_barring for the fold, incl. the Odds release un-bar."""
+    return set(ledger_barring(ledger, dupe_root))
 
 
 def family_member_paths(families_dir: Path, dupe_root: Path,
