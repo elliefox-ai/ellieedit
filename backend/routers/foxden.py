@@ -83,6 +83,13 @@ WORKFLOW_FAMILIES = {
     "moss": {
         "models": {"turbo": {"gen": "moss", "edit": "moss-edit"}},
     },
+    "krea2": {
+        # 2026-12-13: turbo model, two roles — plain t2i (krea2_gen_basic)
+        # and the style-reference graph (krea2_style_ref: TextEncodeQwenImageEditPlus
+        # + Kontext reference-latent method + krea2_style_reference LoRA),
+        # which consumes the working image at ANY denoise, hence the edit role.
+        "models": {"turbo": {"gen": "krea2", "edit": "krea2-ref"}},
+    },
 }
 # legacy ids that resolve into a family variant (kept for old clients/recent.jsonl)
 WORKFLOW_FAMILY_ALIASES = {"klein-edit": "klein-4b",     # legacy ids (recent.jsonl)

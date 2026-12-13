@@ -23,6 +23,14 @@
         }
       }
     },
+    "krea2": {
+      "models": {
+        "turbo": {
+          "edit": "krea2-ref",
+          "gen": "krea2"
+        }
+      }
+    },
     "moss": {
       "models": {
         "turbo": {
@@ -530,14 +538,14 @@
           "type": "array[{name,strength_model}]"
         }
       ],
-      "model": null,
+      "model": "turbo",
       "role": "gen"
     },
     "krea2-ref": {
       "aliases": [],
       "available": true,
       "edit": true,
-      "family": "krea2-ref",
+      "family": "krea2",
       "inputs": [
         {
           "name": "prompt",
@@ -629,7 +637,7 @@
           "type": "array[{name,strength_model}]"
         }
       ],
-      "model": null,
+      "model": "turbo",
       "role": "edit"
     },
     "moss": {
