@@ -1627,7 +1627,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
     // never touched here — its auto-clear belongs to FaceCycle processing
     // itself (step 4 hook: after a face-cycle save, removeTag(FaceCycle)).
     const wtCarry = await resolveWorkTagCarry(orig.path, entry.path,
-      ancestry(s, s.idx).map(e2 => e2.path).filter(Boolean));
+      ...ancestry(s, s.idx).map(e2 => e2.path).filter(Boolean));
     if (wtCarry === null) return;   // operator cancelled the tag prompt
     try {
       if (kind === 'over') {

@@ -28,7 +28,10 @@ export async function fetchNames() {
 // can distinguish "no tags" from "read failed" — a failed read must never
 // be silently treated as an empty tag list (work-tag erasure, 2026-12-12).
 export async function fetchTagsBatch(paths) {
-  const list = [...new Set(paths.filter(Boolean))];
+  // .flat(): callers pass rest-args through resolveWorkTagCarry — a nested
+  // lineage array once rode through as a non-string row and 422'd the save
+  // (2026-12-13). Flatten one level so the wire body is always list[str].
+  const list = [...new Set(paths.flat().filter(Boolean))];
   if (!list.length) return new Map();
   const r = await fetch('/api/worktags/batch', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
