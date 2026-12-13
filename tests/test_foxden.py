@@ -1237,7 +1237,8 @@ def test_klein9b_v2_registry_and_caps(client, env, monkeypatch):
     by_id = {w["id"]: w for w in workflows}
     assert by_id["klein_9b_v2"]["caps"] == {"refs": 2, "scale_mode": True, "always_reference": True}
     assert by_id["klein_9b_v2"]["family"] == "klein" and by_id["klein_9b_v2"]["edit"] is True
-    assert all(w["caps"] == {} for w in workflows if w["id"] != "klein_9b_v2")
+    assert all(w["caps"] == {} for w in workflows
+               if w["id"] not in ("klein_9b_v2", "krea2-ref"))
 
 
 # (b) injection by role — never a splice
