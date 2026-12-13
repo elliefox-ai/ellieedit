@@ -66,6 +66,10 @@ WORKFLOW_FILES = {"klein": "klein_gen_basic.json",           # Klein 9B generate
 #                    GenerateBody.reference says.
 WORKFLOW_CAPS = {
     "klein_9b_v2": {"refs": 2, "scale_mode": True, "always_reference": True},
+    # krea2-ref (2026-12-13): nested Rescale/Resize switch wired klein-9b-v2
+    # style — rescale (default) fits the output to the input image's dims,
+    # resize takes literal width/height into the outer switch's empty latent.
+    "krea2-ref": {"scale_mode": True},
 }
 # Model/edit variants per family (§10 review 12:44): the workflow list stays
 # short — the UI offers a model toggle + edit toggle for families that have
