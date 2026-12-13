@@ -1224,7 +1224,8 @@ def test_klein9b_v2_registry_and_caps(client, env, monkeypatch):
     fake_comfy(monkeypatch, {"/system_stats": (200, {"system": {}})})
     assert foxden.WORKFLOW_FILES["klein_9b_v2"] == "klein_9b_v2.json"
     assert foxden.WORKFLOW_CAPS == {
-        "klein_9b_v2": {"refs": 2, "scale_mode": True, "always_reference": True}}
+        "klein_9b_v2": {"refs": 2, "scale_mode": True, "always_reference": True},
+        "krea2-ref": {"scale_mode": True}}
     assert foxden.WORKFLOW_FAMILIES["klein"]["models"]["9b-v2"] == {
         "gen": "klein_9b_v2", "edit": "klein_9b_v2"}       # klein family; the edit role enables the Edit toggle
     assert foxden.workflow_caps("klein_9b_v2") == foxden.WORKFLOW_CAPS["klein_9b_v2"]
