@@ -443,7 +443,7 @@ def _latent_switches(wf: dict) -> tuple[str | None, str | None]:
     switch, exactly as before (klein-4b). Either id is None when absent."""
     li = None
     for k, n in wf.items():
-        if (n.get("class_type") == "KSampler"
+        if (n.get("class_type") in ("KSampler", "SamplerCustomAdvanced")
                 and is_link((n.get("inputs") or {}).get("latent_image"))):
             li = n["inputs"]["latent_image"][0]
     if not _is_latent_switch(wf, li):
