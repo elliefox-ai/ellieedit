@@ -48,7 +48,8 @@ WORKFLOW_FILES = {"klein": "klein_gen_basic.json",           # Klein 9B generate
                   "moss": "moss_gen_basic.json",
                   "moss-edit": "moss_edit_basic.json",      # MOSS edit (patch adapter)
                   "klein-9b-mask": "klein_9b_mask.json",    # Klein 9B inpaint/outpaint (uncrop LoRA)
-                  "klein_9b_v2": "klein_9b_v2.json"}        # "Klein 9B v2": two references + Rescale/Resize
+                  "klein_9b_v2": "klein_9b_v2.json",       # "Klein 9B v2": two references + Rescale/Resize
+                  "krea2-ref": "krea2_style_ref.json"}      # Krea2 style reference (Kontext multi-ref + style LoRA)
 # Per-workflow capabilities (2026-12-03). Explicit, small, opt-in: a workflow
 # with NO entry keeps every pre-existing rule (single-image adoption, w/h
 # skipped on latent sites under img2img, ReferenceLatent stripped unless
@@ -725,7 +726,8 @@ def reachable() -> bool:
         return False
 
 
-EDIT_WORKFLOWS = {"moss-edit", "klein-9b-mask"}   # always-feed graphs; klein-4b gates by denoise now
+EDIT_WORKFLOWS = {"moss-edit", "klein-9b-mask",   # always-feed graphs; klein-4b gates by denoise now
+                  "krea2-ref"}                    # style reference consumed at ANY denoise
 
 def _workflow_is_edit(k: str) -> bool:
     from ..workflow_schema import workflow_is_edit
