@@ -249,7 +249,10 @@ def find_slots(wf: dict) -> dict:
 
 def _find_prompt_upstream(wf: dict, positive_link: list) -> tuple:
     """Walk upstream from a positive conditioning link to the literal prompt
-    node. Empty-string literals are skipped (StringConcatenate string_b='')."""
+    node. Empty-string literals are skipped (StringConcatenate string_b='').
+    krea2-ref VL chain (2026-12-13): StringConcatenate.string_a carries the
+    TextGenerate description of the reference; the user prompt slot is the
+    concat's string_b literal (empty default is still the slot, like text)."""
     prompt = None
     empty_text = None            # CLIPTextEncode.text may legitimately be ''
     seen, frontier = set(), [positive_link[0]]
@@ -258,12 +261,12 @@ def _find_prompt_upstream(wf: dict, positive_link: list) -> tuple:
         if nid in seen or nid not in wf:
             continue
         seen.add(nid)
-        for key in ("string", "text", "prompt"):
+        for key in ("string", "text", "prompt", "string_b"):
             v = wf[nid]["inputs"].get(key)
             if isinstance(v, str) and v.strip():
                 prompt = (nid, key)
                 break
-            if key == "text" and isinstance(v, str) and empty_text is None:
+            if key in ("text", "string_b") and isinstance(v, str) and empty_text is None:
                 empty_text = (nid, key)      # remember, keep walking
         else:
             frontier += [v[0] for v in wf[nid]["inputs"].values() if is_link(v)]
