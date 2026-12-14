@@ -265,6 +265,17 @@ def _find_prompt_upstream(wf: dict, positive_link: list) -> tuple:
         if nid in seen or nid not in wf:
             continue
         seen.add(nid)
+        # VL description chain (krea2-ref, 2026-12-13): a StringConcatenate
+        # fed by an upstream link on string_a is the description+user-prompt
+        # join — string_b IS the user slot. Claim it here; walking on would
+        # find TextGenerate's non-empty description literal and the backend
+        # would overwrite the VL's instruction with the user prompt
+        # (Alexander's "delirious FlatDeep style" bug, 2026-12-13).
+        ins = wf[nid]["inputs"]
+        if (wf[nid]["class_type"] == "StringConcatenate"
+                and is_link(ins.get("string_a"))
+                and isinstance(ins.get("string_b"), str)):
+            return (nid, "string_b")
         for key in ("string", "text", "prompt", "string_b"):
             v = wf[nid]["inputs"].get(key)
             if isinstance(v, str) and v.strip():
