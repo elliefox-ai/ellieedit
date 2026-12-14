@@ -526,7 +526,8 @@ def apply_edits(wf: dict, prompt: str, seed: int, width=None, height=None,
                 use_reference: bool | None = None,
                 input_image2: str | None = None,
                 scale_mode: str = "rescale",
-                workflow: str | None = None) -> dict:
+                workflow: str | None = None,
+                vl_query: str | None = None) -> dict:
     """Return an edited DEEP COPY. LoRAs chain loader -> l1 -> l2 -> guider.
     `denoise` is always supplied (default 1.0); wire_denoise decides whether
     the graph consumes it. `input_image` switches to img2img.
@@ -571,6 +572,14 @@ def apply_edits(wf: dict, prompt: str, seed: int, width=None, height=None,
                               "strength_model": float(lo.strength_model)}}
         prev = [nid, 0]
     wf[s["guider"]]["inputs"]["model"] = prev
+    # VL query override (krea2-ref, 2026-12-13): structural targeting —
+    # exactly one TextGenerate/V2 node carries the neutral describe
+    # instruction; a non-empty vl_query replaces it for this run only.
+    if vl_query and vl_query.strip():
+        vl_nodes = [k for k, n in wf.items()
+                    if n["class_type"] in ("TextGenerate", "TextGenerateV2")]
+        if len(vl_nodes) == 1:
+            wf[vl_nodes[0]]["inputs"]["prompt"] = vl_query.strip()
     if input_image:
         inject_input_image(wf, name=input_image, name2=input_image2,
                            multi_ref=caps.get("refs", 0) >= 2)
@@ -806,6 +815,11 @@ class GenerateBody(BaseModel):
     workflow: str = "klein"
     prompt: str = ""
     seed: int | None = None
+    # VL description override (krea2-ref, 2026-12-13): when set, replaces
+    # the graph's neutral describe-instruction baked into the TextGenerateV2
+    # node. Empty/None keeps the graph default (closed-by-default panel
+    # box, Alexander: never nudge a still life toward invented people).
+    vl_query: str | None = None
     width: int | None = None
     height: int | None = None
     loras: list[LoraSpec] = []
@@ -998,7 +1012,7 @@ def generate(body: GenerateBody):
                      body.width, body.height, body.loras, body.steps,
                      body.denoise, body.input_image, body.reference,
                      input_image2=body.input_image2, scale_mode=body.scale_mode,
-                     workflow=body.workflow)
+                     workflow=body.workflow, vl_query=body.vl_query)
     try:
         status, resp = _json(
             "/prompt", data=json.dumps({"prompt": wf}).encode(),

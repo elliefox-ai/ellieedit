@@ -458,6 +458,11 @@ function panelHTML() {
             <div data-id="prompt-wrap">
               <label>Prompt</label><textarea data-id="prompt" rows="6" placeholder="describe the image…"></textarea>
             </div>
+            <details data-id="vlquery-wrap" class="st-vlquery">
+              <summary>Reference query — override</summary>
+              <label for="vlquery">VL query (default: neutral description)</label>
+              <textarea data-id="vlquery" rows="2" placeholder="leave empty for the neutral describe-instruction"></textarea>
+            </details>
             <div data-id="motley-wrap" hidden>
               <label>Motley cast — random context</label>
               <div class="st-row2">
@@ -663,6 +668,7 @@ export function mountStudio(panel, jobbar) {
     'pinbase', 'restorepin',
     'canvasarea', 'frame', 'img-a', 'wrap-b', 'img-b', 'maskview', 'cmpbar', 'cmpdiv',
     'strip', 'cands', 'wf', 'segrow', 'seg-model', 'seg-model-lab', 'seg-edit', 'prompt', 'promptmode', 'prompt-wrap', 'motley-wrap',
+    'vlquery', 'vlquery-wrap',
     'motley-mode', 'motley-genre', 'motley-count', 'motley-seed', 'motley-reroll', 'motley-preview',
     'aspects', 'size', 'sizeval', 'seed', 'lock', 'dice',
     'denoise', 'dval', 'scalerow', 'seg-scale', 'pips', 'batchval', 'lcount', 'loraui', 'lorapop',
@@ -2093,6 +2099,10 @@ Uncheck any that are addressed; the save keeps the rest.`;
           // Workflows whose caps keep references in every mode (or carry
           // two slots) ask for them explicitly, whatever the Mode toggle.
           reference: (isEdit && wfEdit) || alwaysRef || twoRef,
+          // VL query override (krea2-ref, 2026-12-13): sent only when the
+          // closed-by-default panel box has text — the graph's neutral
+          // describe-instruction stands otherwise.
+          ...(el.vlquery && el.vlquery.value.trim() ? { vl_query: el.vlquery.value.trim() } : {}),
         };
         if (useInput) { body.input_image = useInput; body.parent_image = inputParent; }
         if (useInput2) body.input_image2 = useInput2;
