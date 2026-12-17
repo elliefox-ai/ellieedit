@@ -40,13 +40,13 @@ test('toggle: mode bar markup, labels, class switch, no reparenting', () => {
 });
 
 test('canvas mode contents: loop only, pinned actions, slim strip, drawer overlay', () => {
-  assert.match(mq, /\.st-root\.st-mode-canvas \.st-stagecol \{ flex: 1; \}/);
+  assert.match(mq, /\.st-root\.st-mode-canvas \.st-stagecol \{ order: 1; flex: 1 1 auto; min-height: 0; \}/);
   assert.match(mq, /\.st-root\.st-mode-canvas \.st-frame \{ max-width: 100%; max-height: 100%; \}/);
   // Generate verb trimmed to the input select rows.
   assert.match(mq, /\.st-root\.st-mode-canvas \[data-panel="generate"\] > \* \{ display: none; \}/);
-  assert.match(mq, /\[data-panel="generate"\] > select\[data-id=wf\] \{ display: block; min-height: 44px; \}/);
+  assert.match(mq, /\[data-panel="generate"\] > select\[data-id=wf\] \{\s+display: block; min-height: 40px; flex: 1 1 150px; width: auto; \}/);
   assert.match(mq, /\[data-id=segrow\]:not\(\[hidden\]\)/);
-  assert.match(mq, /\[data-id=promptmode-row\] \{ display: flex; \}/);
+  assert.match(mq, /\[data-id=promptmode-row\] \{\s+display: flex; margin: 0; flex: 0 1 auto; \}/);
   // Compact save row pinned in rail actions; Save All is controls-only.
   assert.match(mq, /\.st-root\.st-mode-canvas \.st-railactions \{ padding: 8px 12px; \}/);
   assert.match(mq, /\.st-root\.st-mode-canvas \.st-saveall-toggle \{ display: none; \}/);
@@ -84,7 +84,7 @@ test('verb tabs both modes; mask brush kit + provenance in canvas', () => {
   assert.match(mq, /\.st-root\.st-mode-canvas \[data-panel="mask"\] > \* \{ display: none; \}/);
   assert.match(mq, /\.st-root\.st-mode-canvas \[data-panel="mask"\] > \[data-id=mask\] \{ display: block; \}/);
   assert.match(mq, /\.st-root\.st-mode-canvas \[data-id=brush\] \{ min-height: 44px; \}/);
-  assert.match(mq, /st-railbody:has\(\[data-panel="provenance"\]:not\(\[hidden\]\)\) \{\s+max-height: 42vh; overflow-y: auto;/);
+  assert.match(mq, /st-railbody:has\(\[data-panel="provenance"\]:not\(\[hidden\]\)\) \{\s+padding-bottom: 12px; \}/);
 });
 
 test('desktop unchanged: no mode selectors above the breakpoint', () => {
@@ -119,4 +119,30 @@ test('candidates drawer: header always, slots collapse, state remembered/shared'
   assert.match(mq, /\.st-root\.st-mode-canvas \.st-cand img \{ height: 52px; \}/);
   // WORKFLOW first label no longer clips under the railbody edge.
   assert.match(studio, /\.st-verbpanel > label:first-child \{ margin-top: 2px; \}/);
+});
+
+test('canvas image-first budget: stage before rail, no page scroll (2026-12-17 screenshot)', () => {
+  // Order: stage first, rail after — the rail-above-stage stack
+  // that buried the image cannot return.
+  assert.match(mq, /\.st-root\.st-mode-canvas \.st-stagecol \{ order: 1;/);
+  assert.match(mq, /\.st-root\.st-mode-canvas \.st-rail \{ order: 2; flex: 0 1 auto; max-height: 44dvh;/);
+  assert.doesNotMatch(mq, /st-mode-canvas \.st-rail \{[^}]*max-height: none/);
+  // No-scroll chain: root clips, main min-height 0, rail body and
+  // actions scroll internally instead of pushing the stage out.
+  assert.match(mq, /\.st-root\.st-mode-canvas \{ overflow: hidden; \}/);
+  assert.match(mq, /\.st-root\.st-mode-canvas \.st-main \{ min-height: 0; overflow: hidden; \}/);
+  assert.match(mq, /\.st-root\.st-mode-canvas \.st-railbody \{ padding: 0 12px; flex: 1 1 auto;\s+min-height: 0; overflow-y: auto; \}/);
+  assert.match(mq, /\.st-root\.st-mode-canvas \.st-railactions \{ flex: 0 1 auto; overflow-y: auto; \}/);
+  // Image shrinks to its box; mode bar pinned; header slim.
+  assert.match(mq, /\.st-root\.st-mode-canvas \.st-frame img \{ max-height: 100%; object-fit: contain; \}/);
+  assert.match(mq, /\.st-root\.st-mode-canvas \.st-modebar \{ position: sticky; bottom: 0;/);
+  assert.match(mq, /\.st-root\.st-mode-canvas \.st-head h1 \{ display: none; \}/);
+  // Compact inline control rows, not four stacked rows.
+  assert.match(mq, /\[data-panel="generate"\]:not\(\[hidden\]\) \{\s+display: flex; flex-wrap: wrap;/);
+  assert.match(mq, /\[data-panel="generate"\] > label:first-child \{ display: none; \}/);
+  // Queue glance/banner + candidates header stay reachable in canvas.
+  assert.doesNotMatch(mq, /wt-queuebanner[^{]*\{[^}]*display: none/);
+  assert.match(mq, /\.st-root\.st-mode-canvas \.st-strip \{ flex: 0 0 auto; \}/);
+  // Controls mode untouched by the budget.
+  assert.match(mq, /\.st-root\.st-mode-controls \.st-rail \{ flex: 1; min-height: 0; max-height: none; \}/);
 });

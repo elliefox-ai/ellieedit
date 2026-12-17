@@ -238,6 +238,14 @@ gather/gallery member.
   Mini-thumb tap previews only, same handler as slot taps; ⬇
   promotes. One strip DOM, state shared across canvas/controls;
   immersive keeps its separate overlay drawer.
+- Canvas layout budget (2026-12-17 phone screenshot): stage
+  first (`order:1`, flex, `min-height:0`), rail after it capped
+  `44dvh` with body/actions scrolling internally, workflow +
+  segments as compact inline rows under the stage, slim header,
+  mode bar sticky-pinned. Canvas mode never scrolls the page —
+  the image shrinks to its box. Pinned in
+  `tests/js/mobile-studio.test.mjs`; do not restore rail-above-
+  stage or an uncapped canvas rail.
 - Desktop (>900px) has no mode rules: every mode selector lives in
   the 900px query; the mode bar is `display:none` outside it.
   `fitFrame` measures the real canvas box in canvas mode and skips
