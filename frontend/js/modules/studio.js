@@ -373,7 +373,7 @@ function panelHTML() {
       .st-main { flex-direction: column; }
       .st-stagecol { order: 1; }
       .st-rail { order: 2; flex: 0 0 auto; border-left: 0; border-top: 1px solid #2a2a44; max-height: 52vh; }
-      .st-frame img { max-height: 44vh; }
+      .st-frame img { max-height: 26vh; }
       .st-verbswitch { position: sticky; top: 0; z-index: 5; margin: 0; border-radius: 0;
         border-left: 0; border-right: 0; background: #12121f; }
       .st-root button { min-height: 44px; }
@@ -382,7 +382,13 @@ function panelHTML() {
          button shows in normal mode too — not just immersive. */
       .st-genfab { display: grid; }
       .st-cand { flex-basis: 110px; }
-      .st-cand img { height: 72px; }
+      .st-cand img { height: 64px; }
+      /* Phone form access (2026-12-17): the screenshot showed the whole
+         generate form below the fold — canvas + candidates ate the
+         viewport. Canvas now caps at 26vh and the auto-save warning
+         note is dropped so the prompt/settings rail starts on-screen. */
+      .st-bottomhandle { padding-top: 4px; padding-bottom: 4px; }
+      .st-bottomhandle + .note { display: none; }
       .st-provchip { max-width: 34vw; }
       /* Header tuck (2026-12-17): Paste/Copy/History/Pin/Fullscreen
          live in the ⋯ More; canvas chrome (cmpbar, clear, fit) stays. */
