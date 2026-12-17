@@ -4,6 +4,31 @@
 // LoRA without losing the value. The filter box only ever narrows the pick
 // list; pins and the suspended tray are never filtered.
 
+// Overall LoRA strength multiplier (2026-12-16, Alexander): ratios of
+// listed strengths stay, the whole stack scales. 1 = normal, 0.5 halves
+// every listed strength, 2 doubles. Listed values are never rewritten;
+// effective = listed × multiplier, clamped to the backend-accepted
+// ±5 range (foxden.py rejects strength_model outside -5..5).
+export const LORA_MULT_MIN = 0, LORA_MULT_MAX = 2, LORA_MULT_STEP = 0.05;
+export function clampMultiplier(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 1;
+  return Math.min(LORA_MULT_MAX, Math.max(LORA_MULT_MIN,
+    Math.round(n / LORA_MULT_STEP) * LORA_MULT_STEP));
+}
+export function effectiveStrength(listed, mult) {
+  const m = clampMultiplier(mult);
+  const v = (Number.isFinite(Number(listed)) ? Number(listed) : 1) * m;
+  return Math.min(5, Math.max(-5, v));
+}
+// "×0.80" normally; "×0.80 → 0.40" when the multiplier bites, so the
+// submitted value is never hidden behind the listed one.
+export function formatStrength(listed, mult) {
+  const m = clampMultiplier(mult);
+  const base = '×' + Number(listed).toFixed(2);
+  return m === 1 ? base : `${base} → ${effectiveStrength(listed, m).toFixed(2)}`;
+}
+
 export function createPins() {
   const active = new Map();      // name -> strength (submitted)
   const suspended = new Map();   // name -> strength (parked)
@@ -30,8 +55,12 @@ export function createPins() {
     },
     remove(name) { active.delete(name); suspended.delete(name); },
     clear() { active.clear(); suspended.clear(); },
-    // Submitted to the server: ACTIVE only.
-    payload() { return [...active].map(([name, strength_model]) => ({ name, strength_model })); },
+    // Submitted to the server: ACTIVE only, at effective strength
+    // (listed × overall multiplier, clamped ±5). Default mult 1 keeps
+    // the old shape exactly.
+    payload(mult = 1) {
+      return [...active].map(([name, v]) => ({ name, strength_model: effectiveStrength(v, mult) }));
+    },
     // Recorded alongside so "Reuse settings" can restore the parked tray too.
     suspendedPayload() { return [...suspended].map(([name, strength_model]) => ({ name, strength_model })); },
     // Faithful restore from a recent entry (older entries have no suspended list).
