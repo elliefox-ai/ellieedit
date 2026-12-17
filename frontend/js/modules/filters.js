@@ -43,7 +43,7 @@ function panelHTML() {
     .flt-side label { font-size: 12px; color: #8a8aaa; }
     .flt-side select, .flt-side input[type=text], .flt-side input[type=number] {
       background: #1d1d33; color: #e0e0f0; border: 1px solid #4a4a6c;
-      border-radius: 4px; padding: 7px 8px; font-size: 12px; min-height: 34px; width: 100%;
+      border-radius: 4px; padding: 7px 8px; font-size: 12px; min-height: 40px; width: 100%;
       box-sizing: border-box; }
     .flt-side input[type=range] { width: 100%; }
     .flt-row { display: flex; gap: 8px; align-items: center; }

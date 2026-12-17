@@ -101,7 +101,7 @@ ${SIMILAR_CSS}
       align-items: center; }
     .lib-filters select, .lib-setbar select, .lib-filters input {
       background: #1d1d33; color: #e0e0f0; border: 1px solid #4a4a6c;
-      border-radius: 4px; padding: 7px 8px; font-size: 12px; min-height: 34px; }
+      border-radius: 4px; padding: 7px 8px; font-size: 12px; min-height: 40px; }
     .lib-filters input { flex: 1; min-width: 160px; }
     /* Provenance drawer (2026-12-16): mirror Gallery G10 — default
        closed on mobile AND desktop, grid keeps its space. */
@@ -134,7 +134,7 @@ ${SIMILAR_CSS}
     .lib-meta .box label { font-size: 12px; color: #8a8aaa; display: flex;
       flex-direction: column; gap: 4px; }
     .lib-meta .box select, .lib-meta .box input { background: #1d1d33; color: #e0e0f0;
-      border: 1px solid #4a4a6c; border-radius: 4px; padding: 7px 8px; font-size: 12px; min-height: 34px; }
+      border: 1px solid #4a4a6c; border-radius: 4px; padding: 7px 8px; font-size: 12px; min-height: 40px; }
     /* Always-there meta side panel (2026-10-29): filters and meta
       editing live here as clickable chips — tap to add, tap again
       to remove — instead of dropdowns and a dialog. */
@@ -152,7 +152,7 @@ ${SIMILAR_CSS}
     .lib-sidechip.active { background: #3a3ab0; border-color: #7a7aff; color: #fff; }
     .lib-sidechip.mixed { border-style: dashed; color: #e8b84d; }
     .lib-side input { background: #1d1d33; color: #e0e0f0; border: 1px solid #4a4a6c;
-      border-radius: 4px; padding: 7px 8px; font-size: 12px; min-height: 34px; width: 100%; box-sizing: border-box; }
+      border-radius: 4px; padding: 7px 8px; font-size: 12px; min-height: 40px; width: 100%; box-sizing: border-box; }
     .lib-side .note { font-size: 11px; color: #6c6c8e; line-height: 1.4; }
     .lib-pending-row { background: #1a1a2e; border: 1px solid #2a2a44; border-radius: 6px;
       padding: 8px; display: flex; flex-direction: column; gap: 4px; }

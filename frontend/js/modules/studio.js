@@ -105,11 +105,11 @@ function panelHTML() {
     .st-loraui { display: flex; flex-direction: column; gap: 8px; }
     .st-loramult { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
     .st-loramult label { font-size: 11px; color: #8a8aaa; white-space: nowrap; }
-    .st-loramult input[type="range"] { flex: 1; min-width: 0; min-height: 34px; }
+    .st-loramult input[type="range"] { flex: 1; min-width: 0; min-height: 40px; }
     .st-loramult input[type="number"] { width: 64px; background: #1d1d33; color: #e0e0f0;
-      border: 1px solid #4a4a6c; border-radius: 4px; padding: 6px; font-size: 12px; min-height: 34px; }
+      border: 1px solid #4a4a6c; border-radius: 4px; padding: 6px; font-size: 12px; min-height: 40px; }
     .st-loramult button { background: none; border: 1px solid #4a4a6c; color: #b39ae0; border-radius: 6px;
-      font-size: 12px; min-width: 38px; min-height: 34px; cursor: pointer; }
+      font-size: 12px; min-width: 38px; min-height: 40px; cursor: pointer; }
     .st-loramult.on label { color: #e8b84d; }
     .st-lsec { border: 1px solid #2a2a44; border-radius: 8px; background: #12121f; overflow: hidden; }
     .st-lsec-h { display: flex; align-items: center; gap: 8px; padding: 9px 12px; cursor: pointer;
@@ -134,7 +134,7 @@ function panelHTML() {
     .st-lrow .rn .rdir { font-size: 10px; color: #6c6c8e; }
     .st-lrow .str { font-size: 11px; color: #b39ae0; background: #161628; border-radius: 4px; padding: 2px 6px; }
     .st-lrow button { background: none; border: 1px solid #4a4a6c; color: #8a8aaa; border-radius: 6px;
-      font-size: 12px; min-width: 38px; min-height: 34px; cursor: pointer; }
+      font-size: 12px; min-width: 38px; min-height: 40px; cursor: pointer; }
     .st-lorahead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .st-lorahead button { background: none; border: 1px solid #4a4a6c; color: #b39ae0; border-radius: 6px;
       font-size: 12px; padding: 4px 10px; min-height: 30px; cursor: pointer; white-space: nowrap; }
@@ -359,7 +359,7 @@ function panelHTML() {
     .st-lovticks span { position: absolute; transform: translateX(-50%); font-size: 10px; color: #6c6c8e; }
     .st-lovrow .str { font-size: 12px; color: #b39ae0; background: #161628; border-radius: 4px; padding: 2px 8px; min-width: 52px; text-align: center; }
     .st-lovrow button { background: none; border: 1px solid #4a4a6c; color: #8a8aaa; border-radius: 6px;
-      font-size: 12px; min-width: 38px; min-height: 34px; cursor: pointer; }
+      font-size: 12px; min-width: 38px; min-height: 40px; cursor: pointer; }
     .st-toast { position: fixed; top: 18px; left: 50%; transform: translate(-50%, -140%); z-index: 99;
       background: rgba(22,22,40,.95); border: 1px solid #b39ae0; border-radius: 10px; padding: 10px 18px;
       font-size: 13px; color: #d4d4e0; display: flex; align-items: center; gap: 10px;
