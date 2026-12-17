@@ -12,6 +12,7 @@
 import { registerModule } from '../shell.js';
 import { createSendMenu } from '../components/send-menu.js';
 import { fetchNames, openTagPicker, getLastTag, getSticky, setTags, stickyPlan, fetchTagsOne } from './work-tags.js';
+import { createMoreButton } from './ee-more.js';
 import { isTypingTarget } from '../key-guards.js';
 import { askTag, recordTags } from '../components/tag-picker.js';
 import { buildListParams, countLine, sortParam } from './library-core.js';
@@ -161,6 +162,10 @@ ${SIMILAR_CSS}
     .lib-pending-row .ee-btn.danger.confirming { background: #6a2020; color: #ffd0d0;
       box-shadow: 0 0 8px rgba(220,60,60,0.6); }
     @media (max-width: 900px) {
+      .lib-layout { flex-direction: column; }
+      /* Mobile triage (2026-12-17): sort + refresh tuck into ⋯ More. */
+      .lib-filters #lib-sort { display: none; }
+      .lib-filters .ee-more-btn { display: inline-flex; }
       .lib-layout { flex-direction: column; }
       .lib-side { width: auto; flex: 0 0 auto; max-height: 42%; border-right: none;
         border-bottom: 1px solid #2a2a44; }
@@ -1027,6 +1032,25 @@ class LibraryView {
   }
 
   async loadSets() {
+    // Mobile triage (2026-12-17): sort + refresh tuck into ⋯ More at
+    // phone width — grid + viewer stay core. Idempotent init.
+    if (!this._moreInit) {
+      this._moreInit = true;
+      const sortSel = this.el.sortSel || this.panel.querySelector('#lib-sort');
+      const refreshBtn = this.el.refresh || this.panel.querySelector('#lib-refresh');
+      if (sortSel && refreshBtn) {
+        const opts = () => [...sortSel.options].map(o => ({
+          label: `${o.value === sortSel.value ? '✓' : '\u2003'} ${o.textContent}`,
+          onClick: () => { sortSel.value = o.value; sortSel.dispatchEvent(new Event('change')); },
+        }));
+        const more = createMoreButton({ items: () => [
+          { note: 'Sort' }, ...opts(),
+          { label: '⟳ Refresh listing', onClick: () => refreshBtn.click() },
+        ] });
+        const row = this.panel.querySelector('.lib-filters');
+        if (row) row.appendChild(more.el);
+      }
+    }
     try {
       const d = await (await fetch('/api/library/sets')).json();
       const cur = this.el.setSel.value;

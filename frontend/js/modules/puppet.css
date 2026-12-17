@@ -87,3 +87,13 @@
 
 /* v1.3.1: Tools buttons disable with no selection; rows slimmed down. */
 .pt-btn[disabled] { opacity: .45; pointer-events: none; }
+
+/* Mobile triage (2026-12-17): stage size + background actions tuck
+   into the ⋯ More menu — stage + add-subject stay core. */
+@media (max-width:900px) {
+  .pt-panel select[data-id="preset"],
+  .pt-panel [data-id="bggen"],
+  .pt-panel [data-id="bgup"],
+  .pt-panel [data-id="bgclear"] { display: none; }
+  .pt-panel .ee-more-btn { display: inline-flex; }
+}

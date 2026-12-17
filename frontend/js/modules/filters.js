@@ -23,6 +23,7 @@
 // PUT /api/filters/last).
 
 import { registerModule, registerReceiver } from '../shell.js';
+import { createMoreButton } from './ee-more.js';
 import { attachTagChips, recordTag } from '../components/tag-picker.js';
 import { studioState } from './studio-state.js';
 import { tuneImageData, tunesAreIdentity } from './filters-tunes.js';
@@ -216,6 +217,24 @@ class Filters {
     act('preset-save').addEventListener('click', () => this.savePreset());
     act('preset-del').addEventListener('click', () => this.deletePreset());
     q('preset-sel').addEventListener('change', () => this.loadPreset());
+    // Mobile triage (2026-12-17): presets + reset tuck into ⋯ More at
+    // phone width — stage preview + Apply/Save stay core.
+    if (!this._moreInit) {
+      this._moreInit = true;
+      const sel = q('preset-sel');
+      const more = createMoreButton({ items: () => [
+        { note: 'Presets' },
+        ...[...sel.options].filter(o => o.value).map(o => ({
+          label: `${o.value === sel.value ? '✓' : '\u2003'} ${o.textContent}`,
+          onClick: () => { sel.value = o.value; sel.dispatchEvent(new Event('change')); },
+        })),
+        { label: '↺ v5 defaults', onClick: () => act('reset')?.click() },
+        { label: '💾 Save current as preset', onClick: () => act('preset-save')?.click() },
+        { label: '🗑 Delete preset', danger: true, onClick: () => act('preset-del')?.click() },
+      ] });
+      const row = sel.closest('label') || sel.parentElement;
+      if (row && row.parentElement) row.parentElement.appendChild(more.el);
+    }
     window.addEventListener('ellieedit:filters-receive', e => this.receive(e.detail));
     registerReceiver('filters', { canAccept: () => ({ ok: true }) });
     this.refreshPresets();

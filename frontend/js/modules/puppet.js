@@ -5,6 +5,7 @@
 // /api/puppet/render. Poses are pixels, not prompt-wishes.
 // Backend: /api/puppet/*. Pure logic: puppet-core.js (node-tested).
 import { registerModule, registerReceiver } from '../shell.js';
+import { createMoreButton } from './ee-more.js';
 import { nameFromUrl, receiptText } from '../send-to.js';
 import { clampDenoise, presetSize, normalizeState, defaultState, fitPlacement,
   moveLayerZ, stageToLocal, localToStage, handlePositions, resizeRect,
@@ -801,6 +802,27 @@ registerModule({
       } catch (e) { say(e.message, 'err'); }
       finally { setBusy(el.bgup, false); }
     });
+    // Mobile triage (2026-12-17): canvas size preset + background
+    // actions tuck into ⋯ More at phone width — stage + add-subject
+    // stay core.
+    if (!this._moreInit) {
+      this._moreInit = true;
+      const more = createMoreButton({ items: () => {
+        const preset = el.preset;
+        const out = [{ note: 'Stage size' }];
+        if (preset) for (const o of preset.options) {
+          out.push({ label: `${o.value === preset.value ? '✓' : '\u2003'} ${o.textContent}`,
+            onClick: () => { preset.value = o.value; preset.dispatchEvent(new Event('change')); } });
+        }
+        out.push(
+          { label: '🎨 Generate bg', onClick: () => el.bggen.click() },
+          { label: '⬆ Upload bg', onClick: () => el.bgup.click() },
+          { label: '✕ Blank background', onClick: () => el.bgclear.click() });
+        return out;
+      } });
+      const head = panel.querySelector('.pt-head') || panel.firstElementChild;
+      if (head) head.appendChild(more.el);
+    }
     el.bggen.addEventListener('click', async () => {
       const prompt = el.bgprompt.value.trim();
       if (!prompt) { say('Type a background prompt first.', 'err'); return; }

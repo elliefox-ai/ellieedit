@@ -4,6 +4,7 @@
 // Renders stay in-session (stack); only an explicit Save writes to the
 // Library via the save-family machinery. No delete here by design.
 import { registerModule } from '../shell.js';
+import { createMoreButton } from './ee-more.js';
 import { createSendMenu } from '../components/send-menu.js';
 import { attachTagChips, recordTag } from '../components/tag-picker.js';
 import {
@@ -74,6 +75,11 @@ function panelHTML() {
     .upd-stack-grid .ee-btn { min-height: 44px; }
     .stackpos { font-size: 11px; color: #8a8aaa; text-align: center; }
     @media (max-width: 900px) {
+      /* Mobile triage (2026-12-17): saved prompts + prompt management +
+         ReUse tuck into ⋯ More — stage + Run/Cancel stay core. */
+      #upd-saved, [data-act="upd-save-prompt"], [data-act="upd-del-prompt"],
+      [data-act="upd-reuse-working"] { display: none; }
+      .upd-layout .ee-more-btn { display: inline-flex; }
       .upd-layout { flex-direction: column; }
       .upd-side { width: auto; flex: 0 0 auto; max-height: 46%; border-right: none;
         border-bottom: 1px solid #2a2a44; }
@@ -1020,6 +1026,26 @@ class UpdateView {
       .addEventListener('click', () => this.savePrompt());
     this.panel.querySelector('[data-act="upd-del-prompt"]')
       .addEventListener('click', () => this.deletePrompt());
+    // Mobile triage (2026-12-17): saved prompts + prompt management +
+    // ReUse tuck into ⋯ More at phone width — stage + Run/Cancel stay core.
+    if (!this._moreInit) {
+      this._moreInit = true;
+      const saved = this.el.saved;
+      const act = (n) => this.panel.querySelector(`[data-act="${n}"]`);
+      const more = createMoreButton({ items: () => [
+        { note: 'Saved prompts' },
+        ...[...saved.options].filter(o => o.value).map(o => ({
+          label: `${o.value === saved.value ? '✓' : '\u2003'} ${o.textContent || o.value}`,
+          onClick: () => { saved.value = o.value; saved.dispatchEvent(new Event('change')); },
+        })),
+        { label: '♻ ReUse working', onClick: () => act('upd-reuse-working')?.click() },
+        { label: '💾 Save current prompt', onClick: () => act('upd-save-prompt')?.click() },
+        { label: '🗑 Delete saved prompt', danger: true,
+          onClick: () => act('upd-del-prompt')?.click() },
+      ] });
+      const row = saved.closest('label') || saved.parentElement;
+      if (row && row.parentElement) row.parentElement.appendChild(more.el);
+    }
     this.panel.querySelector('[data-act="upd-set-base"]')
       .addEventListener('click', () => {
         if (!this.stack) return;
