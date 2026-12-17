@@ -98,7 +98,20 @@ byte-stable contracts:
   distinct item; Studio may stay on the item, FaceCycle
   Replace/Meld send the saved file back and advance/clear.
   Remembered destination (W-2) never auto-applies while a tag is
-  kept — the modal reopens so the gate is seen.
+  kept — the modal reopens so the gate is seen. Compact layout
+  (2026-12-17 screenshot): chips wrap/shrink/ellipsis inside their
+  host (never overflow the rail; full tag+state in the title,
+  current queue = compact "current" marker), banner is one line
+  (label ellipsizes, Next/Exit). Panel is three layers: GLANCE
+  always (queue name+count, chips, ONE primary finish = last-used
+  remembered, split chevron), ACT one tap (other finishes +
+  Not yet), DETAIL drawer (destination defaults on the prompt's
+  remembered-destination storage — set still picked in the prompt
+  — plus Next/Exit); every layer announces the next. Keyboard
+  1/2/3/4 finishes + N next, never while typing. Generation
+  auto-collapses to glance, landed candidate expands act, no-land
+  restores prior layers. Desktop targets 36–44px; Studio and
+  FaceCycle 900px queries restore ≥44px for banner/panel/chips.
 
 Rules: append-only (never rewrite), one write per batch, fid-sorted, every
 new signal must be folded into `_verdicts`/`_family_state` AND
@@ -216,6 +229,15 @@ gather/gallery member.
   prompt, settings, queue context, mask) survive the toggle
   structurally. Canvas-mode panel trimming is `display:none` on
   verb-panel children only. Do not "fix" it by moving nodes.
+- Candidates drawer (2026-12-17, all widths): the candidate strip
+  is a drawer — header (toggle+count, latest mini thumbs while
+  collapsed, Save all) always visible, slot row expands below.
+  Explicit toggle remembered (`ellieedit.studio.candidatesDrawer`);
+  no remembered choice = slim when empty, finished run expands;
+  remembered closed stays closed (count/minis carry the news).
+  Mini-thumb tap previews only, same handler as slot taps; ⬇
+  promotes. One strip DOM, state shared across canvas/controls;
+  immersive keeps its separate overlay drawer.
 - Desktop (>900px) has no mode rules: every mode selector lives in
   the 900px query; the mode bar is `display:none` outside it.
   `fitFrame` measures the real canvas box in canvas mode and skips

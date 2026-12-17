@@ -99,3 +99,24 @@ test('desktop unchanged: no mode selectors above the breakpoint', () => {
   assert.match(studio, /if \(!immersive && colMode && root\.classList\.contains\('st-mode-controls'\)\) return;/);
   assert.doesNotMatch(studio, /window\.innerHeight \* 0\.26/);
 });
+
+test('candidates drawer: header always, slots collapse, state remembered/shared', () => {
+  // Markup: toggle + mini thumbs + Save all in the header (Save all
+  // reachable collapsed and expanded alike).
+  assert.match(studio, /data-id="cand-toggle" class="st-candtoggle" aria-expanded="false"/);
+  assert.match(studio, /data-id="cand-minis"/);
+  assert.match(studio, /\.st-strip\.st-cand-collapsed \.st-cands \{ display: none; \}/);
+  assert.match(studio, /\.st-strip:not\(\.st-cand-collapsed\) \.st-candminis \{ display: none; \}/);
+  // Remembered explicit choice; run arrival expands only without one.
+  assert.match(studio, /ellieedit\.studio\.candidatesDrawer/);
+  assert.match(studio, /candDrawerOpen\(candDrawerStored, 0\)/);
+  assert.match(studio, /noteCandidatesArrived\(\);\s*\n\s*renderCandidates\(\);/);
+  // Mini thumbs preview only — same handler as slot taps; ⬇ promotes.
+  assert.match(studio, /b\.addEventListener\('click', \(\) => previewCandidate\(c\)\)/);
+  assert.match(studio, /d\.addEventListener\('click', \(\) => previewCandidate\(c\)\)/);
+  // Canvas composes: header targets back to 44px, slim strip expanded.
+  assert.match(mq, /\.st-root\.st-mode-canvas \.st-candtoggle,/);
+  assert.match(mq, /\.st-root\.st-mode-canvas \.st-cand img \{ height: 52px; \}/);
+  // WORKFLOW first label no longer clips under the railbody edge.
+  assert.match(studio, /\.st-verbpanel > label:first-child \{ margin-top: 2px; \}/);
+});

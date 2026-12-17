@@ -346,12 +346,27 @@ test('panel + prompt pins: curated actions, chips, promote gate note', () => {
                        'Finish without saving', 'Not yet',
                        'Next in queue', 'Exit queue',
                        'keep queued', 'current queue',
-                       'promote) is off until every tag resolves',
+                       'is off until every tag resolves',
                        'Destination acts on']) {
     assert.ok(wt.includes(label), label);
   }
-  assert.match(wt, /min-height:48px;flex:1 1 140px/);   // panel actions
-  assert.match(wt, /display:flex;gap:8px;flex-wrap:wrap/); // chips wrap
+  // Compact chips (2026-12-17 screenshot): wrap/shrink/ellipsis
+  // inside the host, never overflow it.
+  assert.match(wt, /display:flex;gap:6px;flex-wrap:wrap/);
+  assert.match(wt, /max-width:100%;min-width:0;box-sizing:border-box/);
+  assert.match(wt, /wt-chiplabel/);
+  assert.match(wt, /text-overflow:ellipsis;white-space:nowrap/);
+  assert.match(wt, /marker\.textContent = 'current'/); // compact marker
+  assert.doesNotMatch(wt, /\(current queue\)' : ''/);   // no parenthetical chip
+  // Slim banner: one line, label ellipsizes, compact nav labels.
+  assert.match(wt, /flex-wrap:nowrap;min-width:0/);
+  assert.match(wt, /nextBtn\.textContent = 'Next ▸'/);
+  assert.match(wt, /exitBtn\.textContent = '✕ Exit'/);
+  // Phone restores 44px targets in both host modules.
+  assert.match(src('studio.js'), /\.wt-queuesavepanel button,\s*\.wt-queuebanner button \{ min-height: 44px; \}/);
+  assert.match(src('facecycle.js'), /\.wt-queuebanner button \{ min-height: 44px; \}/);
+  // Pared explainer: one short line.
+  assert.ok(wt.includes('Tap a tag to keep it queued; ✓ clears at finish.'));
 });
 
 test('FaceCycle pins: banner chips + finish, Export never completes', () => {
@@ -360,4 +375,68 @@ test('FaceCycle pins: banner chips + finish, Export never completes', () => {
   assert.match(fc, /onFinishWithoutSaving/);
   const exportFn = fc.slice(fc.indexOf('exportComposite()'));
   assert.doesNotMatch(exportFn.slice(0, 600), /queueComplete|maybeComplete/);
+});
+
+// ── three-layer queue panel (2026-12-17): glance/act/detail ────────────
+
+import { QUEUE_FINISHES, lastFinishKind, queueFinishForKey,
+         queueKeyTyping } from '../../frontend/js/modules/work-tags.js';
+
+test('lastFinishKind: remembered finish wins, junk/absent = Save over', () => {
+  assert.deepEqual(QUEUE_FINISHES, ['over', 'new', 'library', 'finish']);
+  assert.equal(lastFinishKind('new'), 'new');
+  assert.equal(lastFinishKind('finish'), 'finish');
+  assert.equal(lastFinishKind(null), 'over');
+  assert.equal(lastFinishKind('junk'), 'over');
+});
+
+test('queueFinishForKey: 1/2/3/4 map in order, others null', () => {
+  assert.equal(queueFinishForKey('1'), 'over');
+  assert.equal(queueFinishForKey('2'), 'new');
+  assert.equal(queueFinishForKey('3'), 'library');
+  assert.equal(queueFinishForKey('4'), 'finish');
+  assert.equal(queueFinishForKey('5'), null);
+  assert.equal(queueFinishForKey('n'), null);
+});
+
+test('queueKeyTyping: fields own their keys', () => {
+  assert.equal(queueKeyTyping({ tagName: 'INPUT' }), true);
+  assert.equal(queueKeyTyping({ tagName: 'TEXTAREA' }), true);
+  assert.equal(queueKeyTyping({ tagName: 'SELECT' }), true);
+  assert.equal(queueKeyTyping({ tagName: 'DIV', isContentEditable: true }), true);
+  assert.equal(queueKeyTyping({ tagName: 'DIV' }), false);
+  assert.equal(queueKeyTyping({ tagName: 'BUTTON' }), false);
+  assert.equal(queueKeyTyping(null), false);
+});
+
+test('three-layer pins: glance primary+chevron, act others, detail dest', () => {
+  const wt = src('work-tags.js');
+  const studio = src('studio.js');
+  // Glance: queue name + count, primary = last-used, split chevron.
+  assert.match(wt, /wt-queueglance/);
+  assert.match(wt, /queueCount.*left/);
+  assert.match(wt, /Last-used finish/);
+  assert.match(wt, /ellieedit\.workqueue\.lastFinish/);
+  assert.match(wt, /▾ More finishes/);
+  // Act: other finishes only (primary hidden there), Not yet row.
+  assert.match(wt, /wt-queueact/);
+  assert.match(wt, /kind === lastFinish \? 'none' : ''/);
+  assert.match(wt, /Not yet — stay queued/);
+  // Detail: destination defaults on the prompt's own storage keys,
+  // set tagging stays in the prompt, Next/Exit queue management.
+  assert.match(wt, /wt-queuedetail/);
+  assert.match(wt, /Destination: \$\{destSummary\(\)\}/);
+  assert.match(wt, /Ask each time/);
+  assert.match(wt, /Set tagging picks its set in the finish prompt/);
+  // Keyboard: guarded, modified keys exempt, N next.
+  assert.match(wt, /queueKeyTyping\(e\.target\)/);
+  assert.match(wt, /e\.ctrlKey \|\| e\.metaKey \|\| e\.altKey/);
+  // Auto-collapse while generating, expand on landed candidate.
+  assert.match(wt, /function setGenerating\(running, landed\)/);
+  assert.match(studio, /queueSavePanel\.setGenerating\(true\)/);
+  assert.match(studio, /setGenerating\(false, collected\.length > 0\)/);
+  assert.match(studio, /setGenerating\(false, maskLanded\)/);
+  // Gating unchanged: library primary/row disabled while a tag kept.
+  assert.match(wt, /kind === 'library' && keep\.length > 0/);
+  assert.match(wt, /lastFinish === 'library' && keep\.length > 0/);
 });
