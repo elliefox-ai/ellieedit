@@ -52,7 +52,7 @@ function panelHTML() {
     .st-root input, .st-root textarea, .st-root select { font: inherit; background: #161628; color: #e0e0f0;
       border: 1px solid #4a4a6c; border-radius: 6px; padding: 8px; width: 100%; box-sizing: border-box; }
     .st-root textarea { resize: vertical; }
-    [data-id="queue-banner"] .wt-queuebanner { margin: 8px 14px 0; }
+    [data-id=queue-banner] .wt-queuebanner { margin: 8px 14px 0; }
     .st-head { display: flex; align-items: center; gap: 12px; padding: 8px 14px; background: #12121f;
       border-bottom: 1px solid #2a2a44; flex: 0 0 auto; flex-wrap: wrap; }
     .st-head h1 { font-size: 15px; font-weight: 600; margin: 0; }
@@ -73,7 +73,7 @@ function panelHTML() {
     /* img-a is explicitly sized to the primary layer's displayed scale
     (syncLayerScale), so it is absolutely positioned with no max clamps
     — the 60vh cap above and the 44vh mobile cap would distort it. */
-    .st-frame img[data-id="img-a"] { position: absolute; max-width: none; max-height: none; }
+    .st-frame img[data-id=img-a] { position: absolute; max-width: none; max-height: none; }
     .st-frame .st-imgb img { object-fit: contain; }
     .st-frame .st-imgb { position: absolute; inset: 0; overflow: hidden; }
     .st-frame .st-imgb img { max-width: none; max-height: none; width: 100%; height: 100%; object-fit: contain; position: absolute; inset: 0; }
@@ -295,6 +295,16 @@ function panelHTML() {
       display: grid; place-items: center; font-size: 11.5px; line-height: 1.2; text-align: center; }
     .st-genfab.running .inner { background: #3a2a5a; }
     .st-bottomhandle { display: none; }
+    /* NOTE: data-id selectors in this stylesheet are unquoted —
+       the fake-DOM caps harness materializes elements from the
+       first quoted data-id attribute in the panel HTML string, and
+       a quoted CSS selector would shadow the real markup element
+       (it broke the workflow select, 2026-12-17). Keep them bare. */
+    /* Mobile two-mode bar (2026-12-17): phone-only chrome. Desktop
+       never sees it; every mode rule lives in the 900px query below,
+       keyed off .st-mode-canvas / .st-mode-controls on the root. */
+    .st-modebar { display: none; }
+    .st-root.st-immersive .st-modebar { display: none; }
     /* The candidates tab lives in the drawer header (S1, 2026-12-09) —
        the old fixed floating tab and its JS-follow behavior are gone. */
     /* Immersive prompt drawer (2026-11-18): the rail — and its prompt
@@ -338,7 +348,7 @@ function panelHTML() {
     /* header + close stay pinned (2026-11-27); only the list scrolls, with
        the search/filter controls sticky at the top of it */
     .st-loraoverlay > .st-striphead { flex: 0 0 auto; }
-    .st-loraoverlay [data-id="loraovbody"] { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+    .st-loraoverlay [data-id=loraovbody] { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
     .st-lovctl { position: sticky; top: 0; z-index: 2; background: rgba(18,18,31,.98); padding: 8px 0 6px;
       display: flex; flex-direction: column; gap: 6px; }
     /* S7 (2026-12-09): compact sort select in the inspector header —
@@ -386,55 +396,146 @@ function panelHTML() {
     .st-toast.show { transform: translate(-50%, 0); }
     .st-toast .tick { width: 20px; height: 20px; border-radius: 50%; background: #7de08a; color: #0f0f1a;
       display: grid; place-items: center; font-size: 12px; font-weight: 700; }
-    /* ---- iPad / mobile ---- */
+    /* ---- iPad / mobile: two-mode Studio (2026-12-17) ----
+       Phone Studio stops sharing the screen between image and menu
+       (Alexander's call, superseding form-first rail stacking and
+       rail-collapsing). Canvas mode (default) is the loop: verb tabs,
+       workflow select, pinned Generate + compact save row, image
+       full-bleed, slim candidate strip, prompt drawer over the top.
+       Controls mode swaps the stage for the full menu, scrollable,
+       save panel (incl. Save All) pinned under it. The toggle is the
+       bottom mode bar, thumb-reachable in both modes. This is a
+       class switch on the SAME mounted DOM — nothing moves, nothing
+       remounts, so canvas/candidates/prompt/settings/queue/mask state
+       survive the toggle untouched. Desktop (>900px) has no mode
+       rules at all. */
     @media (max-width: 900px) {
       .st-main { flex-direction: column; }
-      .st-stagecol { order: 2; }
-      /* Form-first on phone (2026-12-17): two compaction passes still
-         left the generate form below the fold — Alexander still
-         couldn't reach it. The rail (verb tabs + prompt + settings)
-         now leads; the canvas follows below. The ⚡ Gen FAB still
-         floats over everything. */
-      .st-rail { order: 1; flex: 0 0 auto; border-left: 0; border-top: 0; border-bottom: 1px solid #2a2a44; max-height: none; }
-      .st-frame img { max-height: 26vh; }
-      /* Growth-bug belt (2026-12-17): fitFrame's JS size can't exceed
-         the CSS cap even before the re-fit lands — max-height beats
-         the inline height. */
-      .st-frame { max-height: 26vh; }
-      .st-verbswitch { position: sticky; top: 0; z-index: 5; margin: 0; border-radius: 0;
+      .st-rail { order: 1; border-left: 0; border-top: 0; border-bottom: 1px solid #2a2a44; }
+      .st-stagecol { order: 2; min-height: 0; }
+      .st-verbswitch { margin: 0; border-radius: 0;
         border-left: 0; border-right: 0; background: #12121f; }
       .st-root button { min-height: 44px; }
-      /* Generate reachable on mobile (2026-11-18): the rail's run button
-         sits below the canvas in a scrollable rail, so the floating
-         button shows in normal mode too — not just immersive. */
-      .st-genfab { display: grid; }
-      .st-cand { flex-basis: 110px; }
-      .st-cand img { height: 64px; }
-      /* Phone form access (2026-12-17): the screenshot showed the whole
-         generate form below the fold — canvas + candidates ate the
-         viewport. Canvas now caps at 26vh and the auto-save warning
-         note is dropped so the prompt/settings rail starts on-screen. */
-      .st-bottomhandle { padding-top: 4px; padding-bottom: 4px; }
-      .st-bottomhandle + .note { display: none; }
+      .st-root input, .st-root select, .st-root textarea { font-size: 16px; }
       .st-provchip { max-width: 34vw; }
       /* Header tuck (2026-12-17): Paste/Copy/History/Pin/Fullscreen
-         live in the ⋯ More; canvas chrome (cmpbar, clear, fit) stays. */
-      .st-head [data-id="history"],
-      .st-head [data-id="paste"],
-      .st-head [data-id="copy"],
-      .st-head [data-id="pinbase"],
-      .st-head [data-id="imm"] { display: none; }
+         live in the ⋯ More; canvas chrome (cmpbar, clear, fit) stays.
+         History also gets a mode-bar button in controls mode. */
+      .st-head [data-id=history],
+      .st-head [data-id=paste],
+      .st-head [data-id=copy],
+      .st-head [data-id=pinbase],
+      .st-head [data-id=imm] { display: none; }
       .st-head .st-hmore { display: inline-flex; min-height: 44px; }
-      /* Queue finish panel thumb-reachable on phone: the rail actions
-         stick to the bottom while queue mode is on; chips wrap and
-         every target is >=44px (panel actions are 48px inline). */
-      .st-railactions.st-queue-mode { position: sticky; bottom: 0; z-index: 6;
-        padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
+      /* Generate reachable on mobile (2026-11-18): the floating button
+         shows in normal mode too — not just immersive. In two-mode it
+         is the canvas-mode thumb Generate, lifted clear of the mode
+         bar; controls mode hides it so it never covers the menu. */
+      .st-genfab { display: grid; }
+      .st-genfab { bottom: calc(76px + env(safe-area-inset-bottom, 0px)); right: 12px; }
+      .st-root.st-immersive .st-genfab { bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
+      .st-root.st-mode-controls:not(.st-immersive) .st-genfab { display: none; }
       .wt-queuesavepanel .wt-queuechips button,
       .wt-queuebanner .wt-queuechips button { min-height: 44px; }
+      /* ---- mode bar: the toggle, both modes, thumb-reachable ---- */
+      .st-modebar { display: flex; gap: 8px; flex: 0 0 auto; align-items: stretch;
+        padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
+        background: #12121f; border-top: 1px solid #2a2a44; }
+      .st-modebar button { min-height: 48px; font-size: 14px; }
+      .st-modebar [data-id=mode-toggle] { flex: 1; font-weight: 600; }
+      .st-modebar [data-id=mode-prompt],
+      .st-modebar [data-id=mode-history] { flex: 0 0 auto; }
+      /* Prompt summon belongs to canvas; History to controls. */
+      .st-root.st-mode-controls [data-id=mode-prompt] { display: none; }
+      .st-root.st-mode-canvas [data-id=mode-history] { display: none; }
+      /* ---- canvas mode: compact rail, image takes the rest ---- */
+      .st-root.st-mode-canvas .st-rail { flex: 0 0 auto; max-height: none; }
+      .st-root.st-mode-canvas .st-stagecol { flex: 1; }
+      .st-root.st-mode-canvas .st-canvasarea { padding: 8px; min-height: 0; }
+      .st-root.st-mode-canvas .st-frame { max-width: 100%; max-height: 100%; }
+      .st-root.st-mode-canvas .st-frame img { max-height: 100%; }
+      .st-root.st-mode-canvas .st-railbody { padding: 0 12px; overflow: visible; }
+      /* ---- controls mode: full menu, stage out of the way ---- */
+      .st-root.st-mode-controls:not(.st-immersive) .st-stagecol { display: none; }
+      .st-root.st-mode-controls .st-rail { flex: 1; min-height: 0; max-height: none; }
+      .st-root.st-mode-controls .st-railbody { flex: 1; overflow-y: auto;
+        padding: 0 16px 16px; min-height: 0; }
+      /* ---- canvas contents (block 2): the loop, nothing else ----
+         Generate verb in canvas shows only the input select row:
+         Workflow label + select, the model/mode segment when the
+         workflow has one, and the prompt-source segment. Prompt text
+         lives in the drawer; size/seed/denoise/batch/presets/LoRAs/
+         composition are controls-mode menu. Children are hidden, not
+         moved — every handler stays wired. */
+      .st-root.st-mode-canvas [data-panel="generate"] > * { display: none; }
+      .st-root.st-mode-canvas [data-panel="generate"] > label:first-child { display: block; margin-top: 8px; }
+      .st-root.st-mode-canvas [data-panel="generate"] > select[data-id=wf] { display: block; min-height: 44px; }
+      .st-root.st-mode-canvas [data-panel="generate"] > [data-id=segrow]:not([hidden]),
+      .st-root.st-mode-canvas [data-panel="generate"] > [data-id=promptmode-row] { display: flex; }
+      /* Compact save row in canvas (Save over / new / Library, or the
+         queue finish panel in queue mode); the Save All toggle stays
+         with the full save panel in controls. Generate + save are in
+         the rail actions directly under the verb tabs — pinned in
+         flow, never scrolled away. Queue takeover semantics are the
+         existing .st-queue-mode rules, unchanged. */
+      .st-root.st-mode-canvas .st-railactions { padding: 8px 12px; }
+      .st-root.st-mode-canvas .st-saveall-toggle { display: none; }
+      /* Slim candidate strip under the image: tap previews only, ⬇
+         promotes (standing rule, handler untouched). Right padding
+         keeps the source group clear of the floating Generate. */
+      .st-root.st-mode-canvas .st-strip { padding: 6px 12px 8px; }
+      .st-root.st-mode-canvas .st-striphead { margin-bottom: 4px; }
+      .st-root.st-mode-canvas .st-cands { min-height: 64px; padding-right: 88px; }
+      .st-root.st-mode-canvas .st-cand { flex-basis: 84px; }
+      .st-root.st-mode-canvas .st-cand img { height: 52px; }
+      .st-root.st-mode-canvas .st-cand.empty { height: 52px; }
+      .st-root.st-mode-canvas .st-src { min-height: 64px; min-width: 64px; }
+      .st-root.st-mode-canvas .st-src.has img { width: 64px; height: 64px; }
+      /* Prompt drawer in canvas: the immersive drawer, summoned from
+         the mode bar instead of the floating fab. Fixed overlay —
+         opening it never resizes or shifts the image; it slides up
+         over the strip and dismisses back down. Same two-way sync
+         with the active verb's prompt field. */
+      .st-root.st-mode-canvas:not(.st-immersive) .st-promptdrawer {
+        display: flex; left: 12px; right: 12px; width: auto;
+        bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+        visibility: hidden; transform: translateY(calc(100% + 84px));
+        transition: transform .25s ease, visibility .25s; }
+      .st-root.st-mode-canvas:not(.st-immersive) .st-promptdrawer.open {
+        visibility: visible; transform: translateY(0); }
+      /* ---- controls contents (block 3): the menu proper ----
+         Everything the rail holds is here and reachable: workflow,
+         prompt (+ motley), aspect/size, seed, denoise, scale, batch,
+         presets, LoRAs + overall multiplier, composition; the full
+         Mask settings; Provenance. The rail body scrolls as one
+         column — LoRA sections uncap their inner 40vh scroll so
+         there is no nested-scroll trap — and the rail actions
+         (Generate, queue finish panel or save bar, Save All toggle)
+         stay pinned under it. History is the mode-bar button. */
+      .st-root.st-mode-controls .st-lsec-b { max-height: none; overflow-y: visible; }
+      .st-root.st-mode-controls .st-railactions {
+        padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px)); }
+      .st-root.st-mode-controls .st-verbpanel input[type=range] { min-height: 44px; }
+      /* ---- Mask + Provenance in canvas (block 4) ----
+         Masking happens on the canvas, so canvas mode keeps the
+         minimal brush kit: Paint/Erase, brush size, Clear/Undo/
+         Hide, reuse-last. Model, denoise and seed are controls;
+         the mask prompt rides the prompt drawer (it mirrors the
+         active verb's field). Run mask edit is the pinned rail
+         action, relabelled by verb as before. */
+      .st-root.st-mode-canvas [data-panel="mask"] > * { display: none; }
+      .st-root.st-mode-canvas [data-panel="mask"] > [data-id=mask] { display: block; }
+      .st-root.st-mode-canvas [data-id=mask] label { margin-top: 8px; }
+      .st-root.st-mode-canvas [data-id=brush] { min-height: 44px; }
+      /* Provenance in canvas: the full panel, scroll-capped so the
+         image keeps the rest of the screen; in controls it scrolls
+         with the menu. Verb tabs stay visible in both modes — they
+         are navigation, not controls. */
+      .st-root.st-mode-canvas .st-railbody:has([data-panel="provenance"]:not([hidden])) {
+        max-height: 42vh; overflow-y: auto; padding-bottom: 12px; }
     }
   </style>
-  <div class="st-root">
+  <div class="st-root st-mode-canvas">
     <header class="st-head">
       <h1>Studio</h1>
       <span class="st-provchip" title="Working image provenance" data-id="chip" hidden>
@@ -671,6 +772,16 @@ function panelHTML() {
       </aside>
     </div>
 
+    <!-- Mobile two-mode bar (2026-12-17): rendered always, shown only
+         ≤900px. Prompt summons the drawer in canvas mode; History opens
+         the history overlay in controls mode; the toggle swaps modes.
+         All three dispatch to the existing mounted controls. -->
+    <div class="st-modebar">
+      <button data-id="mode-prompt" title="Edit the prompt in a drawer over the canvas">✎ Prompt</button>
+      <button data-id="mode-history" title="Generation history — view, re-base, or step back through the stack">🕘 History</button>
+      <button data-id="mode-toggle" aria-pressed="false" title="Show the full controls menu">🎛 Controls</button>
+    </div>
+
     <!-- fullscreen chrome (touch-first: no hover/keyboard dependencies) -->
     <button class="st-edgetab" data-id="edgetab">RAIL ▸</button>
     <button class="st-genfab" data-id="genfab" aria-label="Generate">
@@ -741,6 +852,7 @@ export function mountStudio(panel, jobbar) {
     'provtable', 'parentchain', 'runbtn', 'edgetab', 'genfab', 'fabring', 'fabinner',
     'bottomhandle', 'candoverlay', 'ovcands', 'loraoverlay', 'loraovbody', 'loraclose', 'lovsort',
     'promptfab', 'promptdrawer', 'promptdrawer-text', 'promptdrawer-close',
+    'mode-toggle', 'mode-prompt', 'mode-history',
     'toast', 'toasttext'].map(k => [k, $(k)]));
 
   let verb = 'generate';
@@ -761,6 +873,28 @@ export function mountStudio(panel, jobbar) {
     more.el.classList.add('st-hmore');
     if (head) head.appendChild(more.el);
   }
+  // Mobile two-mode toggle (2026-12-17): a class switch on the root,
+  // nothing else. No DOM moves, no remount — canvas, candidates,
+  // prompt, settings, queue context and mask are the same mounted
+  // nodes before and after, so state preservation is structural.
+  // Entering controls closes the prompt drawer (the prompt field is
+  // in the menu there); the drawer text already synced both ways.
+  function setMobileMode(mode) {
+    const controls = mode === 'controls';
+    root.classList.toggle('st-mode-controls', controls);
+    root.classList.toggle('st-mode-canvas', !controls);
+    el['mode-toggle'].textContent = controls ? '🖼 Canvas' : '🎛 Controls';
+    el['mode-toggle'].title = controls ? 'Back to the canvas' : 'Show the full controls menu';
+    el['mode-toggle'].setAttribute('aria-pressed', String(controls));
+    if (controls) el.promptdrawer.classList.remove('open');
+    requestAnimationFrame(fitFrame);
+  }
+  el['mode-toggle'].addEventListener('click', () =>
+    setMobileMode(root.classList.contains('st-mode-controls') ? 'canvas' : 'controls'));
+  // Mode-bar companions dispatch to the existing controls, exactly
+  // like the header ⋯ More: one handler set, no second wiring.
+  el['mode-prompt'].addEventListener('click', () => el.promptfab.click());
+  el['mode-history'].addEventListener('click', () => el.history.click());
   let stack = null;            // update-stack state: original = working image at load
   // Compare rework (2026-12-09): the reference SELECTOR (Result | Input |
   // Pinned) plus a Split toggle replace the old compare flag. refMode
@@ -898,19 +1032,22 @@ export function mountStudio(panel, jobbar) {
     const natW = primary.naturalWidth, natH = primary.naturalHeight;
     if (!natW || !natH || el.frame.hidden) return;
     const availW = Math.max(60, el.canvasarea.clientWidth - 24);
-    // Phone column fix (2026-12-17): in the ≤900px column layout the
-    // canvasarea's height is content-driven — it wraps the frame, and
-    // the frame is sized from this very measurement, so every ref
-    // switch re-fit against a taller box and the image grew each time
-    // (Alexander's "size increases on every Result/Input switch").
-    // Measure against the viewport instead: the same cap the CSS uses
-    // (26vh), so the fit and the layout agree. Immersive stays
-    // clientHeight-driven (it IS the viewport there).
+    // Phone fit history: the form-first column layout made the
+    // canvasarea height content-driven and the image grew on every
+    // ref switch (Alexander, 2026-12-17); that layout measured
+    // against a 26vh viewport cap instead. Two-mode canvas gives
+    // the stage a definite height again (see below).
     const immersive = root.classList.contains('st-immersive');
     const colMode = matchMedia('(max-width: 900px)').matches;
-    const boxH = (!immersive && colMode)
-      ? window.innerHeight * 0.26
-      : el.canvasarea.clientHeight;
+    // Two-mode (2026-12-17): in canvas mode the stage column has a
+    // definite flex height (compact rail + slim strip), so the
+    // canvasarea box is trustworthy and the image fills it — the old
+    // 26vh viewport cap belonged to the form-first column. In
+    // controls mode the stage is display:none; fitting against a
+    // zero box would shrink the frame, so keep the last canvas size
+    // and refit on the toggle back.
+    if (!immersive && colMode && root.classList.contains('st-mode-controls')) return;
+    const boxH = el.canvasarea.clientHeight;
     const availH = Math.max(60, boxH - 24);
     const scale = Math.min(availW / natW, availH / natH, root.classList.contains('st-immersive') ? 10 : 1.6);
     el.frame.style.width = Math.round(natW * scale) + 'px';
@@ -1667,6 +1804,10 @@ export function mountStudio(panel, jobbar) {
     // The mask overlay only shows on the Mask verb; hide it when leaving,
     // show it when returning.
     drawMaskView();
+    // Phone two-mode: the canvas-mode rail height differs per verb
+    // (workflow row / brush row / provenance list), so the stage box
+    // changes with the tab — refit once layout settles.
+    if (typeof matchMedia === 'function' && matchMedia('(max-width: 900px)').matches) requestAnimationFrame(fitFrame);
   }
   function setRunLabel() {
     el.runbtn.textContent =
@@ -3685,6 +3826,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
     el.imm.textContent = on ? '⧉ Expanded' : '⛶ Fullscreen';
     if (!on) { el.candoverlay.classList.remove('open'); el.loraoverlay.classList.remove('open'); el.historyoverlay.classList.remove('open'); el.promptdrawer.classList.remove('open'); syncCandHead(); }
     else fitFrame();
+    if (!on) requestAnimationFrame(fitFrame);
   }
   el.imm.addEventListener('click', () => setImmersive(!root.classList.contains('st-immersive')));
   el.edgetab.addEventListener('click', () => setImmersive(false));   // the ONLY way back — always visible
