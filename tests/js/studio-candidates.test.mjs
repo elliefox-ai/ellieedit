@@ -2,7 +2,7 @@
 // cleanup rule is the contract: the NEXT generation run replaces the strip
 // entirely; unretrieved candidates die there unless saved explicitly.
 
-import { createCandidates, pathFromViewUrl } from '../../frontend/js/modules/studio-candidates.js';
+import { createCandidates, pathFromViewUrl, candDrawerOpen } from '../../frontend/js/modules/studio-candidates.js';
 
 let fails = 0;
 const eq = (a, b, msg) => {
@@ -63,6 +63,16 @@ const eq = (a, b, msg) => {
   eq(pathFromViewUrl(''), null, 'empty -> null');
   eq(pathFromViewUrl('https://other.host/api/comfy/view?filename=abs.png&subfolder=/lead/'),
     'lead/abs.png', 'absolute URL parses; subfolder slashes trimmed');
+}
+
+// Candidates drawer default (2026-12-17): remembered choice wins;
+// otherwise expanded only when candidates exist, slim when empty.
+{
+  eq(candDrawerOpen('open', 0), true, 'remembered open stays open empty');
+  eq(candDrawerOpen('closed', 4), false, 'remembered closed stays closed after a run');
+  eq(candDrawerOpen(null, 0), false, 'no memory + empty = slim');
+  eq(candDrawerOpen(null, 1), true, 'no memory + candidates from a run = expanded');
+  eq(candDrawerOpen('junk', 0), false, 'junk stored value reads as no memory');
 }
 
 if (fails) {

@@ -1800,7 +1800,11 @@ def test_stage4_six_fixes_pins():
     # frame unhide and fit live there (cleared-canvas fix 2026-11-18
     # preserved — showResult unhides before fitting)
     rc = studio.split("function renderCandidates()")[1].split("// ── generate: batch")[0]
-    assert "showResult();" in rc
+    # tap handler extracted to previewCandidate (2026-12-17 drawer
+    # mini thumbs share it); showResult lives there now
+    assert "previewCandidate(c)" in rc
+    pc = studio.split("function previewCandidate(c)")[1].split("function renderCandidates()")[0]
+    assert "showResult();" in pc
     assert "el['img-a'].src = previewUrl" not in studio
     # frame-unhide lives in showResult now (cleared-canvas fix 2026-11-18
     # preserved there — it unhides before fitting)

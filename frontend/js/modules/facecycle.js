@@ -154,6 +154,11 @@ function panelHTML() {
     .fc-queue .qitem .nm { font-size:9px; color:#8a8aaa; font-family:monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .fc-queue .qrefresh { align-self:flex-end; }
     [data-id="queue-banner"] .wt-queuebanner { margin: 8px 20px 0; }
+    /* Queue banner compact on desktop; phone keeps 44px targets. */
+    @media (max-width: 900px) {
+      [data-id="queue-banner"] .wt-queuebanner { margin: 6px 12px 0; }
+      .wt-queuebanner button { min-height: 44px; }
+    }
   </style>
   <div class="fc-header">
   <div class="fc-drawer fc-queue" data-id="queue-drawer" hidden>

@@ -39,3 +39,14 @@ export function pathFromViewUrl(url) {
     return null;
   }
 }
+
+// Candidates drawer default (2026-12-17): an explicit remembered
+// choice ('open'/'closed' in localStorage) always wins; with no
+// remembered choice the drawer is expanded only when candidates
+// exist (a run just landed) and slim otherwise — empty slots earn
+// no stage height. Pure so node tests pin the rule.
+export function candDrawerOpen(stored, count) {
+  if (stored === 'open') return true;
+  if (stored === 'closed') return false;
+  return count > 0;
+}

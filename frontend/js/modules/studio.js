@@ -18,7 +18,7 @@ import { registerModule, registerReceiver, toast } from '../shell.js';
 import { createMoreButton } from './ee-more.js';
 import { announceGalleryFiles, announceLibraryFiles } from './listing-sync.js';
 import { studioState, galleryFileUrl, restoreReport } from './studio-state.js';
-import { createCandidates, pathFromViewUrl } from './studio-candidates.js';
+import { createCandidates, pathFromViewUrl, candDrawerOpen } from './studio-candidates.js';
 import { captureLast, lastMaskNote, planReapply } from './studio-mask.js';
 import { askTag, loadTagMemory, recordTag } from '../components/tag-picker.js';
 import { fetchTagsBatch, collectLineageTags, setTags, removeTag, createQueueBanner, createQueueSavePanel, maybeCompleteQueue, getQueueContext, queueContextApplies, splitTagStates } from './work-tags.js';
@@ -52,7 +52,7 @@ function panelHTML() {
     .st-root input, .st-root textarea, .st-root select { font: inherit; background: #161628; color: #e0e0f0;
       border: 1px solid #4a4a6c; border-radius: 6px; padding: 8px; width: 100%; box-sizing: border-box; }
     .st-root textarea { resize: vertical; }
-    [data-id=queue-banner] .wt-queuebanner { margin: 8px 14px 0; }
+    [data-id=queue-banner] .wt-queuebanner { margin: 6px 14px 0; }
     .st-head { display: flex; align-items: center; gap: 12px; padding: 8px 14px; background: #12121f;
       border-bottom: 1px solid #2a2a44; flex: 0 0 auto; flex-wrap: wrap; }
     .st-head h1 { font-size: 15px; font-weight: 600; margin: 0; }
@@ -95,15 +95,34 @@ function panelHTML() {
     .st-emptymsg { color: #6c6c8e; font-size: 13px; text-align: center; max-width: 420px; padding: 20px; }
     .st-canvasarea.has-image .st-emptymsg { display: none; }
     /* ---- candidate strip ---- */
-    .st-strip { flex: 0 0 auto; padding: 10px 20px 12px; border-top: 1px solid #2a2a44; background: #12121f; }
+    /* Candidates drawer (2026-12-17): the strip is a drawer — header
+       (toggle + count, latest mini thumbs while collapsed, Save all)
+       always shows; the slot row expands below it. Collapsed, the
+       stage keeps the height empty slots used to eat. Same DOM in
+       both mobile modes (canvas slim strip composes: collapsed =
+       header only, expanded = the slim strip); drawer state is
+       shared across modes and remembered in localStorage. */
+    .st-strip { flex: 0 0 auto; padding: 6px 20px 8px; border-top: 1px solid #2a2a44; background: #12121f; }
     .st-strip.st-running .st-cands { opacity: .55; }
-    .st-striphead { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
+    .st-strip.st-cand-collapsed .st-cands { display: none; }
+    .st-strip:not(.st-cand-collapsed) .st-candminis { display: none; }
+    .st-striphead { display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; min-width: 0; }
     .st-striphead h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: #8a8aaa; margin: 0; }
+    .st-candtoggle { background: transparent; border: 0; padding: 4px 2px; min-height: 36px;
+      font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: #8a8aaa;
+      white-space: nowrap; flex: none; }
+    .st-candtoggle:hover:not(:disabled) { background: transparent; color: #e0e0f0; }
+    .st-candminis { display: flex; gap: 4px; min-width: 0; overflow: hidden; }
+    .st-candmini { flex: 0 0 auto; width: 44px; height: 36px; padding: 0; min-height: 0 !important;
+      border: 2px solid transparent; border-radius: 6px; overflow: hidden; background: #161628; }
+    .st-candmini.sel { border-color: #b39ae0; }
+    .st-candmini img { display: block; width: 100%; height: 100%; object-fit: cover; }
+    .st-strip .st-cands { margin-top: 6px; }
     .st-striphead .note { font-size: 11px; color: #6c6c8e; }
     .st-striphead .note em { color: #b39ae0; font-style: normal; }
     /* Save-all candidates (2026-11-18): on-demand, same endpoint as the
        checkbox flow; right-aligned in the striphead. */
-    .st-striphead .st-saveall { margin-left: auto; min-height: 44px; font-size: 12px; }
+    .st-striphead .st-saveall { margin-left: auto; min-height: 36px; font-size: 12px; flex: none; }
     .st-loraui { display: flex; flex-direction: column; gap: 8px; }
     .st-loramult { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
     .st-loramult label { font-size: 11px; color: #8a8aaa; white-space: nowrap; }
@@ -190,7 +209,9 @@ function panelHTML() {
     .st-verbswitch { display: flex; margin: 12px; background: #161628; border: 1px solid #4a4a6c; border-radius: 8px; overflow: hidden; }
     .st-verbswitch button { flex: 1; border: 0; border-radius: 0; background: transparent; color: #8a8aaa; min-height: 44px; font-size: 13px; }
     .st-verbswitch button.on { background: #5b4a8a; color: #fff; }
-    .st-railbody { flex: 1; overflow-y: auto; padding: 0 16px 16px; min-height: 0; }
+    .st-railbody { flex: 1; overflow-y: auto; padding: 4px 16px 16px; min-height: 0;
+      scroll-padding-top: 4px; }
+    .st-verbpanel > label:first-child { margin-top: 2px; }
     .st-verbpanel[hidden] { display: none; }
     /* Range inputs fill the panel: the four sliders (Generate size /
     denoise, Mask brush / denoise) sat at the browser's intrinsic ~130px
@@ -435,8 +456,10 @@ function panelHTML() {
       .st-genfab { bottom: calc(76px + env(safe-area-inset-bottom, 0px)); right: 12px; }
       .st-root.st-immersive .st-genfab { bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
       .st-root.st-mode-controls:not(.st-immersive) .st-genfab { display: none; }
-      .wt-queuesavepanel .wt-queuechips button,
-      .wt-queuebanner .wt-queuechips button { min-height: 44px; }
+      /* Queue compact on desktop, thumb-sized on phone: every
+         banner/panel act and chip returns to ≥44px here. */
+      .wt-queuesavepanel button,
+      .wt-queuebanner button { min-height: 44px; }
       /* ---- mode bar: the toggle, both modes, thumb-reachable ---- */
       .st-modebar { display: flex; gap: 8px; flex: 0 0 auto; align-items: stretch;
         padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
@@ -483,8 +506,10 @@ function panelHTML() {
       /* Slim candidate strip under the image: tap previews only, ⬇
          promotes (standing rule, handler untouched). Right padding
          keeps the source group clear of the floating Generate. */
-      .st-root.st-mode-canvas .st-strip { padding: 6px 12px 8px; }
-      .st-root.st-mode-canvas .st-striphead { margin-bottom: 4px; }
+      .st-root.st-mode-canvas .st-strip { padding: 4px 12px 6px; }
+      .st-root.st-mode-canvas .st-candtoggle,
+      .st-root.st-mode-canvas .st-saveall { min-height: 44px; }
+      .st-root.st-mode-canvas .st-candmini { width: 40px; height: 36px; }
       .st-root.st-mode-canvas .st-cands { min-height: 64px; padding-right: 88px; }
       .st-root.st-mode-canvas .st-cand { flex-basis: 84px; }
       .st-root.st-mode-canvas .st-cand img { height: 52px; }
@@ -581,10 +606,12 @@ function panelHTML() {
         </div>
         <div class="st-strip" data-id="strip">
           <div class="st-striphead">
-            <h2>Candidates</h2>
+            <button data-id="cand-toggle" class="st-candtoggle" aria-expanded="false"
+              aria-controls="st-cands" title="Show/hide the candidate slots">Candidates · 0 ▸</button>
+            <span class="st-candminis" data-id="cand-minis"></span>
             <button data-id="saveall" class="st-saveall" title="Save all candidates to the gallery">⬇ Save all</button>
           </div>
-          <div class="st-cands" data-id="cands" aria-label="Candidate outputs of this generation run"></div>
+          <div class="st-cands" data-id="cands" id="st-cands" aria-label="Candidate outputs of this generation run"></div>
         </div>
       </section>
 
@@ -840,7 +867,7 @@ export function mountStudio(panel, jobbar) {
     'history', 'paste', 'copy', 'historyoverlay', 'histbody', 'histback', 'histclose', 'historyline',
     'pinbase', 'restorepin',
     'canvasarea', 'frame', 'img-a', 'wrap-b', 'img-b', 'maskview', 'cmpbar', 'cmpdiv',
-    'strip', 'cands', 'wf', 'segrow', 'seg-model', 'seg-model-lab', 'seg-edit', 'prompt', 'promptmode', 'prompt-wrap', 'motley-wrap',
+    'strip', 'cands', 'cand-toggle', 'cand-minis', 'wf', 'segrow', 'seg-model', 'seg-model-lab', 'seg-edit', 'prompt', 'promptmode', 'prompt-wrap', 'motley-wrap',
     'vlquery', 'vlquery-wrap',
     'motley-mode', 'motley-genre', 'motley-count', 'motley-seed', 'motley-reroll', 'motley-preview',
     'aspects', 'size', 'sizeval', 'seed', 'lock', 'dice',
@@ -1009,6 +1036,43 @@ export function mountStudio(panel, jobbar) {
     queueSavePanel.refresh();
   }
   window.addEventListener('ellieedit:workqueue-context', refreshQueueUI);
+
+  // Candidates drawer state (2026-12-17): explicit toggle is
+  // remembered; without a remembered choice the drawer starts slim
+  // (no candidates at mount) and a finished run expands it. A
+  // remembered 'closed' stays closed across runs — the header count
+  // + mini thumbs carry the news. Shared across desktop/mobile
+  // modes (same strip DOM); immersive keeps its own overlay drawer.
+  const CAND_DRAWER_KEY = 'ellieedit.studio.candidatesDrawer';
+  let candDrawerStored = null;
+  try { candDrawerStored = localStorage.getItem(CAND_DRAWER_KEY); } catch { /* private mode */ }
+  let candDrawerIsOpen = candDrawerOpen(candDrawerStored, 0);
+  function paintCandDrawer() {
+    el.strip.classList.toggle('st-cand-collapsed', !candDrawerIsOpen);
+    el['cand-toggle'].ariaExpanded = String(candDrawerIsOpen);
+    el['cand-toggle'].textContent =
+      `Candidates · ${cands.count()} ${candDrawerIsOpen ? '▾' : '▸'}`;
+  }
+  function setCandDrawer(open, remember) {
+    candDrawerIsOpen = !!open;
+    if (remember) {
+      candDrawerStored = candDrawerIsOpen ? 'open' : 'closed';
+      try { localStorage.setItem(CAND_DRAWER_KEY, candDrawerStored); } catch { /* best-effort */ }
+    }
+    paintCandDrawer();
+    requestAnimationFrame(fitFrame);   // stage height changed
+  }
+  el['cand-toggle'].addEventListener('click', () =>
+    setCandDrawer(!candDrawerIsOpen, true));
+  // A run landed: expand unless the operator remembered 'closed'.
+  function noteCandidatesArrived() {
+    if (candDrawerOpen(candDrawerStored, cands.count())) {
+      candDrawerIsOpen = true;
+    }
+    paintCandDrawer();
+  }
+  paintCandDrawer();
+
   async function api(path, opts) {
     const r = await fetch(API + path, opts);
     const j = await r.json().catch(() => ({}));
@@ -2188,6 +2252,20 @@ Uncheck any that are addressed; the save keeps the rest.`;
     l.className = 'st-srclab'; l.textContent = text;
     return l;
   }
+  // Candidate tap = preview only, in the slot row and the collapsed
+  // drawer's mini thumbs alike; ⬇ beside the source promotes.
+  function previewCandidate(c) {
+    previewed = c;
+    previewUrl = c.url;
+    // The preview always lands, comparer or not: a new Result resets
+    // the selector to Result (the thing being viewed) and clears the
+    // split. showResult lands it on img-b with the reference layer
+    // behind it; the ref buttons stay usable (bug fix 2026-12-09).
+    refMode = 'result'; splitOn = false; cmpPct = 100;
+    showResult();
+    renderCandidates();
+    say(`viewing ${c.path.split('/').pop()} — tap ⬇ beside the source to use it`);
+  }
   function renderCandidates() {
     const list = cands.get();
     // The viewed candidate keeps its ring across the rebuild: the strips
@@ -2208,21 +2286,10 @@ Uncheck any that are addressed; the save keeps the rest.`;
         const pick = document.createElement('span');
         pick.className = 'pick'; pick.textContent = 'promote';
         d.append(tag, im, pick);
-        d.addEventListener('click', () => {
-          // Viewing ONLY (§7.2/§10 review 12:23): a candidate tap previews it
-          // on the canvas; becoming the working image is the explicit
-          // down-arrow beside the source slot.
-          previewed = c;
-          previewUrl = c.url;
-          // The preview always lands, comparer or not: a new Result resets
-          // the selector to Result (the thing being viewed) and clears the
-          // split. showResult lands it on img-b with the reference layer
-          // behind it; the ref buttons stay usable (bug fix 2026-12-09).
-          refMode = 'result'; splitOn = false; cmpPct = 100;
-          showResult();
-          renderCandidates();
-          say(`viewing ${c.path.split('/').pop()} — tap ⬇ beside the source to use it`);
-        });
+        // Viewing ONLY (§7.2/§10 review 12:23): a candidate tap previews it
+        // on the canvas; becoming the working image is the explicit
+        // down-arrow beside the source slot.
+        d.addEventListener('click', () => previewCandidate(c));
         target.appendChild(d);
       });
       for (let i = list.length; i < 4; i++) {
@@ -2308,6 +2375,25 @@ Uncheck any that are addressed; the save keeps the rest.`;
       target.appendChild(group);
     }
     el.strip.classList.toggle('st-running', busy);
+    // Drawer header: count + latest mini thumbs (collapsed view;
+    // CSS hides them expanded). Save all stays in the header, so it
+    // is reachable in both states; queue mode never touches it (the
+    // Save All *toggle* is the inert one there).
+    paintCandDrawer();
+    const minis = el['cand-minis'];
+    minis.innerHTML = '';
+    list.slice(-4).forEach((c, j) => {
+      const i = list.length - Math.min(4, list.length) + j;
+      const b = document.createElement('button');
+      b.className = 'st-candmini' + (selPath && c.path === selPath ? ' sel' : '');
+      b.title = `Preview candidate ${i + 1}`;
+      b.setAttribute('aria-label', `Preview candidate ${i + 1}`);
+      const im = document.createElement('img');
+      im.src = c.url; im.alt = '';
+      b.appendChild(im);
+      b.addEventListener('click', () => previewCandidate(c));
+      minis.appendChild(b);
+    });
     // Save-all button: disabled while no candidate has a server path.
     el.saveall.disabled = !list.some(c => c.path);
   }
@@ -2376,6 +2462,8 @@ Uncheck any that are addressed; the save keeps the rest.`;
     busy = true;
     el.runbtn.disabled = true; el.genfab.disabled = true;
     el.strip.classList.add('st-running');
+    // Queue panel auto-collapses to glance while generating.
+    queueSavePanel.setGenerating(true);
     setFabProgress(0, '0%');
     const collected = [];
     try {
@@ -2461,6 +2549,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
       }
       // cleanup rule (decision §7.2): the NEXT run replaces the strip
       cands.startRun(collected);
+      noteCandidatesArrived();
       renderCandidates();
       showToast(`Run complete — ${collected.length} candidate${collected.length === 1 ? '' : 's'}`);
       // Canvas previews the leading candidate without promoting (§7.2/§10
@@ -2497,6 +2586,8 @@ Uncheck any that are addressed; the save keeps the rest.`;
       el.runbtn.disabled = false; el.genfab.disabled = false;
       el.strip.classList.remove('st-running');
       setFabProgress(0, null);
+      // Landed candidate expands the act layer; otherwise restore.
+      queueSavePanel.setGenerating(false, collected.length > 0);
     }
     renderCandidates();
   }
@@ -3581,6 +3672,8 @@ Uncheck any that are addressed; the save keeps the rest.`;
     el.runbtn.disabled = true;
     busy = true;
     setFabProgress(0.05, '…');
+    queueSavePanel.setGenerating(true);
+    let maskLanded = false;
     try {
       const maskUrl = maskCanvas.toDataURL('image/png');
       captureLastMask(maskUrl);               // this mask is now the "last used" one
@@ -3604,6 +3697,8 @@ Uncheck any that are addressed; the save keeps the rest.`;
       // previews, but ⬇ stays unavailable (see renderCandidates).
       const cand = { url: data.image, path: data.render_path || '', recipe: 'masked-inpaint', masked: true };
       cands.startRun([cand]);
+      maskLanded = true;
+      noteCandidatesArrived();
       renderCandidates();
       previewed = cand;
       previewUrl = cand.url;
@@ -3628,6 +3723,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
     maskRunning = false; busy = false;
     el.runbtn.disabled = false;
     setFabProgress(0, null);
+    queueSavePanel.setGenerating(false, maskLanded);
   }
   async function pollJob(jobId) {
     const started = Date.now();
