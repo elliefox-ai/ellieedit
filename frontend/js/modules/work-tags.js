@@ -342,7 +342,7 @@ export async function openTagPicker({ path, bank, root, names, current,
   let nameList = [...(names || FALLBACK_NAMES)];
   const overlay = document.createElement('div');
   overlay.className = 'wt-picker-overlay';
-  overlay.style.cssText = 'position:fixed;inset:0;z-index:400;background:rgba(0,0,0,.55);' +
+  overlay.style.cssText = 'position:fixed;inset:0;z-index:400;background:rgba(8,8,16,0.7);' +
     'display:flex;align-items:flex-end;justify-content:center;';
   const sheet = document.createElement('div');
   sheet.setAttribute('role', 'dialog');
@@ -684,7 +684,7 @@ export function askQueueCompletion(ctx, { savedLabel } = {}) {
   })();
   return new Promise(resolve => {
     const overlay = document.createElement('div');
-    overlay.style.cssText = 'position:fixed;inset:0;z-index:410;background:rgba(0,0,0,.55);' +
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:410;background:rgba(8,8,16,0.7);' +
       'display:flex;align-items:flex-end;justify-content:center;';
     const sheet = document.createElement('div');
     sheet.setAttribute('role', 'dialog');

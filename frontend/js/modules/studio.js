@@ -110,7 +110,7 @@ function panelHTML() {
       border: 1px solid #4a4a6c; border-radius: 4px; padding: 6px; font-size: 12px; min-height: 34px; }
     .st-loramult button { background: none; border: 1px solid #4a4a6c; color: #b39ae0; border-radius: 6px;
       font-size: 12px; min-width: 38px; min-height: 34px; cursor: pointer; }
-    .st-loramult.on label { color: #e0b34d; }
+    .st-loramult.on label { color: #e8b84d; }
     .st-lsec { border: 1px solid #2a2a44; border-radius: 8px; background: #12121f; overflow: hidden; }
     .st-lsec-h { display: flex; align-items: center; gap: 8px; padding: 9px 12px; cursor: pointer;
       font-size: 11px; letter-spacing: .1em; color: #8a8aaa; user-select: none; }
@@ -149,7 +149,7 @@ function panelHTML() {
     .st-lq { width: 100%; box-sizing: border-box; background: #12121f; border: 1px solid #2a2a44; color: #d8d8ee;
       border-radius: 8px; padding: 9px 12px; font-size: 16px; }
     .st-lwarn { font-size: 11px; padding: 6px 10px; border-radius: 6px; }
-    .st-lwarn.amber { color: #e0b34d; background: #2a2410; }
+    .st-lwarn.amber { color: #e8b84d; background: #2a2410; }
     .st-lwarn.red { color: #e05a5a; background: #2a1414; }
     .st-segrow { display: flex; align-items: center; gap: 8px; margin: 6px 0 10px; flex-wrap: wrap; }
     .st-seglab { font-size: 11px; color: #8a8aaa; letter-spacing: .08em; }
@@ -344,7 +344,7 @@ function panelHTML() {
     .st-histrow .mark { font-size: 11px; color: #b39ae0; letter-spacing: .08em; }
     .st-histrow button { min-height: 44px; min-width: 44px; }
     .st-lovsec { font-size: 11px; letter-spacing: .1em; color: #8a8aaa; margin: 14px 0 2px; }
-    .st-lovsec.act { color: #7ee0a0; } .st-lovsec.pau { color: #e0b34d; }
+    .st-lovsec.act { color: #7ee0a0; } .st-lovsec.pau { color: #e8b84d; }
     .st-lovrow { padding: 10px 0; border-bottom: 1px solid #1c1c30; }
     .st-lovrow:last-child { border-bottom: 0; }
     .st-lovrow .fn { font-size: 13px; color: #d8d8ee; overflow-wrap: anywhere; }
@@ -2619,7 +2619,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
       }));
 
     el.loraui.appendChild(loraSection(
-      `PAUSED (${pau.length})`, '#e0b34d', loraUI.openPaused,
+      `PAUSED (${pau.length})`, '#e8b84d', loraUI.openPaused,
       () => { loraUI.openPaused = !loraUI.openPaused; renderLoras(); },
       b => {
         if (!pau.length) { b.innerHTML = '<div class="st-hintline" style="padding:8px 12px">nothing paused — ⏸ parks a pin</div>'; return; }

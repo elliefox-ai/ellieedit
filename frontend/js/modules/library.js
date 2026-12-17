@@ -115,15 +115,20 @@ ${SIMILAR_CSS}
     .lib-dash b { color: #e0e0f0; }
     .lib-cell.selected { outline: 2px solid #7a7aff; outline-offset: -2px; }
     .lib-cell .sel { position: absolute; top: 4px; left: 4px; z-index: 2;
-      width: 22px; height: 22px; border-radius: 4px; border: 1px solid #4a4a6c;
-      background: rgba(20,20,40,0.85); color: #fff; font-size: 14px;
-      line-height: 20px; text-align: center; cursor: pointer; }
+      width: 28px; height: 28px; border-radius: 6px; border: 1px solid #4a4a6c;
+      background: rgba(20,20,40,0.85); color: #fff; font-size: 15px;
+      line-height: 26px; text-align: center; cursor: pointer; }
     .lib-cell .rm { position: absolute; top: 4px; right: 4px; z-index: 2;
-      width: 22px; height: 22px; border-radius: 4px; border: 1px solid #4a4a6c;
-      background: rgba(20,20,40,0.85); color: #e87a7a; font-size: 13px;
-      line-height: 20px; text-align: center; cursor: pointer; }
+      width: 28px; height: 28px; border-radius: 6px; border: 1px solid #4a4a6c;
+      background: rgba(20,20,40,0.85); color: #e87a7a; font-size: 14px;
+      line-height: 26px; text-align: center; cursor: pointer; }
+    /* touch: always visible, fat-finger sized (audit 2026-12-17 QW-4) */
+    @media (hover: none) {
+      .lib-cell .sel, .lib-cell .rm { opacity: 0.85; min-width: 44px; min-height: 44px;
+        line-height: 42px; font-size: 17px; }
+    }
     .lib-meta { display: none; position: absolute; inset: 0; z-index: 60;
-      background: rgba(8,8,16,0.8); align-items: center; justify-content: center; }
+      background: rgba(8,8,16,0.7); align-items: center; justify-content: center; }
     .lib-meta .box { background: #161628; border: 1px solid #4a4a6c; border-radius: 8px;
       padding: 16px; display: flex; flex-direction: column; gap: 10px; width: min(340px, 90vw); }
     .lib-meta .box label { font-size: 12px; color: #8a8aaa; display: flex;
@@ -1620,7 +1625,7 @@ class LibraryView {
     const t = document.createElement('div');
     t.style.cssText = 'position:fixed;bottom:70px;left:50%;transform:translateX(-50%);' +
       'background:' + (isErr ? '#7a2a2a' : '#2a5a3a') + ';color:#fff;padding:10px 18px;' +
-      'border-radius:8px;font-size:13px;z-index:200;max-width:80vw';
+      'border-radius:8px;font-size:13px;z-index:500;max-width:80vw';
     t.textContent = msg;
     document.body.appendChild(t);
     setTimeout(() => t.remove(), 4000);

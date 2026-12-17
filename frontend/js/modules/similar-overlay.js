@@ -68,8 +68,8 @@ export const SIMILAR_CSS = `
       .ss-cell .sim-badge.odds-barred { color:#b9a8e8; }
       .ss-cell .sim-badge.rejected { color:#e87a7a; }
       .ss-cell .sim-badge.library { color:#9fd0ae; }
-      .ss-cell.sim-selected { border-color:#e8c37a;
-        box-shadow:0 0 0 2px #e8c37a; }
+      .ss-cell.sim-selected { border-color:#e8b84d;
+        box-shadow:0 0 0 2px #e8b84d; }
       .ss-cell.sim-blocked { opacity:0.5; cursor:default; }
 `;
 

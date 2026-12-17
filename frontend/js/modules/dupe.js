@@ -124,7 +124,7 @@ ${SIMILAR_CSS}
       .ss-rail .rail-proposal { display:flex; flex-direction:column;
                                  gap:6px; padding:8px; border:1px solid #5a4620;
                                  border-radius:8px; background:#2a220f55; }
-      .ss-rail .rail-proposal .lbl { font-size:11px; color:#e8c37a;
+      .ss-rail .rail-proposal .lbl { font-size:11px; color:#e8b84d;
                                       font-weight:600; }
       .ss-more-menu { position:absolute; z-index:50; right:8px; top:52px;
                       background:#1d1d33; border:1px solid #4a4a6c;
@@ -159,12 +159,12 @@ ${SIMILAR_CSS}
       /* Mass-resolve mode (2026-12-11): listing-level bulk triage —
          cards select instead of opening; selection must be unmistakable. */
       .fam-card { position:relative; }
-      .fam-card.mass-selected { border-color:#e8c37a;
-                                box-shadow:0 0 0 2px #e8c37a; }
+      .fam-card.mass-selected { border-color:#e8b84d;
+                                box-shadow:0 0 0 2px #e8b84d; }
       .fam-card.mass-ineligible { opacity:0.45; cursor:default; }
       .fam-check { display:none; position:absolute; top:6px; right:6px; z-index:2;
                    width:28px; height:28px; border-radius:50%;
-                   background:#e8c37a; color:#1d1d33; font-weight:700;
+                   background:#e8b84d; color:#1d1d33; font-weight:700;
                    align-items:center; justify-content:center; }
       .fam-card.mass-selected .fam-check { display:flex; }
       .fam-list.mass-mode .fam-strip { flex-wrap:wrap; }
@@ -177,30 +177,30 @@ ${SIMILAR_CSS}
                        padding:8px 12px; border-top:1px solid #2a2a44;
                        background:#1d1d33; flex-shrink:0; }
       #dupe-mass-bar .ee-btn { min-height:44px; }
-      #dupe-mass-count { font-weight:700; color:#e8c37a; }
+      #dupe-mass-count { font-weight:700; color:#e8b84d; }
       #dupe-mass-bar .mass-note { font-size:11px; color:#8a8aaa; }
       .fam-strip { display:flex; gap:4px; margin:6px 0; }
       .fam-strip img { width:25%; height:90px; object-fit:cover; border-radius:4px;
                        background:#0f0f1a; flex:1; min-width:0; }
       .fam-meta { font-size:11px; color:#8a8aaa; display:flex; gap:6px; flex-wrap:wrap; }
       .tier-badge { background:#2a2a44; border-radius:8px; padding:1px 7px; color:#b0b0d0; font-size:10px; }
-      .tier-badge.exact, .tier-badge.near-identical { color:#e8c37a; }
+      .tier-badge.exact, .tier-badge.near-identical { color:#e8b84d; }
       .verdict-tag { border-radius:8px; padding:1px 7px; font-size:10px; }
       .verdict-tag.kept { background:#1d3a25; color:#7de08a; }
       .verdict-tag.rejected { background:#3a1d1d; color:#e87a7a; }
       /* signal-conflict surfacing (2026-10-08d) */
-      .sig-flag { background:#3a2d10; border:1px solid #7a5f1e; color:#e8c37a;
+      .sig-flag { background:#3a2d10; border:1px solid #7a5f1e; color:#e8b84d;
                   border-radius:8px; padding:1px 7px; font-size:10px; cursor:help; }
       #ss-signals { margin:6px 12px 0; padding:6px 10px; background:#14142680;
                     border:1px solid #2a2a44; border-radius:8px; font-size:11px;
                     color:#b0b0d0; flex-shrink:0; }
       #ss-signals .sig-line { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
-      #ss-signals .sig-conflict { color:#e8c37a; cursor:help; }
+      #ss-signals .sig-conflict { color:#e8b84d; cursor:help; }
       #ss-signals .sig-err { color:#e87a7a; }
       #ss-signals .sig-chip { background:#2a2a44; border-radius:8px; padding:1px 7px;
                               font-size:10px; color:#b0b0d0; max-width:220px;
                               overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-      #ss-signals .sig-chip.conflict { background:#3a2d10; color:#e8c37a; }
+      #ss-signals .sig-chip.conflict { background:#3a2d10; color:#e8b84d; }
       #ss-suggest { display:flex; gap:8px; align-items:center; flex-wrap:wrap;
                     margin-top:6px; padding-top:6px; border-top:1px solid #2a2a44; }
       #ss-suggest .lbl { color:#7de08a; }
@@ -239,7 +239,7 @@ ${SIMILAR_CSS}
       .ss-dot.defer { background:#8a7a2f; border-color:#bfa84f; }
       .ss-dot.odds { background:#4a3a6c; border-color:#8a6fcf; }
       .ss-badge { border-radius:8px; padding:2px 9px; font-size:10px; font-weight:600; }
-      .ss-badge.draft { background:#3a2f1d; color:#e8c37a; }
+      .ss-badge.draft { background:#3a2f1d; color:#e8b84d; }
       .ss-badge.committed { background:#1d3a25; color:#7de08a; }
       .ss-badge.saved { background:#1d3a25; color:#7de08a; }
       .ss-badge.save-fail { background:#3a1d1d; color:#e87a7a; }
@@ -328,7 +328,7 @@ ${SIMILAR_CSS}
       .ss-row .vtag { font-size:12px; font-weight:700; flex-shrink:0; }
       .ss-row .vtag.pick { color:#7de08a; }
       .ss-row .vtag.reject { color:#e87a7a; }
-      .ss-row .vtag.defer { color:#e8c37a; }
+      .ss-row .vtag.defer { color:#e8b84d; }
       .ss-row .vtag.odds { color:#b9a8e8; }
       .ss-row .vtag.meld { color:#7ab8e8; }
       .row-verdicts { display:flex; gap:4px; flex-shrink:0; }
@@ -363,8 +363,8 @@ ${SIMILAR_CSS}
         background:rgba(15,15,26,0.85); color:#d4d4e0; font-size:12px;
         font-weight:700; letter-spacing:1px; padding:3px 10px;
         border-radius:8px; pointer-events:none; }
-      .ss-zoom-badge.pin { background:rgba(58,42,10,0.9); color:#e8a13a;
-        border:1px solid #e8a13a; }
+      .ss-zoom-badge.pin { background:rgba(58,42,10,0.9); color:#e8b84d;
+        border:1px solid #e8b84d; }
       .ss-focus img { pointer-events:auto; }
 
       /* ── keyboard shortcuts (desktop-only affordance, 2026-10-08b) ──
@@ -376,7 +376,7 @@ ${SIMILAR_CSS}
         border-radius:8px; margin-left:5px; }
       .ghost-chip.lib { background:rgba(70,140,90,0.25); color:#9fd0ae; }
       .ghost-chip.straggler { background:rgba(140,100,200,0.22); color:#c4aef0; }
-      .ghost-chip.proposal { background:rgba(232,161,58,0.2); color:#e8c37a; }
+      .ghost-chip.proposal { background:rgba(232,161,58,0.2); color:#e8b84d; }
       .seg { display:inline-flex; margin-left:6px; border:1px solid #2a2a44; border-radius:14px; overflow:hidden; }
       .seg-btn { padding:3px 10px; font-size:12px; cursor:pointer; color:#8a8aaa; user-select:none; }
       .seg-btn.active { background:#2a2a44; color:#e8e8f4; }
@@ -394,7 +394,7 @@ ${SIMILAR_CSS}
                     padding:10px 14px; font-size:12px; color:#d4d4e0;
                     display:flex; flex-direction:column; gap:4px;
                     box-shadow:0 8px 30px rgba(0,0,0,0.6); }
-      .kbd-legend b { color:#e8c37a; margin-right:8px; font-weight:600; }
+      .kbd-legend b { color:#e8b84d; margin-right:8px; font-weight:600; }
       .ss-kbd-pos { font-size:10px; color:#7a7a9a; }
       .ss-cell.kbd-focus { border-color:#d4d4e0; outline:2px solid #d4d4e0; }
       [data-kbd]::after { content:''; }
@@ -2135,7 +2135,7 @@ ${SIMILAR_CSS}
           const v = verdictOf(m);
           cell.style.borderColor = VERDICT_BORDER[v] || '#33334d';
           cell.style.outline = list[idx] === m ? '2px solid #d4d4e0'
-            : m === pinned ? '2px solid #e8a13a' : '';
+            : m === pinned ? '2px solid #e8b84d' : '';
           cell.style.opacity = v === 'rejected' || v === 'odds' ? '0.55' : '';
         }
         const cur = thumbCells.find(({ m }) => list[idx] === m);
@@ -2188,7 +2188,7 @@ ${SIMILAR_CSS}
         pinImg.style.display = showingPinned && pinned ? 'block' : 'none';
         img.style.visibility = showingPinned && pinned ? 'hidden' : 'visible';
         if (!showingPinned || !pinned) img.src = fileUrl(m.path);
-        stage.style.border = showingPinned && pinned ? '2px solid #e8a13a' : '';
+        stage.style.border = showingPinned && pinned ? '2px solid #e8b84d' : '';
         curBadge.style.display = showingPinned && pinned ? 'none' : '';
         pinBadge.style.display = showingPinned && pinned ? '' : 'none';
         pinBadge.textContent = `PINNED #${pinnedIdx + 1}`;
@@ -2243,7 +2243,7 @@ ${SIMILAR_CSS}
         deferBtn.textContent = v === 'deferred' ? '… Un-defer' : '⏸ Defer';
         deferBtn.disabled = !!v && v !== 'deferred';
         deferBtn.style.borderColor = v === 'deferred' ? '#bfa84f' : '';
-        deferBtn.style.color = v === 'deferred' ? '#e8c37a' : '';
+        deferBtn.style.color = v === 'deferred' ? '#e8b84d' : '';
         oddsBtn.textContent = v === 'odds' ? '◐ Not odds' : '◑ Odds — never pair again';
         oddsBtn.disabled = !!v && v !== 'odds';
         oddsBtn.style.borderColor = v === 'odds' ? '#8a6fcf' : '';
@@ -2306,7 +2306,7 @@ ${SIMILAR_CSS}
           const vv = verdictOf(mm);
           d.className = 'ss-dot' + (vv ? ` ${DRAFT_CLASSES[vv]}` : '');
           if (i === idx) d.style.outline = '2px solid #d4d4e0';
-          else if (mm === pinned) d.style.outline = '2px solid #e8a13a';  // ring on pinned
+          else if (mm === pinned) d.style.outline = '2px solid #e8b84d';  // ring on pinned
           else d.style.outline = '';
           d.title = mm.name;
           dots.appendChild(d);
@@ -2650,8 +2650,8 @@ ${SIMILAR_CSS}
         const vs = current.members.map(m => verdictOf(m));
         for (const [verdict, b] of Object.entries(rulingBtns)) {
           const active = vs.length && vs.every(v => v === verdict);
-          b.style.borderColor = active ? '#e8c37a' : '';
-          b.style.color = active ? '#e8c37a' : '';
+          b.style.borderColor = active ? '#e8b84d' : '';
+          b.style.color = active ? '#e8b84d' : '';
         }
       };
       const commitWrap = document.createElement('div');

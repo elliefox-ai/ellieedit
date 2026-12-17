@@ -726,7 +726,7 @@ export class Review {
     const t = document.createElement('div');
     t.style.cssText = 'position:fixed;bottom:70px;left:50%;transform:translateX(-50%);' +
       'background:' + (isErr ? '#7a2a2a' : '#2a5a3a') + ';color:#fff;padding:10px 18px;' +
-      'border-radius:8px;font-size:13px;z-index:200;max-width:80vw';
+      'border-radius:8px;font-size:13px;z-index:500;max-width:80vw';
     t.textContent = msg;
     document.body.appendChild(t);
     setTimeout(() => t.remove(), 4000);
