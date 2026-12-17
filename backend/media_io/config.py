@@ -22,12 +22,25 @@ def work_tags_ledger() -> Path:
         "ELLIEEDIT_WORK_TAGS", str(_REPO / "data" / "work-tags.jsonl")))
 
 
+def work_tag_registry() -> Path:
+    """Append-only JSONL registry of operator-created work-tag names
+    (2026-12-16 work queues). Defaults beside the assignments ledger so
+    a sandboxed ledger (tests) sandboxes the registry with it."""
+    raw = (os.environ.get("ELLIEEDIT_WORK_TAG_REGISTRY") or "").strip()
+    if raw:
+        return Path(raw)
+    return work_tags_ledger().parent / "work-tag-names.jsonl"
+
+
 DEFAULT_WORK_TAG_NAMES = ["FaceCycle", "Needs Cleanup", "Needs Regen", "Fix Hands"]
 
 
 def work_tag_names() -> list[str]:
-    """Named workflow tags (config-level extensible, never freeform user
-    input). Override the set with ELLIEEDIT_WORK_TAG_NAMES as a JSON list."""
+    """Seed workflow tags. Since the 2026-12-16 work queues these are
+    only the SEEDS: the operator adds names on the fly into the writable
+    registry (media_io.registry), and the effective named set is
+    seeds + registry + names already in use in the ledger. Override the
+    seeds with ELLIEEDIT_WORK_TAG_NAMES as a JSON list."""
     raw = (os.environ.get("ELLIEEDIT_WORK_TAG_NAMES") or "").strip()
     if not raw:
         return list(DEFAULT_WORK_TAG_NAMES)

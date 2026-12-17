@@ -217,3 +217,55 @@ def test_media_tags_all_with_tag_follows_moves(tag_env, client):
                         "from": str(droot / "x.png"), "to": str(droot / "moved/x.png")})
     hits = media_tags.all_with_tag("FaceCycle")
     assert [h["path"] for h in hits] == [str(droot / "moved/x.png")]
+
+
+# ── Work queues (2026-12-16): bank + library replace-sources ────────────
+
+def test_replace_sources_library_writes_beside_final_retires_nothing(
+        env, client, monkeypatch):
+    from backend.routers import library as library_mod
+    groot, _, tmp = env
+    lroot = tmp / "library"
+    _png(lroot / "finals" / "hero.png", (3, 3, 3))
+    monkeypatch.setattr(library_mod, "LIBRARY_ROOT", lroot)
+    r = client.post("/api/facecycle/replace-sources", json={
+        "image_b64": _b64(tmp), "kind": "library",
+        "base": "finals/hero.png", "sources": ["finals/hero.png"]})
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert j["saved_as"] == "finals/hero-fc.png"
+    assert (lroot / "finals" / "hero-fc.png").is_file()
+    assert (lroot / "finals" / "hero.png").is_file()   # final untouched
+    assert j["pending_added"] == 0
+    assert pending_mod.load_manifest() == {}
+
+
+def test_replace_sources_banked_gallery_writes_into_bank(
+        env, client, monkeypatch):
+    groot, _, tmp = env
+    bankroot = tmp / "bankroot"
+    _png(bankroot / "c.png", (4, 4, 4))
+    monkeypatch.setenv("ELLIEEDIT_GALLERY_BANKS",
+                       '[{"label": "Bankroot", "root": "%s", '
+                       '"writable": true}]' % bankroot)
+    r = client.post("/api/facecycle/replace-sources", json={
+        "image_b64": _b64(tmp), "kind": "gallery", "bank": "bankroot",
+        "base": "c.png", "sources": ["c.png"]})
+    assert r.status_code == 200, r.text
+    assert r.json()["saved_as"] == "c-fc.png"
+    assert (bankroot / "c-fc.png").is_file()
+    assert not (groot / "c-fc.png").exists()
+    assert set(pending_mod.load_manifest()) == {"bank:bankroot:c.png"}
+
+
+def test_replace_sources_readonly_bank_rejected(env, client, monkeypatch):
+    _, _, tmp = env
+    bankroot = tmp / "bankroot"
+    _png(bankroot / "c.png", (4, 4, 4))
+    monkeypatch.setenv("ELLIEEDIT_GALLERY_BANKS", str(bankroot))
+    r = client.post("/api/facecycle/replace-sources", json={
+        "image_b64": _b64(tmp), "kind": "gallery", "bank": "bankroot",
+        "base": "c.png", "sources": ["c.png"]})
+    assert r.status_code == 400
+    assert not (bankroot / "c-fc.png").exists()
+    assert pending_mod.load_manifest() == {}

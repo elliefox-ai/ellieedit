@@ -84,10 +84,11 @@ _PNG_SIG = b"\x89PNG\r\n\x1a\n"
 
 class ReplaceSourcesBody(BaseModel):
     image_b64: str                  # final PNG, base64 (no data: prefix)
-    kind: str                       # 'gallery' | 'dupe'
+    kind: str                       # 'gallery' | 'dupe' | 'library'
     base: str                       # the selected base image's path
     sources: list[str]              # every source path (base included)
     family: str | None = None       # required for kind='dupe'
+    bank: str | None = None         # gallery bank (work queues, 2026-12-16)
 
 
 def _png_with_text(data: bytes, key: str, text: str) -> bytes:
@@ -119,8 +120,8 @@ def replace_sources(body: ReplaceSourcesBody, request: Request = None):
     from .pending import _audit, _load, _save, manifest_lock
     from . import dupe as _dupe
 
-    if body.kind not in ("gallery", "dupe"):
-        raise HTTPException(400, "kind must be 'gallery' or 'dupe'")
+    if body.kind not in ("gallery", "dupe", "library"):
+        raise HTTPException(400, "kind must be 'gallery', 'dupe' or 'library'")
     srcs = list(dict.fromkeys(p.replace("\\", "/") for p in body.sources))
     base_rel = body.base.replace("\\", "/")
     if not srcs:
@@ -136,7 +137,26 @@ def replace_sources(body: ReplaceSourcesBody, request: Request = None):
     if not data.startswith(_PNG_SIG) or len(data) < 33:
         raise HTTPException(400, "result must be a PNG")
 
-    jail = _gallery_mod.jailed if body.kind == "gallery" else _dupe.jailed
+    # Work queues (2026-12-16): a queue item can live in any bank or
+    # the Library. Banked gallery writes back into that bank (writable
+    # banks only — a read-only bank result has nowhere honest to land);
+    # library writes the result next to the final and retires NOTHING
+    # (Library finals are never queued for deletion by a repaint).
+    from . import library as _library_mod
+    if body.kind == "library":
+        jail = _library_mod.library_jailed
+    elif body.kind == "gallery" and body.bank:
+        bank = _gallery_mod.bank_by_id(body.bank)
+        if bank is None:
+            raise HTTPException(400, f"unknown gallery bank: {body.bank}")
+        if not bank["writable"]:
+            raise HTTPException(400, "bank is read-only — cannot write "
+                                     "the result next to the base")
+        jail = lambda r: _gallery_mod.bank_jailed(body.bank, r)
+    elif body.kind == "gallery":
+        jail = _gallery_mod.jailed
+    else:
+        jail = _dupe.jailed
     if body.kind == "dupe":
         if not body.family:
             raise HTTPException(400, "family is required for dupe provenance")
@@ -163,27 +183,42 @@ def replace_sources(body: ReplaceSourcesBody, request: Request = None):
     dest.write_bytes(data)
 
     # Queue sources on the existing manifest (same key rule as meld-save /
-    # send-pending: gallery-root-relative when possible, else dupe-relative).
+    # send-pending: gallery-root-relative when possible, else dupe-relative;
+    # banked sources carry their manifest key). Library sources retire
+    # nothing — the result simply lands beside the final.
     groot = _gallery_mod.GALLERY_ROOT.resolve()
-    with manifest_lock:
-        m = _load()
-        now = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
-        added_keys: list[str] = []
-        for p in srcs:
-            try:
-                key = resolved[p].resolve().relative_to(groot).as_posix()
-            except (OSError, ValueError):
-                key = p
-            if key not in m:
-                m[key] = now
-                added_keys.append(key)
-        _save(m)
-    _audit("replace_sources", added_keys, request)
+    added_keys: list[str] = []
+    m = {}
+    if body.kind != "library":
+        with manifest_lock:
+            m = _load()
+            now = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
+            for p in srcs:
+                if body.kind == "gallery" and body.bank:
+                    key = _gallery_mod.manifest_key(body.bank, p)
+                else:
+                    try:
+                        key = resolved[p].resolve().relative_to(groot).as_posix()
+                    except (OSError, ValueError):
+                        key = p
+                if key not in m:
+                    m[key] = now
+                    added_keys.append(key)
+            _save(m)
+        _audit("replace_sources", added_keys, request)
 
-    try:
-        saved_rel = dest.resolve().relative_to(groot).as_posix()
-    except (OSError, ValueError):
-        saved_rel = dest.name
+    if body.kind == "library":
+        saved_rel = dest.resolve().relative_to(
+            _library_mod.LIBRARY_ROOT.resolve()).as_posix()
+    elif body.kind == "gallery" and body.bank:
+        bank = _gallery_mod.bank_by_id(body.bank)
+        saved_rel = dest.resolve().relative_to(
+            Path(bank["root"]).resolve()).as_posix()
+    else:
+        try:
+            saved_rel = dest.resolve().relative_to(groot).as_posix()
+        except (OSError, ValueError):
+            saved_rel = dest.name
     # Issue #14 A2: the composite is a generated image — record it,
     # embedded in the saved file first, logged with the final bytes'
     # sha256. It has no prompt/seed/workflow of its own (it is a

@@ -705,7 +705,7 @@ ${SIMILAR_CSS}
       fcFamily = fid;
       tagsApi('/batch', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paths }),
+        body: JSON.stringify({ paths, root: 'dupe' }),
       }).then(d => {
         if (!current || current.id !== fid) return;
         fcTags = new Map(d.results.map(r => [r.path, r.tags.includes(FACECYCLE_TAG)]));
@@ -728,7 +728,7 @@ ${SIMILAR_CSS}
         : facecycleButtonState(current.members, draft.verdicts, cachedTags).applied);
       tagsApi('/batch-tag', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paths, tag: FACECYCLE_TAG, on }),
+        body: JSON.stringify({ paths, tag: FACECYCLE_TAG, on, root: 'dupe' }),
       }).then(d => {
         d.results.forEach(r => fcTags.set(r.path, r.tags.includes(FACECYCLE_TAG)));
         fcFamily = current.id;

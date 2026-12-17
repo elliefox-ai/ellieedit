@@ -52,7 +52,9 @@ export function handoffDetail(item) {
     urls: [fileUrl(item)],
     names: [item.name || item.path.split('/').pop()],
     provenance: {
-      kind: item.root === 'dupe' ? 'dupe' : 'gallery',
+      kind: item.root === 'dupe' ? 'dupe'
+        : item.root === 'library' ? 'library' : 'gallery',
+      bank: item.bank || null,
       family: item.family || null,
       paths: [item.path],
     },
