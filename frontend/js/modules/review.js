@@ -10,6 +10,7 @@
 import { registerModule } from '../shell.js';
 import { computeEdgeMap, buildRectMask } from '../edge-stop.js';
 import { ChampionLadder } from '../champion-ladder.js';
+import { showDoneBar } from './ee-done.js';
 import { bindPanZoom, mirrorView, ZOOM_MIN } from './pan-zoom.js';
 import { studioState } from './studio-state.js';
 
@@ -754,7 +755,24 @@ export class Review {
   exitFull() {
     this.el.full.style.display = 'none';
     this.el.imgA.src = ''; this.el.imgB.src = '';
-    this.el.idle.style.display = this.ladder && this.ladder.done ? 'none' : 'flex';
+    const done = this.ladder && this.ladder.done;
+    this.el.idle.style.display = 'flex';
+    // Completion grammar (2026-12-17): a finished ladder never strands —
+    // one strip, explicit next actions (→ Gallery / use the champion).
+    if (done) {
+      this.el.idle.querySelector('.ee-donebar')?.remove();
+      const champ = this.ladder && this.ladder.champion;
+      showDoneBar({
+        host: this.el.idle,
+        title: `Ladder complete${champ ? ` — champion: ${champ.name}` : ''}`,
+        actions: [
+          { label: '→ Gallery', primary: true,
+            onClick: () => document.querySelector('#tabbar .tab[data-name="gallery"]')?.click() },
+          { label: 'Use champion in Studio',
+            onClick: () => this.useAsWorking(l => l.champion) },
+        ],
+      });
+    }
   }
 
   bindFull() {
