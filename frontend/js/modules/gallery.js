@@ -27,6 +27,7 @@ import { openReplaceSheet, refreshReplacedImage, isReplaceSheetOpen } from './im
 import { loadImageMetadata, renderPromptSection } from './image-metadata.js';
 import { loadProvenance, renderProvenanceSearch, renderProvenanceSection } from './provenance.js';
 import { fetchNames, fetchQueues, openTagPicker, renderQueuePanel, getLastTag, getSticky, setTags, stickyPlan, fetchTagsOne } from './work-tags.js';
+import { createMoreButton } from './ee-more.js';
 
 function panelHTML() {
   return `
@@ -247,6 +248,11 @@ ${SIMILAR_CSS}
     /* Mobile (2026-12-08): backstop floor so the grid can never collapse
        below a usable strip no matter what else loads above/below it. */
     @media (max-width: 900px) {
+      /* Mobile triage (2026-12-17): bank + sort tuck into the ⋯ More
+         menu — grid + viewer stay core. */
+      .gal-header select[data-act="bank"],
+      .gal-header select[data-act="sort"] { display: none; }
+      .gal-header .ee-more-btn { display: inline-flex; }
       .gal-grid { min-height: 40vh; }
       /* Tighten (2026-12-08b): the wrapped header rows read as loose
          bands on a phone; smaller gap + padding pulls them together. */
@@ -841,6 +847,25 @@ export class Gallery {
   }
 
   async refreshQueueBadge() {
+    // Mobile triage (2026-12-17): bank + sort tuck into a ⋯ More menu at
+    // phone width — grid/viewer stay core. Idempotent init on first call.
+    if (!this._moreInit) {
+      this._moreInit = true;
+      const bankSel = this.panel.querySelector('select[data-act="bank"]');
+      const sortSel = this.panel.querySelector('select[data-act="sort"]');
+      if (bankSel && sortSel) {
+        const opts = (sel) => [...sel.options].map(o => ({
+          label: `${o.value === sel.value ? '✓' : '\u2003'} ${o.textContent}`,
+          onClick: () => { sel.value = o.value; sel.dispatchEvent(new Event('change')); },
+        }));
+        const more = createMoreButton({ items: () => [
+          { note: 'Bank' }, ...opts(bankSel),
+          { note: 'Sort' }, ...opts(sortSel),
+        ] });
+        const head = this.panel.querySelector('.gal-header');
+        if (head) head.appendChild(more.el);
+      }
+    }
     try {
       const d = await fetchQueues();
       if (this.el.queueCount) {
