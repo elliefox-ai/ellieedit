@@ -649,6 +649,24 @@ def apply_edits(wf: dict, prompt: str, seed: int, width=None, height=None,
             if isinstance(tgt.get("width"), int) and isinstance(tgt.get("height"), int):
                 tgt["width"] = snap16(width)
                 tgt["height"] = snap16(height)
+    # Single-switch graphs (klein, 2026-12-15): at denoise >= 1.0 the graph's
+    # ONE switch (the I2I switch) already sits on the empty-latent branch
+    # (operator rule: denoise 1.0 -> t2i), but the graph's EmptyFlux2Latent
+    # width/height are LINKED to the input's resize node — so even the empty
+    # latent inherits the input's aspect, and a resize request is inert.
+    # Honor it the way klein_9b_v2's nested switch does: write the literal
+    # size over the links (breaking them for this run). Content still
+    # reaches the sampler through ReferenceLatent conditioning. Only for
+    # input-image runs — pure t2i already takes the literal size — and only
+    # when an Empty* latent actually sits on on_false.
+    if (scale_sw is None and i2i_sw is not None
+            and scale_mode == "resize" and denoise >= 1.0
+            and width is not None and input_image):
+        off = wf[i2i_sw]["inputs"].get("on_false")
+        if is_link(off) and wf.get(off[0], {}).get("class_type", "").startswith("Empty"):
+            tgt = wf[off[0]]["inputs"]
+            tgt["width"] = snap16(width)
+            tgt["height"] = snap16(height)
     wire_denoise(wf, denoise)
     # Link-driven sizes: no literal width/height latent sites, but exactly one
     # INTConstant feeding the size chain (klein-4b): write it as a square size.
