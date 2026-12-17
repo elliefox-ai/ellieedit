@@ -79,6 +79,26 @@ byte-stable contracts:
   queue completion (`/api/worktags/queue/complete`) runs its
   destination (promote/set) BEFORE clearing the tag, so a destination
   failure leaves the item queued.
+- Queue finish panel (2026-12-17): in queue mode Studio's rail save
+  bar + Save All toggle are replaced by the queue finish panel
+  (Save over/new/Library + finish, Finish without saving — writes
+  nothing, never "Mark done" — Not yet/Next/Exit); FaceCycle's
+  banner carries the same chips + finish (no takeover there).
+  ALL work tags on the item are resolve/keep chips, default
+  resolve-all, tap to keep; chip state + `lastSavedRef` live in the
+  session queue context, so Save New → Not yet → finish acts on the
+  new file, never the original. Completion takes `resolve_tags`
+  (default `[tag]`; explicit `[]` sends everything back) +
+  `keep_tags`: resolved clear from source/also_clear/saved, kept
+  remain queued ON THE SAVED FILE (transferred off the source —
+  one queued file per kept tag), and any keep gates promote/set
+  AND Save-to-Library off (still needs work = no Library final),
+  validated before any write so a rejected completion leaves the
+  item fully queued. Current tag kept: advance goes to the next
+  distinct item; Studio may stay on the item, FaceCycle
+  Replace/Meld send the saved file back and advance/clear.
+  Remembered destination (W-2) never auto-applies while a tag is
+  kept — the modal reopens so the gate is seen.
 
 Rules: append-only (never rewrite), one write per batch, fid-sorted, every
 new signal must be folded into `_verdicts`/`_family_state` AND

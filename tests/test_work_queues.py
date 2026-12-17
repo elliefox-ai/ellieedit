@@ -285,3 +285,98 @@ def test_complete_rejects_unknown_destination_and_tag(client):
     assert complete(client, tag="nope").status_code == 400
     assert client.get("/api/worktags/queue",
                       params={"tag": "Fix Hands"}).json()["count"] == 1
+
+
+# ── multi-tag finish (2026-12-17 queue panel) ────────────────────────────
+
+def tags_of(client, path, **kw):
+    return client.get("/api/worktags",
+                      params={"path": path, **kw}).json()["tags"]
+
+
+def test_complete_resolves_multiple_tags_at_once(client, sandbox):
+    tag(client, "a.png", ["Fix Hands", "FaceCycle", "Needs Cleanup"])
+    (sandbox / "gallery" / "saved.png").write_bytes(png())
+    tag(client, "saved.png", ["Fix Hands", "FaceCycle"], root="gallery")
+    r = complete(client, saved={"path": "saved.png", "root": "gallery"},
+                 resolve_tags=["Fix Hands", "FaceCycle"],
+                 keep_tags=["Needs Cleanup"])
+    assert r.status_code == 200, r.text
+    assert r.json()["resolved_tags"] == ["Fix Hands", "FaceCycle"]
+    assert r.json()["kept_tags"] == ["Needs Cleanup"]
+    assert r.json()["kept_on"] == "saved.png"
+    # resolved cleared everywhere; kept transferred to the saved file
+    # only — the original no longer queues for the remaining work.
+    assert tags_of(client, "a.png", root="gallery") == []
+    assert tags_of(client, "saved.png", root="gallery") == ["Needs Cleanup"]
+    assert client.get("/api/worktags/queue",
+                      params={"tag": "Fix Hands"}).json()["count"] == 0
+    q = client.get("/api/worktags/queue",
+                   params={"tag": "Needs Cleanup"}).json()
+    assert [i["path"] for i in q["items"]] == ["saved.png"]
+
+
+def test_complete_keep_current_tag_item_remains_queued(client):
+    tag(client, "a.png", ["Fix Hands", "FaceCycle"])
+    r = complete(client, resolve_tags=["FaceCycle"],
+                 keep_tags=["Fix Hands"])
+    assert r.status_code == 200, r.text
+    assert tags_of(client, "a.png", root="gallery") == ["Fix Hands"]
+    assert client.get("/api/worktags/queue",
+                      params={"tag": "Fix Hands"}).json()["count"] == 1
+
+
+def test_complete_resolve_none_sends_everything_back(client):
+    tag(client, "a.png", ["Fix Hands", "FaceCycle"])
+    r = complete(client, resolve_tags=[],
+                 keep_tags=["Fix Hands", "FaceCycle"])
+    assert r.status_code == 200, r.text
+    assert r.json()["cleared"] == []
+    assert sorted(tags_of(client, "a.png", root="gallery")) == [
+        "FaceCycle", "Fix Hands"]
+
+
+def test_complete_keep_gates_promote_and_set_atomically(client, sandbox):
+    tag(client, "a.png", ["Fix Hands", "FaceCycle"])
+    for dest in ("promote", "set"):
+        r = complete(client, destination=dest, promote_tag="heroes",
+                     set_name="Training A",
+                     resolve_tags=["Fix Hands"], keep_tags=["FaceCycle"])
+        assert r.status_code == 400, (dest, r.text)
+        assert "still needs work" in r.json()["detail"]
+    # Nothing moved, nothing cleared, no set created.
+    assert (sandbox / "gallery" / "a.png").exists()
+    assert sorted(tags_of(client, "a.png", root="gallery")) == [
+        "FaceCycle", "Fix Hands"]
+    assert client.get("/api/library/sets").json()["sets"] == []
+
+
+def test_complete_resolve_keep_overlap_and_unknown_rejected(client):
+    tag(client, "a.png", ["Fix Hands"])
+    r = complete(client, resolve_tags=["Fix Hands"],
+                 keep_tags=["Fix Hands"])
+    assert r.status_code == 400
+    r = complete(client, resolve_tags=["nope"])
+    assert r.status_code == 400
+    r = complete(client, keep_tags=["nope"])
+    assert r.status_code == 400
+    assert tags_of(client, "a.png", root="gallery") == ["Fix Hands"]
+
+
+def test_complete_legacy_body_still_clears_only_queue_tag(client):
+    # No resolve/keep fields: exactly the pre-panel semantics.
+    tag(client, "a.png", ["Fix Hands", "FaceCycle"])
+    r = complete(client)
+    assert r.status_code == 200, r.text
+    assert r.json()["resolved_tags"] == ["Fix Hands"]
+    assert r.json()["kept_tags"] == [] and r.json()["kept_on"] is None
+    assert tags_of(client, "a.png", root="gallery") == ["FaceCycle"]
+
+
+def test_complete_bad_set_id_fails_before_promote_move(client, sandbox):
+    tag(client, "a.png", ["Fix Hands"])
+    r = complete(client, destination="set", set_id="no-such-set",
+                 promote_tag="heroes")
+    assert r.status_code in (400, 404)
+    assert (sandbox / "gallery" / "a.png").exists()   # not stranded
+    assert tags_of(client, "a.png", root="gallery") == ["Fix Hands"]
