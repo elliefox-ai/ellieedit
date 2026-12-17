@@ -371,8 +371,13 @@ function panelHTML() {
     /* ---- iPad / mobile ---- */
     @media (max-width: 900px) {
       .st-main { flex-direction: column; }
-      .st-stagecol { order: 1; }
-      .st-rail { order: 2; flex: 0 0 auto; border-left: 0; border-top: 1px solid #2a2a44; max-height: 52vh; }
+      .st-stagecol { order: 2; }
+      /* Form-first on phone (2026-12-17): two compaction passes still
+         left the generate form below the fold — Alexander still
+         couldn't reach it. The rail (verb tabs + prompt + settings)
+         now leads; the canvas follows below. The ⚡ Gen FAB still
+         floats over everything. */
+      .st-rail { order: 1; flex: 0 0 auto; border-left: 0; border-top: 0; border-bottom: 1px solid #2a2a44; max-height: none; }
       .st-frame img { max-height: 26vh; }
       /* Growth-bug belt (2026-12-17): fitFrame's JS size can't exceed
          the CSS cap even before the re-fit lands — max-height beats
