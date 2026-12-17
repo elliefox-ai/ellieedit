@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Query
-from PIL import Image, ImageOps
+from PIL import Image, ImageFilter, ImageOps
 from pydantic import BaseModel
 
 from .. import comfy as _comfy
@@ -732,9 +732,19 @@ def _oriented_png(src_png: bytes) -> bytes:
 
 
 def _normalize_mask(mask_raw: bytes, src_png: bytes) -> str:
-    """Mask to source size (BILINEAR), grayscale, base64. Raises 400 when
-    the mask is all black — nothing painted means nothing to regenerate,
-    and a no-op Comfy run would burn a generation for nothing."""
+    """Mask to source size (BILINEAR), grayscale, feathered, base64.
+    Raises 400 when the mask is all black — nothing painted means
+    nothing to regenerate, and a no-op Comfy run would burn a
+    generation for nothing.
+
+    Feather (2026-12-17): the painted mask used to ship raw — crisp
+    brush stroke, crisp seam, because composite_back restores original
+    pixels outside the mask pixel-exact. Now: hard-threshold at 128,
+    grow the white region ~3px (MaxFilter 7) so regeneration extends
+    slightly UNDER the original edge, then GaussianBlur(6) to fade the
+    boundary. Image.composite treats soft mask values as alpha, so the
+    result blends instead of cutting. FaceCycle has had this contract
+    since Meld salvage §2; the Studio mask path never did."""
     with Image.open(io.BytesIO(src_png)) as im:
         size = ImageOps.exif_transpose(im).size
     with Image.open(io.BytesIO(mask_raw)) as im:
@@ -743,6 +753,9 @@ def _normalize_mask(mask_raw: bytes, src_png: bytes) -> str:
         mask = mask.resize(size, Image.BILINEAR)
     if mask.getextrema()[1] == 0:
         raise HTTPException(400, "mask is empty — paint a region to regenerate first")
+    mask = mask.point(lambda p: 255 if p >= 128 else 0)
+    mask = mask.filter(ImageFilter.MaxFilter(7))
+    mask = mask.filter(ImageFilter.GaussianBlur(6))
     buf = io.BytesIO()
     mask.save(buf, "PNG")
     return base64.b64encode(buf.getvalue()).decode()

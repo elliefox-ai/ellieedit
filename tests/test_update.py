@@ -423,6 +423,37 @@ def test_mask_normalize_and_decode():
         update_mod._normalize_mask(black_raw, src)
 
 
+def test_mask_normalize_feathers_edges():
+    """Feather contract (2026-12-17): the painted mask is grown and
+    blurred before it ships — soft boundary values exist so
+    composite_back's Image.composite alpha-blends instead of cutting
+    a crisp seam at the brush stroke."""
+    import base64, io
+    from PIL import Image
+    src_buf = io.BytesIO()
+    Image.new("RGB", (64, 64), (10, 120, 200)).save(src_buf, "PNG")
+    src = src_buf.getvalue()
+    # Hard-edged white square, half the canvas: feathering must turn
+    # the boundary into a gradient, never leave a pure 0/255 cut.
+    buf = io.BytesIO()
+    m = Image.new("L", (64, 64), 0)
+    for x in range(64):
+        for y in range(64):
+            if 16 <= x < 48 and 16 <= y < 48:
+                m.putpixel((x, y), 255)
+    m.save(buf, "PNG")
+    out = update_mod._normalize_mask(buf.getvalue(), src)
+    with Image.open(io.BytesIO(base64.b64decode(out))) as im:
+        vals = list(im.getdata())
+    mids = [255 if v >= 128 else 0 for v in vals]
+    soft = sum(1 for v in vals if 0 < v < 255)
+    assert soft > 0, "feathered mask should contain intermediate values"
+    # Interior stays fully regenerate; corners stay overwhelmingly
+    # preserve (blur bleeds a little — that's the feather, and
+    # composite_back alpha-blends it).
+    assert vals[0] < 64 and mids[32 * 64 + 32] == 255
+
+
 def test_comfy_upload_disk_hint(monkeypatch):
     import io as _io
     import urllib.error
