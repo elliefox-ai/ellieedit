@@ -17,6 +17,7 @@ banks and roots, answered server-side from the ledger fold
 (media_io.tags.all_tagged) — never a client filter over loaded items.
 """
 
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
 
@@ -278,6 +279,22 @@ def remove_tag(body: TagRemoveBody):
 
 # ── queues (2026-12-16): one tag, universal, server-side ────────────────
 
+@lru_cache(maxsize=1)
+def _resolved_root_table():
+    """_root_table() with roots resolved to absolute strings, cached —
+    built once per process instead of per-row. Banks changing requires
+    a restart to appear here, which is fine: the ledger keys are
+    created from the same roots."""
+    table = []
+    for root, bank, label, root_path, writable in _root_table():
+        try:
+            rp = str(Path(root_path).resolve())
+        except OSError:
+            rp = str(root_path)
+        table.append((root, bank, label, rp, writable))
+    return tuple(table)
+
+
 def _root_table():
     """[(root, bank_id, bank_label, root_path, writable)] — every jail a
     queue item can live in: gallery banks (primary + extras), dupe,
@@ -296,18 +313,39 @@ def _locate(abs_path: str) -> dict:
     """Absolute ledger key -> queue item location. Longest matching
     root wins (banks may nest inside another root). Outside every root
     the item still lists (root 'outside', path = the absolute key) so
-    it can be manually cleared — it just cannot be opened."""
+    it can be manually cleared — it just cannot be opened.
+
+    Perf (2026-12-17): the queue scan was paying ~7,000 realpath
+    syscalls — p.resolve() per row AND root_path.resolve() per root
+    per row, all against /mnt crossings that cost ~25ms each on WSL.
+    The resolved root table is now cached (roots change rarely), and
+    row matching is a string-prefix test against the cached roots —
+    one stat per item instead of dozens of resolve round-trips. The
+    ledger's own keys are produced from these same roots, so prefix
+    matching is faithful; the resolve-based fallback remains only for
+    the no-match probe."""
     p = Path(abs_path)
+    sp = str(p)
     best = None
-    for root, bank, label, root_path, writable in _root_table():
-        try:
-            rel = p.resolve().relative_to(root_path.resolve()).as_posix()
-        except (OSError, ValueError):
-            continue
-        cand = (len(str(root_path.resolve())), root, bank, label, rel,
-                writable)
-        if best is None or cand[0] > best[0]:
-            best = cand
+    for root, bank, label, rp, writable in _resolved_root_table():
+        rp_prefix = rp.rstrip("/") + "/"
+        if sp.startswith(rp_prefix):
+            cand = (len(rp), root, bank, label,
+                    sp[len(rp_prefix):], writable)
+            if best is None or cand[0] > best[0]:
+                best = cand
+    if best is None:
+        # No cached-prefix match: fall back to the resolve-based probe
+        # (handles case/symlink drift) exactly as before.
+        for root, bank, label, root_path, writable in _root_table():
+            try:
+                rel = p.resolve().relative_to(root_path.resolve()).as_posix()
+            except (OSError, ValueError):
+                continue
+            cand = (len(str(root_path.resolve())), root, bank, label, rel,
+                    writable)
+            if best is None or cand[0] > best[0]:
+                best = cand
     try:
         mt = p.stat().st_mtime
         exists = p.is_file()
