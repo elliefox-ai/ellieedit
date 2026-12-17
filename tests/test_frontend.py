@@ -1712,7 +1712,9 @@ def test_stage4_compare_scale_header_pins():
     assert "function syncLayerScale()" in studio
     assert "const scale = fW / pW;" in studio
     assert "img.style.transform = 'translate(-50%, -50%)';" in studio
-    assert '.st-frame img[data-id="img-a"] { position: absolute; max-width: none; max-height: none; }' in studio
+    # unquoted attribute value: quoted CSS data-id selectors shadow the
+    # real markup element in the fake-DOM caps harness (2026-12-17)
+    assert '.st-frame img[data-id=img-a] { position: absolute; max-width: none; max-height: none; }' in studio
     # Stretch-to-match (2026-11-28, Alexander): the shared width-scale
     # still drifted when aspects differed, so the secondary is now
     # stretched to exactly the frame box (fW × fH) — not its own

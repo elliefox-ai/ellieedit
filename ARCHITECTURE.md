@@ -194,3 +194,31 @@ gather/gallery member.
   an in-memory insert can never double-show. New producers must
   announce through `announceGalleryFiles`/`announceLibraryFiles`,
   not ad-hoc events.
+
+## Mobile Studio two-mode (2026-12-17)
+
+- ≤900px Studio is two modes, one toggle (bottom mode bar,
+  🎛 Controls / 🖼 Canvas, ≥44px, visible in both): **canvas**
+  (default) is the loop — verb tabs, Workflow select (+ model/mode
+  and prompt-source segments), pinned Generate + compact save row
+  (Save over/new/Library; queue finish panel takes the same spot in
+  queue mode, takeover semantics unchanged), image full-bleed,
+  slim candidate strip (tap previews, ⬇ promotes), prompt in the
+  overlay drawer, Mask brush kit / Provenance panel per verb;
+  **controls** is the full menu scrollable as one column (LoRAs +
+  multiplier, size, seed, denoise, presets, full Mask settings,
+  Provenance, History via the mode bar) with Generate + full save
+  panel incl. Save All toggle pinned under it. Queue banner shows
+  in both modes.
+- It is a class switch (`.st-mode-canvas` / `.st-mode-controls` on
+  `.st-root`) over the SAME mounted DOM: no reparenting, no
+  remount — mount-once wiring and all state (canvas, candidates,
+  prompt, settings, queue context, mask) survive the toggle
+  structurally. Canvas-mode panel trimming is `display:none` on
+  verb-panel children only. Do not "fix" it by moving nodes.
+- Desktop (>900px) has no mode rules: every mode selector lives in
+  the 900px query; the mode bar is `display:none` outside it.
+  `fitFrame` measures the real canvas box in canvas mode and skips
+  fitting in controls mode (stage hidden; refit on toggle back) —
+  the 26vh form-first cap is retired. Immersive composes with both
+  modes (controls stage-hiding is `:not(.st-immersive)`-guarded).

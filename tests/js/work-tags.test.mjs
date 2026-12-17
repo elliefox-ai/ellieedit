@@ -333,8 +333,10 @@ test('Studio takeover pins: panel replaces save bar + Save All hides/inert', () 
   assert.match(studio, /Save to Library is off until every tag resolves/);
   assert.match(studio, /Save over \+ finish/);
   assert.match(studio, /Save to Library \+ finish/);
-  // mobile thumb reach
-  assert.match(studio, /\.st-railactions\.st-queue-mode \{ position: sticky; bottom: 0/);
+  // mobile thumb reach (two-mode 2026-12-17): the finish panel sits
+  // in the canvas-mode rail actions pinned under the verb tabs —
+  // in flow, never scrolled away; no sticky needed any more
+  assert.match(studio, /\.st-root\.st-mode-canvas \.st-railactions \{ padding: 8px 12px; \}/);
 });
 
 test('panel + prompt pins: curated actions, chips, promote gate note', () => {
