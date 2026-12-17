@@ -583,7 +583,7 @@ def test_existing_handoff_events_still_dispatched_and_listened():
 
 def test_facecycle_receipt_names_the_sender_defaulting_to_gallery():
     fc = _src("modules/facecycle.js")
-    assert "const { urls, names, meld, provenance, source } = e.detail" in fc
+    assert "const { urls, names, meld, provenance, source, queueContext } = e.detail" in fc
     assert "const src = meld ? 'Dupe family' : (source || 'Gallery');" in fc
 
 

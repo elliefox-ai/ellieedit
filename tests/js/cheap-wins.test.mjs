@@ -28,7 +28,7 @@ const workTags = readFileSync(new URL('../../frontend/js/modules/work-tags.js', 
 
 test('work-tag removal has no confirm step (one tap, DELETE then re-render)', () => {
   assert.doesNotMatch(workTags, /confirm\(`Remove work tag/);
-  assert.match(workTags, /await removeTag\(path, t, bank\);/);
+  assert.match(workTags, /await removeTag\(path, name, bank, root\);/);
 });
 
 const tagPicker = readFileSync(new URL('../../frontend/js/components/tag-picker.js', import.meta.url), 'utf8');

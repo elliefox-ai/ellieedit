@@ -26,7 +26,7 @@ import { copyImageToClipboard } from './image-clipboard.js';
 import { openReplaceSheet, refreshReplacedImage, isReplaceSheetOpen } from './image-replace.js';
 import { loadImageMetadata, renderPromptSection } from './image-metadata.js';
 import { loadProvenance, renderProvenanceSearch, renderProvenanceSection } from './provenance.js';
-import { fetchNames, fetchTagsBatch, filterKeys, createTagFilterRow, openTagPicker } from './work-tags.js';
+import { fetchNames, fetchQueues, openTagPicker, renderQueuePanel, getLastTag, getSticky, setTags, stickyPlan, fetchTagsOne } from './work-tags.js';
 
 function panelHTML() {
   return `
@@ -96,6 +96,17 @@ ${SIMILAR_CSS}
       padding: 1px 6px; border-radius: 8px; font-weight: 700; margin-left: 4px; }
     .gal-provdrawer { border-top: 1px solid #2a2a44; background: #12121f; }
     .gal-provdrawer[hidden] { display: none; }
+    /* Work queues (2026-12-16): drawer default closed — no permanent
+       sleeve height; the header button carries the total count. */
+    .gal-queuedrawer { border-top: 1px solid #2a2a44; background: #12121f;
+      max-height: 60dvh; overflow-y: auto; }
+    .gal-queuedrawer[hidden] { display: none; }
+    .gal-cell .gal-tagbtn { position: absolute; top: 4px; left: 4px;
+      width: 44px; height: 44px; border-radius: 50%; border: none;
+      background: rgba(0,0,0,0.55); color: #fff; font-size: 17px;
+      cursor: pointer; opacity: 0; z-index: 2; }
+    .gal-cell:hover .gal-tagbtn, .gal-cell .gal-tagbtn:focus-visible { opacity: 1; }
+    @media (hover: none) { .gal-cell .gal-tagbtn { opacity: 0.85; } }
     #tabbar .tab .marking-badge {
       background: #a02020; color: #fff; font-size: 9px; padding: 1px 6px;
       border-radius: 8px; font-weight: 700; letter-spacing: 0.5px;
@@ -280,6 +291,7 @@ ${SIMILAR_CSS}
   <div class="gal-header">
     <h1>Gallery <span class="subtitle">— generated images</span></h1>
     <button class="ee-btn gal-btn" data-act="toggle-controls" title="Show or hide the gallery controls">☰ Controls</button>
+    <button class="ee-btn gal-btn" data-act="toggle-queues" title="Work queues — every tagged image across all folders and banks; open one in Studio or FaceCycle">🏷 Queues <span class="prov-badge" data-id="queue-count" hidden></span></button>
     <div class="gal-crumbs" data-id="crumbs"></div>
     <div class="gal-ctl">
     <div class="gal-bookmarks" data-id="bookmarks"></div>
@@ -304,7 +316,7 @@ ${SIMILAR_CSS}
     </div>
   </div>
   <div class="gal-folders" data-id="folders"></div>
-  <div data-id="worktag-bar"></div>
+  <div class="gal-queuedrawer" data-id="queue-drawer" hidden></div>
   <div class="gal-grid" data-id="grid"></div>
   <!-- Issue #14 A2 / G10 (2026-12-09): provenance search lives in a
        drawer, default CLOSED on mobile AND desktop — the grid gets its
@@ -345,7 +357,8 @@ ${SIMILAR_CSS}
     <div class="bar">
       <span class="fname" data-id="viewer-name"></span>
       <button class="ee-btn primary" data-act="viewer-promote" title="Promote to Library (P)">⬆ Promote</button>
-      <button class="ee-btn" data-act="viewer-worktag" title="Work tags — add or remove (FaceCycle, Needs Cleanup, Needs Regen, Fix Hands)">🏷 Tag…</button>
+      <button class="ee-btn" data-act="viewer-worktag" title="Work tags — tag into a queue, create a tag, sticky mode (Shift+T)">🏷 Tag…</button>
+      <button class="ee-btn" data-act="viewer-worktag-repeat" title="Apply the last-used tag (T); in sticky mode also advances" hidden></button>
       <button class="ee-btn" data-act="viewer-copy" title="Copy this image to the clipboard (downloads if clipboard is unavailable)">⧉ Copy</button>
       <button class="ee-btn" data-act="set-working" title="Set as the Studio working image — stays loaded across tabs and reloads">📌 Working</button>
       <button class="ee-btn" data-act="to-update" title="Set as the Studio working image and open Studio (Refine view)">🎨 Studio</button>
@@ -385,7 +398,8 @@ export class Gallery {
     this.panel = panel;
     this.el = {
       folders: panel.querySelector('[data-id="folders"]'),
-      worktagBar: panel.querySelector('[data-id="worktag-bar"]'),
+      queueDrawer: panel.querySelector('[data-id="queue-drawer"]'),
+      queueCount: panel.querySelector('[data-id="queue-count"]'),
       grid: panel.querySelector('[data-id="grid"]'),
       crumbs: panel.querySelector('[data-id="crumbs"]'),
       bookmarks: panel.querySelector('[data-id="bookmarks"]'),
@@ -475,11 +489,13 @@ export class Gallery {
     this.championPending = false; // flash/scroll to the champion once per Ladder round
     this.selectMode = false;
     this.deleteMode = false;
-    // Work tags (step 2 MVP): filter state + per-path tag cache for the
-    // chip row; the picker lives in the viewer bar.
-    this.wtActive = new Set();
+    // Work queues (2026-12-16): per-item tag cache (invalidated on
+    // every picker/queue change — never a stale filter answer) + the
+    // named set for the picker. No permanent chip row: queues live in
+    // the header drawer, tagging in the viewer/grid picker.
     this.wtByPath = new Map();
     this.wtNames = [];
+    this.queuePanel = null;
     this.selected = new Map();  // path -> item (ladder/blend selection)
     this.pdBytes = 0;
     this.markTouched = new Map(); // path -> desired on-state; committed on exit
@@ -501,7 +517,7 @@ export class Gallery {
     this.bindCrossModule();
     this.renderCrumbs();
     this.renderBookmarks();
-    this.renderWorkTagBar();
+    this.refreshWorkTagNames();
     this.syncManifest();
     this.reload();  // initial listing — never rely on syncManifest's changed-path
   }
@@ -561,6 +577,7 @@ export class Gallery {
     act('pd-audit').addEventListener('click', () => this.pdAudit());
     act('refresh').addEventListener('click', () => this.cheapRefresh());
     act('dupe-review').addEventListener('click', () => this.queueDupeReview());
+    act('toggle-queues').addEventListener('click', () => this.toggleQueues());
     act('to-puppet-multi').addEventListener('click', () => this.launchPuppetMulti());
     act('move-multi').addEventListener('click', () => this.openMoveSheet());
     act('move-cancel').addEventListener('click', () => { this.el.moveSheet.hidden = true; });
@@ -675,6 +692,7 @@ export class Gallery {
       // Put the user back on the image they were looking at BEFORE anything async.
       this.restoreAnchor(this.anchor);
       this.syncManifest().then(() => { this.flashChampion(); this.maybeFill(); });
+      this.refreshQueueBadge();
     });
     window.addEventListener('ellieedit:pending-changed', () => this.syncManifest());
     // Dupe zoom 'back to source folder' (2026-12-11): reuse the
@@ -810,40 +828,101 @@ export class Gallery {
       `${this.items.length} images${this.cursor ? ' +' : ''}` +
       (this.viewFilter === 'all' && this.pendingSet.size
         ? ` · ${this.pendingSet.size} pending` : '');
-    if (this.wtActive.size) this.applyWorkTagFilter();
   }
 
-  // ---- work tags (step 2 MVP) -------------------------------------------
-  // Filter chip row above the grid; chips narrow the loaded listing to
-  // images carrying EVERY active tag. Tags are fetched in one batch; only
-  // keys with a resolved answer are ever hidden (an unfetched key stays
-  // visible until the next pass — never a blank grid from a stale cache).
-  async renderWorkTagBar() {
+  // ---- work queues (2026-12-16) ---------------------------------------
+  // The queue drawer replaces the permanent chip row: universal,
+  // server-side, counts on the header button. Tagging happens in the
+  // viewer (🏷 Tag… / T repeat) and from the grid cell 🏷 button.
+  async refreshWorkTagNames() {
     this.wtNames = await fetchNames();
-    const row = createTagFilterRow({
-      names: this.wtNames, active: this.wtActive,
-      onToggle: () => this.applyWorkTagFilter(),
-    });
-    this.el.worktagBar.replaceChildren(row);
+    this.refreshQueueBadge();
+    this.syncTagRepeatBtn();
   }
 
-  async applyWorkTagFilter() {
-    if (!this.wtActive.size) {
-      for (const c of this.el.grid.children) c.style.display = '';
-      return;
+  async refreshQueueBadge() {
+    try {
+      const d = await fetchQueues();
+      if (this.el.queueCount) {
+        this.el.queueCount.textContent = d.total;
+        this.el.queueCount.hidden = !d.total;
+      }
+    } catch { /* badge is advisory */ }
+  }
+
+  toggleQueues() {
+    const open = this.el.queueDrawer.hidden;
+    this.el.queueDrawer.hidden = !open;
+    this.panel.querySelector('[data-act="toggle-queues"]')
+      .classList.toggle('toggled', open);
+    if (!open) return;
+    if (!this.queuePanel) {
+      this.queuePanel = renderQueuePanel(this.el.queueDrawer, {
+        onChanged: () => {
+          this.wtByPath.clear();   // cache invalidation on queue change
+          this.refreshQueueBadge();
+        },
+      });
+    } else {
+      this.queuePanel.refresh();
     }
-    const missing = [...new Set(this.items.map(i => keyOf(i)))].filter(k => !this.wtByPath.has(k));
-    if (missing.length) {
-      const got = await fetchTagsBatch(missing);
-      for (const [k, v] of got) this.wtByPath.set(k, v.tags);
+  }
+
+  // One picker entry for viewer + grid. Path is bank-relative (relOf)
+  // with root 'gallery' — a manifest key or same-rel primary file can
+  // never answer for a banked image.
+  openWorkTagPicker(item) {
+    const key = keyOf(item);
+    openTagPicker({
+      path: relOf(item),
+      bank: item.bank && item.bank !== 'primary' ? item.bank : null,
+      root: 'gallery',
+      names: this.wtNames,
+      current: this.wtByPath.get(key) || [],
+      onChanged: tags => {
+        this.wtByPath.set(key, tags);
+        this.refreshQueueBadge();
+        this.syncTagRepeatBtn();
+      },
+      onNamesChanged: names => { this.wtNames = names; },
+    });
+  }
+
+  syncTagRepeatBtn() {
+    const btn = this.panel.querySelector('[data-act="viewer-worktag-repeat"]');
+    if (!btn) return;
+    const last = getLastTag();
+    btn.hidden = !last;
+    if (last) btn.textContent = `🏷+ ${last}${getSticky() ? ' ▸' : ''}`;
+  }
+
+  // T / repeat button: apply last tag without the picker; sticky mode
+  // advances to the next image (no wrap at the end of the listing).
+  async applyLastTag() {
+    const item = this.items[this.viewIdx];
+    if (!item) return;
+    const bank = item.bank && item.bank !== 'primary' ? item.bank : null;
+    let current = this.wtByPath.get(keyOf(item));
+    if (!current) {
+      try { current = await fetchTagsOne(relOf(item), bank, 'gallery'); }
+      catch { current = []; }
     }
-    const keys = filterKeys(this.items.map(i => keyOf(i)), this.wtActive, this.wtByPath);
-    const keep = new Set(keys);
-    for (const c of this.el.grid.children) {
-      if (c.classList.contains('folder')) continue;
-      const k = c.dataset.path;
-      const known = this.wtByPath.has(k);
-      c.style.display = (!known || keep.has(k)) ? '' : 'none';
+    const plan = stickyPlan({ lastTag: getLastTag(), current,
+                              sticky: getSticky() });
+    if (plan.action === 'none') { this.openWorkTagPicker(item); return; }
+    try {
+      if (plan.action === 'apply') {
+        await setTags(relOf(item), [plan.tag], bank, 'gallery');
+        this.wtByPath.set(keyOf(item), [...new Set([...current, plan.tag])]);
+        this.toast(`🏷 ${plan.tag} → ${item.name}`);
+        this.refreshQueueBadge();
+      } else {
+        this.toast(`${item.name} already in the ${plan.tag} queue`);
+      }
+    } catch (err) { this.toast(`tag failed: ${err.message}`, true); return; }
+    if (plan.advance) {
+      if (this.viewIdx + 1 < this.items.length) this.openViewer(this.viewIdx + 1);
+      else this.toast('Last image in this listing — sticky tagging done here');
     }
   }
 
@@ -1772,7 +1851,17 @@ export class Gallery {
       this.toast(`Returned ${item.name} to Active`);
       await this.syncManifest();
     });
-    cell.append(img, check, name, ret);
+    const tagBtn = document.createElement('button');
+    tagBtn.type = 'button';
+    tagBtn.className = 'gal-tagbtn';
+    tagBtn.textContent = '🏷';
+    tagBtn.title = 'Work tags — tag into a queue without opening';
+    tagBtn.setAttribute('aria-label', `Work tags for ${item.name}`);
+    tagBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      this.openWorkTagPicker(item);
+    });
+    cell.append(img, check, name, ret, tagBtn);
     cell.addEventListener('click', (e) => {
       if (this.deleteMode) {
         // Read-only banks cannot be marked: delete is blocked at the gate.
@@ -1913,6 +2002,7 @@ export class Gallery {
     if (delBtn) { delBtn.disabled = !w; delBtn.title = w ? delBtn.title : 'Read-only bank — cannot mark for deletion'; }
     if (proBtn) { proBtn.disabled = !w; proBtn.title = w ? 'Promote to Library (P)' : 'Read-only bank — cannot promote (move)'; }
     if (repBtn) { repBtn.disabled = !w; repBtn.title = w ? 'Replace this image in place — paste or browse a new version (asks first, overwrites the same file)' : 'Read-only bank — cannot replace'; }
+    this.syncTagRepeatBtn();
     this.el.viewer.style.display = 'flex';
   }
 
@@ -2078,14 +2168,9 @@ export class Gallery {
     act('viewer-promote').addEventListener('click', () => this.promoteFromViewer());
     act('viewer-worktag').addEventListener('click', () => {
       const item = this.items[this.viewIdx];
-      if (!item) return;
-      const key = keyOf(item);
-      openTagPicker({
-        path: key, bank: item.bank && item.bank !== 'primary' ? item.bank : null,
-        names: this.wtNames, current: this.wtByPath.get(key) || [],
-        onChanged: tags => { this.wtByPath.set(key, tags); this.applyWorkTagFilter(); },
-      });
+      if (item) this.openWorkTagPicker(item);
     });
+    act('viewer-worktag-repeat').addEventListener('click', () => this.applyLastTag());
     // Copy the lightboxed image (2026-11-27): clipboard when available,
     // download when not — the toast says which path was taken.
     act('viewer-copy').addEventListener('click', async () => {
@@ -2201,6 +2286,11 @@ export class Gallery {
       else if (e.key === 'Delete') { e.preventDefault(); this.armViewerDelete(); }
       else if (e.key === 'ArrowLeft') this.nav(-1);
       else if (e.key === 'ArrowRight') this.nav(1);
+      else if ((e.key === 't' || e.key === 'T') && e.shiftKey) {
+        const item = this.items[this.viewIdx];
+        if (item) this.openWorkTagPicker(item);
+      }
+      else if (e.key === 't' || e.key === 'T') this.applyLastTag();
     };
     document.addEventListener('keydown', this.onKey);
     // Zoom stage (2026-10-29, swipe removed 2026-11-16): pinch to zoom,

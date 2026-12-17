@@ -1,86 +1,132 @@
-// Work tags (design note Part 1, step 2 MVP) — shared UI over
-// /api/worktags. Named tags only (config-level set, never freeform);
-// persistence lives entirely in backend/media_io/tags.py.
+// Work tags + work queues (2026-12-16) — shared UI over /api/worktags.
 //
-// Pure helpers (node-testable): filterKeys, collectLineageTags.
-// UI: createTagFilterRow (view chip row) and openTagPicker (per-image
-// picker: named tags as add buttons, current tags as removable chips —
-// all targets ≥44px for the tablet fat-finger rule). Click-only, no
-// hotkeys.
+// A tag is a workflow queue: tag images while clicking through a
+// folder (picker bottom-sheet, sticky last-tag repeat), then work the
+// queue from the Gallery header drawer — every image carrying the tag,
+// across all folders/banks/roots, server-side. Opening a queue item in
+// Studio/FaceCycle carries queue context (banner + next-in-queue);
+// saving from that context clears the tag with a destination choice
+// (clear only / promote+tag / tag to set). Saving without queue
+// context has no queue effects. Names are human-entered only; new
+// names are created on the fly into the writable registry.
+//
+// Pure helpers (node-testable): filterKeys, collectLineageTags,
+// normalizeTagName, togglePlan, stickyPlan, queueContextApplies,
+// planQueueCompletion, nextQueueItem, itemKey.
 
 export const FALLBACK_NAMES = ['FaceCycle', 'Needs Cleanup', 'Needs Regen', 'Fix Hands'];
 
-export async function fetchNames() {
+const LAST_TAG_KEY = 'ellieedit.worktag.last';
+const STICKY_KEY = 'ellieedit.worktag.sticky';
+const CTX_KEY = 'ellieedit.workqueue.ctx';
+const DEST_KEY = 'ellieedit.workqueue.destination';
+const PROMOTE_TAG_KEY = 'ellieedit.workqueue.promoteTag';
+
+function store(kind) {
   try {
-    const r = await fetch('/api/worktags/names');
-    if (r.ok) {
-      const d = await r.json();
-      if (Array.isArray(d.names) && d.names.length) return d.names;
-    }
-  } catch { /* fall through */ }
-  return [...FALLBACK_NAMES];
+    return kind === 'session'
+      ? (typeof sessionStorage !== 'undefined' ? sessionStorage : null)
+      : (typeof localStorage !== 'undefined' ? localStorage : null);
+  } catch { return null; }
 }
 
-// One round trip for a view/filter or the Studio save check. Missing or
-// unresolvable paths come back with [] plus the server's `unresolved`
-// marker (carried on the map value as {tags, unresolved} — callers that
-// only need tags can read .tags). On HTTP failure this THROWS so callers
-// can distinguish "no tags" from "read failed" — a failed read must never
-// be silently treated as an empty tag list (work-tag erasure, 2026-12-12).
-export async function fetchTagsBatch(paths) {
-  // .flat(): callers pass rest-args through resolveWorkTagCarry — a nested
-  // lineage array once rode through as a non-string row and 422'd the save
-  // (2026-12-13). Flatten one level so the wire body is always list[str].
-  const list = [...new Set(paths.flat().filter(Boolean))];
-  if (!list.length) return new Map();
-  const r = await fetch('/api/worktags/batch', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ paths: list }) });
-  if (!r.ok) throw new Error(`batch read failed: ${r.status}`);
-  const d = await r.json();
-  return new Map((d.results || []).map(x => [x.path,
-    { tags: x.tags || [], unresolved: !!x.unresolved }]));
+// ── pure helpers ────────────────────────────────────────────────────────
+
+// Mirror of the server validation (media_io.registry.validate_name).
+export function normalizeTagName(raw) {
+  const name = String(raw || '').split(/\s+/).filter(Boolean).join(' ');
+  if (!name) return { ok: false, error: 'tag name is empty' };
+  if (name.length > 40) return { ok: false, error: 'tag name is longer than 40 characters' };
+  if (!/^[^\W_][\w &'+-]*$/u.test(name)) {
+    return { ok: false, error: "tag names start with a letter or digit and may contain letters, digits, spaces, - _ & ' +" };
+  }
+  return { ok: true, name };
 }
 
-// Read-failed-safe map helper for callers that just want path -> tags[].
-// Unresolved or unreadable paths map to [] — never for writes.
-export function tagsOfBatch(batchMap, path) {
-  const v = batchMap.get(path);
-  return v ? (Array.isArray(v) ? v : v.tags) : [];
+// Picker toggle: tapping a carried tag removes it, tapping an
+// uncarried tag adds it. No confirm either way (Alexander 2026-12-11).
+export function togglePlan(current, name) {
+  const have = [...(current || [])];
+  return have.includes(name)
+    ? { action: 'remove', next: have.filter(t => t !== name) }
+    : { action: 'add', next: [...have, name] };
 }
 
-// Merge-on-write (work-tag erasure fix, 2026-12-12): immediately before
-// writing, re-fetch the path's current tags via the SINGLE get endpoint —
-// never the batch cache — and union with the intended list client-side.
-// A stale batch read can then never produce an erasing write, and the
-// server ALSO unions (set default merge) as a second layer.
-export async function setTags(path, tags, bank) {
-  let intended = tags;
-  try {
-    const q = bank ? `&bank=${encodeURIComponent(bank)}` : '';
-    const r = await fetch(`/api/worktags?path=${encodeURIComponent(path)}${q}`);
-    if (r.ok) {
-      const cur = (await r.json()).tags || [];
-      intended = [...new Set([...cur, ...tags])];
-    }
-    // A failed pre-read does NOT abort the write: the server-side merge
-    // still protects existing tags.
-  } catch { /* server merge is the backstop */ }
-  const r = await fetch('/api/worktags', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path, tags: intended, bank: bank || null }) });
-  if (!r.ok) throw new Error(((await r.json().catch(() => ({}))).detail) || `set failed: ${r.status}`);
+// Sticky repeat: apply the last-used tag to the current image without
+// opening the picker. Already-carried is a no-op write ('already');
+// advance happens only in sticky mode (apply-and-next succession).
+export function stickyPlan({ lastTag, current, sticky }) {
+  if (!lastTag) return { action: 'none', tag: null, advance: false };
+  const already = (current || []).includes(lastTag);
+  return { action: already ? 'already' : 'apply', tag: lastTag,
+           advance: !!sticky };
 }
 
-export async function removeTag(path, tag, bank) {
-  const r = await fetch('/api/worktags', {
-    method: 'DELETE', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path, tag, bank: bank || null }) });
-  if (!r.ok) throw new Error(((await r.json().catch(() => ({}))).detail) || `remove failed: ${r.status}`);
+export function getLastTag(storage = store('local')) {
+  try { return storage?.getItem(LAST_TAG_KEY) || null; } catch { return null; }
+}
+export function setLastTag(name, storage = store('local')) {
+  try { if (name) storage?.setItem(LAST_TAG_KEY, name); } catch { /* private mode */ }
+}
+export function getSticky(storage = store('local')) {
+  try { return storage?.getItem(STICKY_KEY) === '1'; } catch { return false; }
+}
+export function setSticky(on, storage = store('local')) {
+  try { storage?.setItem(STICKY_KEY, on ? '1' : '0'); } catch { /* private mode */ }
+}
+
+// Queue item identity across roots/banks.
+export function itemKey(item) {
+  if (!item) return '';
+  return `${item.root || 'gallery'}|${item.bank || ''}|${item.path || ''}`;
+}
+export function itemRef(item) {
+  return { path: item.path, bank: item.bank || null, root: item.root || null };
+}
+
+// Next-in-queue: first queue row that is not one of the context's
+// current items (the just-finished item may still be listed if the
+// caller fetched before clearing).
+export function nextQueueItem(items, ctx) {
+  const mine = new Set((ctx?.items || []).map(itemKey));
+  return (items || []).find(it => it.exists !== false && !mine.has(itemKey(it))) || null;
+}
+
+// Does a stored queue context apply to what is on screen now?
+// probe: { route, path, paths, origin } — Studio passes its working
+// path + store origin ('workqueue' for queue opens, including the
+// imported-copy route for non-primary roots); FaceCycle passes its
+// source paths. A context for another route, or a working image the
+// operator changed by hand, does NOT apply: no queue effects.
+export function queueContextApplies(ctx, probe = {}) {
+  if (!ctx || !ctx.tag || !Array.isArray(ctx.items) || !ctx.items.length) return false;
+  if (probe.route && ctx.route !== probe.route) return false;
+  if (probe.origin === 'workqueue') return true;
+  const paths = [probe.path, ...(probe.paths || [])].filter(Boolean);
+  return ctx.items.some(it => paths.includes(it.path));
+}
+
+// Completion request body, or null without queue context — the
+// clear-on-save gate: no context, no call, no queue effects.
+export function planQueueCompletion(ctx, savedRef, choice = {}) {
+  if (!ctx || !ctx.tag || !Array.isArray(ctx.items) || !ctx.items.length) return null;
+  const [source, ...rest] = ctx.items;
+  return {
+    tag: ctx.tag,
+    source: itemRef(source),
+    also_clear: rest.map(itemRef),
+    saved: savedRef ? itemRef(savedRef) : null,
+    destination: choice.destination || 'clear',
+    promote_tag: choice.promote_tag || null,
+    set_id: choice.set_id || null,
+    set_name: choice.set_name || null,
+  };
 }
 
 // Pure: which listing keys survive an active-tag filter. A key survives
-// when EVERY active tag is on it (AND — the chips narrow the view).
+// when EVERY active tag is on it (AND — stated, not implied). Kept for
+// callers/tests; the permanent chip-row filter itself is gone — the
+// queue drawer is the universal view now.
 export function filterKeys(keys, activeTags, tagsByKey) {
   const active = [...activeTags || []];
   if (!active.length) return keys;
@@ -99,91 +145,248 @@ export function collectLineageTags(tagsByPath) {
   return [...uniq].sort((a, b) => (NAME_ORDER[a] ?? 99) - (NAME_ORDER[b] ?? 99) || a.localeCompare(b));
 }
 
-// View chip row: one toggle chip per named tag. Callers own persistence of
-// the active Set and the re-filter; this only renders + reports toggles.
-export function createTagFilterRow({ names, active, onToggle }) {
-  const row = document.createElement('div');
-  row.className = 'wt-filterrow';
-  row.style.cssText = 'display:none;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 10px;';
-  const label = document.createElement('span');
-  label.textContent = 'Work tags:';
-  label.style.cssText = 'font-size:12px;color:#6c6c8e;';
-  row.appendChild(label);
-  for (const name of names) {
-    const chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = 'ee-btn wt-filterchip';
-    chip.textContent = name;
-    chip.dataset.tag = name;
-    // ≥44px tall targets (tablet fat-finger rule).
-    chip.style.cssText = 'min-height:44px;min-width:44px;font-size:13px;';
-    if (active.has(name)) chip.classList.add('toggled');
-    chip.addEventListener('click', () => {
-      if (active.has(name)) active.delete(name); else active.add(name);
-      chip.classList.toggle('toggled', active.has(name));
-      onToggle(name, active.has(name));
-    });
-    row.appendChild(chip);
-  }
-  row.style.display = 'flex';
-  return row;
+// ── API ─────────────────────────────────────────────────────────────────
+
+export async function fetchNames() {
+  try {
+    const r = await fetch('/api/worktags/names');
+    if (r.ok) {
+      const d = await r.json();
+      if (Array.isArray(d.names) && d.names.length) return d.names;
+    }
+  } catch { /* fall through */ }
+  return [...FALLBACK_NAMES];
 }
 
-// Per-image picker sheet. Existing tags render as removable chips (click =
-// remove, no confirm — Alexander 2026-12-11);
-// the named set renders as add buttons (already-carried tags disabled).
-// Click-only; Escape or ✕ closes. onChanged(tags) fires after each change.
-export async function openTagPicker({ path, bank, names, current, onChanged }) {
-  const have = new Set(current || []);
+export async function addTagName(name) {
+  const r = await fetch('/api/worktags/names', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }) });
+  if (!r.ok) throw new Error(((await r.json().catch(() => ({}))).detail) || `add tag failed: ${r.status}`);
+  return r.json();   // {name, created, names}
+}
+
+// One round trip for a view or the Studio save check. `qual` is
+// {bank, root} (or a bare bank string, legacy): the view's own
+// bank/root, so a same-rel file in another root never answers for it
+// (bank-blind batch bug). Missing/unresolvable paths come back with
+// [] plus the server's `unresolved` marker. On HTTP failure this
+// THROWS so callers can distinguish "no tags" from "read failed" — a
+// failed read must never be silently treated as an empty tag list
+// (work-tag erasure, 2026-12-12).
+export async function fetchTagsBatch(paths, qual = null) {
+  const { bank, root } = typeof qual === 'string'
+    ? { bank: qual, root: null } : (qual || {});
+  // .flat(): callers pass rest-args through resolveWorkTagCarry — a nested
+  // lineage array once rode through as a non-string row and 422'd the save
+  // (2026-12-13). Flatten one level so the wire body is always list[str].
+  const list = [...new Set(paths.flat().filter(Boolean))];
+  if (!list.length) return new Map();
+  const r = await fetch('/api/worktags/batch', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ paths: list, bank: bank || null, root: root || null }) });
+  if (!r.ok) throw new Error(`batch read failed: ${r.status}`);
+  const d = await r.json();
+  return new Map((d.results || []).map(x => [x.path,
+    { tags: x.tags || [], unresolved: !!x.unresolved }]));
+}
+
+export function tagsOfBatch(batchMap, path) {
+  const v = batchMap.get(path);
+  return v ? (Array.isArray(v) ? v : v.tags) : [];
+}
+
+export async function fetchTagsOne(path, bank, root) {
+  const q = new URLSearchParams({ path });
+  if (bank) q.set('bank', bank);
+  if (root) q.set('root', root);
+  const r = await fetch(`/api/worktags?${q}`);
+  if (!r.ok) throw new Error(`tag read failed: ${r.status}`);
+  return (await r.json()).tags || [];
+}
+
+// Merge-on-write (work-tag erasure fix, 2026-12-12): immediately before
+// writing, re-fetch the path's current tags via the SINGLE get endpoint —
+// never the batch cache — and union with the intended list client-side.
+// A stale batch read can then never produce an erasing write, and the
+// server ALSO unions (set default merge) as a second layer.
+export async function setTags(path, tags, bank, root) {
+  let intended = tags;
+  try {
+    const cur = await fetchTagsOne(path, bank, root);
+    intended = [...new Set([...cur, ...tags])];
+  } catch { /* server merge is the backstop */ }
+  const r = await fetch('/api/worktags', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, tags: intended, bank: bank || null, root: root || null }) });
+  if (!r.ok) throw new Error(((await r.json().catch(() => ({}))).detail) || `set failed: ${r.status}`);
+}
+
+export async function removeTag(path, tag, bank, root) {
+  const r = await fetch('/api/worktags', {
+    method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, tag, bank: bank || null, root: root || null }) });
+  if (!r.ok) throw new Error(((await r.json().catch(() => ({}))).detail) || `remove failed: ${r.status}`);
+}
+
+export async function fetchQueues() {
+  const r = await fetch('/api/worktags/queues');
+  if (!r.ok) throw new Error(`queues failed: ${r.status}`);
+  return r.json();   // {queues:[{tag,count}], total}
+}
+
+export async function fetchQueue(tag) {
+  const r = await fetch(`/api/worktags/queue?tag=${encodeURIComponent(tag)}`);
+  if (!r.ok) throw new Error(((await r.json().catch(() => ({}))).detail) || `queue failed: ${r.status}`);
+  return r.json();   // {tag, count, items}
+}
+
+export async function clearQueueItem(tag, item) {
+  const r = await fetch('/api/worktags/queue/clear', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tag, ...itemRef(item) }) });
+  if (!r.ok) throw new Error(((await r.json().catch(() => ({}))).detail) || `clear failed: ${r.status}`);
+  return r.json();
+}
+
+// ── queue context ───────────────────────────────────────────────────────
+
+export function setQueueContext(ctx, storage = store('session')) {
+  try {
+    if (ctx) storage?.setItem(CTX_KEY, JSON.stringify(ctx));
+    else storage?.removeItem(CTX_KEY);
+  } catch { /* private mode: context lives for this call only */ }
+  return ctx;
+}
+export function getQueueContext(storage = store('session')) {
+  try {
+    const raw = storage?.getItem(CTX_KEY);
+    const ctx = raw ? JSON.parse(raw) : null;
+    return (ctx && ctx.tag && Array.isArray(ctx.items)) ? ctx : null;
+  } catch { return null; }
+}
+export function clearQueueContext(storage = store('session')) {
+  setQueueContext(null, storage);
+}
+
+// Open one queue item in Studio or FaceCycle, carrying queue context.
+// Studio: primary-gallery items open by path (lineage intact); other
+// roots/banks open path-less (the receiver bounds a working copy via
+// /api/filters/store) so a same-rel file in the primary root can
+// never be edited by mistake. FaceCycle: the existing handoff, with
+// provenance kind/bank so Replace-sources writes back to the right
+// root. Returns the context.
+export function openQueueItem(item, { tag, route }) {
+  const ctx = { tag, route, items: [itemRef(item)],
+                name: item.name || item.path.split('/').pop(),
+                openedAt: Date.now() };
+  setQueueContext(ctx);
+  if (route === 'facecycle') {
+    window.dispatchEvent(new CustomEvent('ellieedit:activate',
+      { detail: { name: 'facecycle' } }));
+    window.dispatchEvent(new CustomEvent('ellieedit:facecycle-handoff', {
+      detail: {
+        urls: [item.file_url], names: [ctx.name], source: 'Work queue',
+        queueContext: ctx,
+        provenance: {
+          kind: item.root === 'dupe' ? 'dupe'
+            : item.root === 'library' ? 'library' : 'gallery',
+          bank: item.bank || null, family: null, paths: [item.path],
+        },
+      } }));
+  } else {
+    window.dispatchEvent(new CustomEvent('ellieedit:activate',
+      { detail: { name: 'studio' } }));
+    const primary = item.root === 'gallery'
+      && (!item.bank || item.bank === 'primary');
+    window.dispatchEvent(new CustomEvent('ellieedit:studio-set-working', {
+      detail: primary
+        ? { path: item.path, name: ctx.name, source: 'WorkQueue' }
+        : { url: item.file_url, name: ctx.name, source: 'WorkQueue' },
+    }));
+  }
+  window.dispatchEvent(new CustomEvent('ellieedit:workqueue-context',
+    { detail: { ctx } }));
+  return ctx;
+}
+
+// Advance to the next item in the context's queue (same route), or
+// clear the context when the queue is drained. Returns the next item
+// or null.
+export async function advanceQueue(ctx) {
+  if (!ctx) return null;
+  const { items } = await fetchQueue(ctx.tag);
+  const next = nextQueueItem(items, ctx);
+  if (!next) {
+    clearQueueContext();
+    window.dispatchEvent(new CustomEvent('ellieedit:workqueue-context',
+      { detail: { ctx: null } }));
+    return null;
+  }
+  openQueueItem(next, { tag: ctx.tag, route: ctx.route });
+  return next;
+}
+
+// ── picker (bottom sheet) ───────────────────────────────────────────────
+
+// Per-image picker: toggle chips (carried = filled ✓, tap toggles
+// off, no confirm), last-used marked, type-to-create a new tag
+// (registry + apply in one tap), sticky-mode switch. Bottom sheet on
+// every viewport: thumb-reachable, no permanent sleeve height.
+// Current tags are re-fetched fresh on open — a stale cache can never
+// show the wrong toggle state. onChanged(tags) after each change;
+// onNamesChanged(names) after a creation.
+export async function openTagPicker({ path, bank, root, names, current,
+                                      onChanged, onNamesChanged }) {
+  let have = new Set(current || []);
+  let nameList = [...(names || FALLBACK_NAMES)];
   const overlay = document.createElement('div');
+  overlay.className = 'wt-picker-overlay';
   overlay.style.cssText = 'position:fixed;inset:0;z-index:400;background:rgba(0,0,0,.55);' +
-    'display:flex;align-items:center;justify-content:center;';
+    'display:flex;align-items:flex-end;justify-content:center;';
   const sheet = document.createElement('div');
   sheet.setAttribute('role', 'dialog');
-  sheet.style.cssText = 'background:#2d2d44;border:1px solid #5a5a7a;border-radius:12px;' +
-    'padding:16px;max-width:420px;width:min(92vw,420px);box-shadow:0 10px 30px rgba(0,0,0,.6);';
+  sheet.setAttribute('aria-label', 'Work tags');
+  sheet.style.cssText = 'background:#2d2d44;border:1px solid #5a5a7a;' +
+    'border-radius:16px 16px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom));' +
+    'width:min(100vw,560px);max-height:85dvh;overflow-y:auto;box-sizing:border-box;' +
+    'box-shadow:0 -10px 30px rgba(0,0,0,.6);';
   const title = document.createElement('div');
-  title.textContent = `Work tags — ${String(path).split('/').pop()}`;
-  title.style.cssText = 'font-size:14px;font-weight:600;margin-bottom:10px;color:#e8e8f4;';
-  sheet.appendChild(title);
-
-  const chipsRow = document.createElement('div');
-  chipsRow.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;min-height:10px;';
+  title.textContent = `🏷 Work tags — ${String(path).split('/').pop()}`;
+  title.style.cssText = 'font-size:15px;font-weight:600;margin-bottom:4px;color:#e8e8f4;';
+  const hint = document.createElement('div');
+  hint.textContent = 'Tap a tag to add it to its queue; tap again to remove. ' +
+    'T applies the last tag without opening this sheet.';
+  hint.style.cssText = 'font-size:12px;color:#9a9ab8;margin-bottom:12px;';
   const pickerRow = document.createElement('div');
   pickerRow.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
 
   const render = () => {
-    chipsRow.replaceChildren();
-    for (const t of have) {
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.textContent = `✕ ${t}`;
-      chip.title = 'Remove this tag';
-      chip.style.cssText = 'min-height:44px;min-width:44px;font-size:13px;background:#4a3a4a;' +
-        'border:1px solid #7a5a7a;border-radius:8px;color:#f0d8f0;cursor:pointer;';
-      chip.addEventListener('click', async () => {
-        // No confirm (Alexander, 2026-12-11): removal is one tap.
-        // Flow otherwise unchanged — DELETE, then re-render on success.
-        try {
-          await removeTag(path, t, bank);
-          have.delete(t);
-          render();
-          if (onChanged) onChanged([...have]);
-        } catch (err) { alert(`remove failed: ${err.message}`); }
-      });
-      chipsRow.appendChild(chip);
-    }
+    const last = getLastTag();
     pickerRow.replaceChildren();
-    for (const name of names) {
+    for (const name of nameList) {
+      const on = have.has(name);
       const b = document.createElement('button');
       b.type = 'button';
-      b.textContent = `+ ${name}`;
-      b.disabled = have.has(name);
-      b.style.cssText = 'min-height:44px;min-width:44px;font-size:13px;cursor:pointer;';
+      b.dataset.tag = name;
+      b.setAttribute('aria-pressed', String(on));
+      b.textContent = `${on ? '✓ ' : '+ '}${name}${name === last ? ' · last' : ''}`;
+      b.style.cssText = 'min-height:48px;min-width:48px;font-size:14px;cursor:pointer;' +
+        'border-radius:10px;padding:8px 14px;' + (on
+          ? 'background:#5b4a8a;border:1px solid #9a7adf;color:#fff;'
+          : 'background:#22223a;border:1px solid #4a4a6c;color:#d4d4e0;');
       b.addEventListener('click', async () => {
+        const plan = togglePlan([...have], name);
         try {
-          await setTags(path, [...have, name], bank);
-          have.add(name);
+          if (plan.action === 'remove') {
+            // No confirm (Alexander, 2026-12-11): removal is one tap.
+            await removeTag(path, name, bank, root);
+            have.delete(name);
+          } else {
+            await setTags(path, plan.next, bank, root);
+            have.add(name);
+            setLastTag(name);
+          }
           render();
           if (onChanged) onChanged([...have]);
         } catch (err) { alert(`tag failed: ${err.message}`); }
@@ -192,21 +395,460 @@ export async function openTagPicker({ path, bank, names, current, onChanged }) {
     }
   };
   render();
+  // Fresh toggle state, root/bank-qualified; a failed read keeps the
+  // caller's state and says so in the hint rather than lying empty.
+  fetchTagsOne(path, bank, root).then(tags => {
+    have = new Set(tags); render();
+    if (onChanged) onChanged([...have]);
+  }).catch(() => { hint.textContent += ' (could not re-read current tags)'; });
+
+  // Type-to-create: new name -> registry -> applied to this image.
+  const createRow = document.createElement('div');
+  createRow.style.cssText = 'display:flex;gap:8px;margin-top:14px;';
+  const input = document.createElement('input');
+  input.placeholder = 'New tag… (e.g. Faces)';
+  input.maxLength = 40;
+  input.style.cssText = 'flex:1;min-height:48px;font-size:16px;background:#22223a;' +
+    'color:#e8e8f4;border:1px solid #4a4a6c;border-radius:10px;padding:8px 12px;box-sizing:border-box;';
+  const addBtn = document.createElement('button');
+  addBtn.type = 'button';
+  addBtn.textContent = '＋ Create + tag';
+  addBtn.className = 'ee-btn primary';
+  addBtn.style.cssText = 'min-height:48px;';
+  const create = async () => {
+    const v = normalizeTagName(input.value);
+    if (!v.ok) { alert(v.error); return; }
+    try {
+      const d = await addTagName(v.name);
+      nameList = d.names;
+      if (onNamesChanged) onNamesChanged(nameList);
+      if (!have.has(d.name)) {
+        await setTags(path, [...have, d.name], bank, root);
+        have.add(d.name);
+      }
+      setLastTag(d.name);
+      input.value = '';
+      render();
+      if (onChanged) onChanged([...have]);
+    } catch (err) { alert(`create tag failed: ${err.message}`); }
+  };
+  addBtn.addEventListener('click', create);
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') create(); });
+  createRow.append(input, addBtn);
+
+  // Sticky switch: while on, T / the viewer repeat button applies the
+  // last tag AND advances to the next image (succession tagging).
+  const stickyRow = document.createElement('label');
+  stickyRow.style.cssText = 'display:flex;align-items:center;gap:10px;min-height:48px;' +
+    'font-size:13px;color:#d4d4e0;cursor:pointer;margin-top:6px;';
+  const stickyBox = document.createElement('input');
+  stickyBox.type = 'checkbox';
+  stickyBox.checked = getSticky();
+  stickyBox.style.cssText = 'width:22px;height:22px;';
+  stickyBox.addEventListener('change', () => setSticky(stickyBox.checked));
+  stickyRow.append(stickyBox,
+    document.createTextNode('Sticky: T applies the last tag and advances to the next image'));
 
   const closeBar = document.createElement('div');
-  closeBar.style.cssText = 'display:flex;justify-content:flex-end;margin-top:12px;';
+  closeBar.style.cssText = 'display:flex;justify-content:flex-end;margin-top:8px;';
   const done = document.createElement('button');
   done.type = 'button';
   done.textContent = 'Done';
   done.className = 'ee-btn primary';
-  done.style.cssText = 'min-height:44px;min-width:88px;';
+  done.style.cssText = 'min-height:48px;min-width:96px;';
   done.addEventListener('click', () => overlay.remove());
   closeBar.appendChild(done);
 
-  sheet.append(chipsRow, pickerRow, closeBar);
+  sheet.append(title, hint, pickerRow, createRow, stickyRow, closeBar);
   overlay.appendChild(sheet);
   overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove(); });
   overlay.addEventListener('keydown', e => { if (e.key === 'Escape') overlay.remove(); });
   document.body.appendChild(overlay);
   return overlay;
+}
+
+// ── queue panel (Gallery drawer) ────────────────────────────────────────
+
+// Renders into host: queue list with counts; selecting a queue lists
+// its items (thumb, name, root/bank, sibling tags) with per-item
+// Studio / FaceCycle open buttons and a manual ✕ clear. Universal —
+// the server fold, not the loaded grid. onChanged() fires after a
+// clear so the host can refresh badges/caches.
+export function renderQueuePanel(host, { onChanged } = {}) {
+  let selected = null;
+  host.innerHTML = '';
+  const wrap = document.createElement('div');
+  wrap.className = 'wt-queuepanel';
+  wrap.style.cssText = 'padding:10px 14px;display:flex;flex-direction:column;gap:10px;';
+  const head = document.createElement('div');
+  head.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;';
+  const title = document.createElement('b');
+  title.textContent = '🏷 Work queues';
+  title.style.cssText = 'font-size:14px;color:#e8e8f4;';
+  const sub = document.createElement('span');
+  sub.textContent = 'every tagged image, all folders & banks';
+  sub.style.cssText = 'font-size:12px;color:#8a8aaa;';
+  const refreshBtn = document.createElement('button');
+  refreshBtn.type = 'button'; refreshBtn.className = 'ee-btn';
+  refreshBtn.textContent = '↻ Refresh';
+  refreshBtn.style.cssText = 'min-height:44px;margin-left:auto;';
+  head.append(title, sub, refreshBtn);
+  const chips = document.createElement('div');
+  chips.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
+  const list = document.createElement('div');
+  list.style.cssText = 'display:flex;flex-direction:column;gap:8px;';
+  wrap.append(head, chips, list);
+  host.appendChild(wrap);
+
+  async function refresh() {
+    chips.replaceChildren();
+    let data;
+    try { data = await fetchQueues(); }
+    catch (err) {
+      list.textContent = `queues unavailable (${err.message})`;
+      return;
+    }
+    for (const q of data.queues) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.queue = q.tag;
+      b.textContent = `${q.tag} (${q.count})`;
+      const on = q.tag === selected;
+      b.style.cssText = 'min-height:48px;font-size:14px;cursor:pointer;border-radius:10px;' +
+        'padding:8px 14px;' + (on
+          ? 'background:#5b4a8a;border:1px solid #9a7adf;color:#fff;'
+          : 'background:#22223a;border:1px solid #4a4a6c;color:#d4d4e0;');
+      b.addEventListener('click', () => { selected = q.tag; refresh(); });
+      chips.appendChild(b);
+    }
+    if (!selected) {
+      const first = data.queues.find(q => q.count > 0) || data.queues[0];
+      selected = first ? first.tag : null;
+      if (selected) return refresh();
+    }
+    await renderItems();
+  }
+
+  async function renderItems() {
+    list.replaceChildren();
+    if (!selected) return;
+    let data;
+    try { data = await fetchQueue(selected); }
+    catch (err) { list.textContent = `queue unavailable (${err.message})`; return; }
+    if (!data.items.length) {
+      const empty = document.createElement('div');
+      empty.textContent = `Nothing in the ${selected} queue — tag images with 🏷 Tag… while browsing.`;
+      empty.style.cssText = 'font-size:13px;color:#8a8aaa;padding:6px 0;';
+      list.appendChild(empty);
+      return;
+    }
+    for (const item of data.items) {
+      const row = document.createElement('div');
+      row.className = 'wt-queueitem';
+      row.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;' +
+        'background:#1a1a2e;border:1px solid #2a2a44;border-radius:10px;padding:8px;';
+      if (item.thumb_url && item.exists) {
+        const im = document.createElement('img');
+        im.src = item.thumb_url; im.alt = item.name; im.loading = 'lazy';
+        im.style.cssText = 'width:72px;height:54px;object-fit:cover;border-radius:6px;flex:none;';
+        row.appendChild(im);
+      }
+      const meta = document.createElement('div');
+      meta.style.cssText = 'flex:1;min-width:160px;';
+      const nm = document.createElement('div');
+      nm.textContent = item.name + (item.exists ? '' : ' · missing file');
+      nm.style.cssText = 'font-size:13px;color:#e8e8f4;word-break:break-all;';
+      const where = document.createElement('div');
+      const rootLabel = item.root === 'gallery'
+        ? (item.bank_label || 'Gallery') : item.root;
+      where.textContent = `${rootLabel} · ${item.path}` +
+        (item.tags.length > 1 ? ` · also: ${item.tags.filter(t => t !== selected).join(', ')}` : '');
+      where.style.cssText = 'font-size:11px;color:#8a8aaa;word-break:break-all;';
+      meta.append(nm, where);
+      row.appendChild(meta);
+      const mkBtn = (label, titleText, fn, disabled) => {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'ee-btn'; b.textContent = label;
+        b.title = titleText; b.disabled = !!disabled;
+        b.style.cssText = 'min-height:48px;min-width:48px;';
+        b.addEventListener('click', fn);
+        return b;
+      };
+      row.append(
+        mkBtn('🎨 Studio', 'Open in Studio with queue context',
+          () => openQueueItem(item, { tag: selected, route: 'studio' }),
+          !item.exists),
+        mkBtn('→ FaceCycle', 'Open in FaceCycle with queue context',
+          () => openQueueItem(item, { tag: selected, route: 'facecycle' }),
+          !item.exists),
+        mkBtn('✕ Clear', `Remove from the ${selected} queue (manual clear)`,
+          async () => {
+            try {
+              await clearQueueItem(selected, item);
+              if (onChanged) onChanged(selected, item);
+              refresh();
+            } catch (err) { alert(`clear failed: ${err.message}`); }
+          }),
+      );
+      list.appendChild(row);
+    }
+  }
+
+  refreshBtn.addEventListener('click', refresh);
+  refresh();
+  return { refresh };
+}
+
+// ── queue banner (Studio / FaceCycle) ───────────────────────────────────
+
+// "🏷 from Fix Hands queue · N left" + Next ▸ + ✕ exit. Renders only
+// while a context for this route applies to the probe; count is the
+// server queue count (includes the current item until it clears).
+export function createQueueBanner({ route, probe, report, onMarkDone } = {}) {
+  const el = document.createElement('div');
+  el.className = 'wt-queuebanner';
+  el.style.cssText = 'display:none;align-items:center;gap:10px;flex-wrap:wrap;' +
+    'background:#2a2438;border:1px solid #7a6aaa;border-radius:10px;' +
+    'padding:6px 12px;font-size:13px;color:#e8e0ff;';
+  const label = document.createElement('span');
+  const nextBtn = document.createElement('button');
+  nextBtn.type = 'button'; nextBtn.className = 'ee-btn';
+  nextBtn.textContent = 'Next in queue ▸';
+  nextBtn.style.cssText = 'min-height:44px;';
+  const doneBtn = document.createElement('button');
+  doneBtn.type = 'button'; doneBtn.className = 'ee-btn';
+  doneBtn.textContent = '✓ Mark done';
+  doneBtn.title = 'Finish this queue item without a save (destination prompt)';
+  doneBtn.style.cssText = 'min-height:44px;';
+  doneBtn.style.display = onMarkDone ? '' : 'none';
+  const exitBtn = document.createElement('button');
+  exitBtn.type = 'button'; exitBtn.className = 'ee-btn';
+  exitBtn.textContent = '✕ Exit queue';
+  exitBtn.title = 'Drop queue context — saves stop clearing the tag';
+  exitBtn.style.cssText = 'min-height:44px;';
+  el.appendChild(label); el.appendChild(doneBtn);
+  el.appendChild(nextBtn); el.appendChild(exitBtn);
+
+  async function refresh() {
+    const ctx = getQueueContext();
+    const p = typeof probe === 'function' ? probe() : (probe || {});
+    if (!queueContextApplies(ctx, { route, ...p })) {
+      el.style.display = 'none';
+      return null;
+    }
+    el.style.display = 'flex';
+    label.textContent = `🏷 from ${ctx.tag} queue`;
+    try {
+      const q = await fetchQueue(ctx.tag);
+      label.textContent = `🏷 from ${ctx.tag} queue · ${q.count} left`;
+    } catch { /* label without count beats no banner */ }
+    return ctx;
+  }
+  doneBtn.addEventListener('click', async () => {
+    if (!onMarkDone) return;
+    try { await onMarkDone(); } catch (err) {
+      if (report) report(`mark done failed: ${err.message}`, true);
+    }
+    refresh();
+  });
+  nextBtn.addEventListener('click', async () => {
+    const ctx = getQueueContext();
+    if (!ctx) return;
+    try {
+      const next = await advanceQueue(ctx);
+      if (!next && report) report(`${ctx.tag} queue drained 🎉`);
+      refresh();
+    } catch (err) { if (report) report(`next failed: ${err.message}`, true); }
+  });
+  exitBtn.addEventListener('click', () => {
+    clearQueueContext();
+    window.dispatchEvent(new CustomEvent('ellieedit:workqueue-context',
+      { detail: { ctx: null } }));
+    refresh();
+  });
+  window.addEventListener('ellieedit:workqueue-context', refresh);
+  refresh();
+  return { el, refresh };
+}
+
+// ── save-completion prompt ──────────────────────────────────────────────
+
+// Destination choice at save time, from queue context only. Resolves
+// {destination, promote_tag, set_id, set_name, next} or null when the
+// operator picks "Not yet" (item stays queued). Last destination is
+// remembered and preselected.
+export function askQueueCompletion(ctx, { savedLabel } = {}) {
+  const lastDest = (() => {
+    try { return store('local')?.getItem(DEST_KEY) || 'clear'; }
+    catch { return 'clear'; }
+  })();
+  return new Promise(resolve => {
+    const overlay = document.createElement('div');
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:410;background:rgba(0,0,0,.55);' +
+      'display:flex;align-items:flex-end;justify-content:center;';
+    const sheet = document.createElement('div');
+    sheet.setAttribute('role', 'dialog');
+    sheet.setAttribute('aria-label', 'Queue completion');
+    sheet.style.cssText = 'background:#2d2d44;border:1px solid #5a5a7a;' +
+      'border-radius:16px 16px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom));' +
+      'width:min(100vw,560px);max-height:88dvh;overflow-y:auto;box-sizing:border-box;';
+    const title = document.createElement('div');
+    title.textContent = `🏷 ${ctx.tag} queue — done with ${ctx.name || 'this image'}?`;
+    title.style.cssText = 'font-size:15px;font-weight:600;color:#e8e8f4;margin-bottom:4px;';
+    const sub = document.createElement('div');
+    sub.textContent = (savedLabel ? `Saved ${savedLabel}. ` : '') +
+      `Choosing a destination clears it from the ${ctx.tag} queue.`;
+    sub.style.cssText = 'font-size:12px;color:#9a9ab8;margin-bottom:12px;';
+    sheet.append(title, sub);
+
+    let destination = ['clear', 'promote', 'set'].includes(lastDest)
+      ? lastDest : 'clear';
+    const destRow = document.createElement('div');
+    destRow.style.cssText = 'display:flex;flex-direction:column;gap:8px;';
+    const destBtns = new Map();
+    const paintDest = () => {
+      for (const [key, b] of destBtns) {
+        const on = key === destination;
+        b.setAttribute('aria-pressed', String(on));
+        b.style.cssText = 'min-height:52px;font-size:14px;text-align:left;cursor:pointer;' +
+          'border-radius:10px;padding:10px 14px;' + (on
+            ? 'background:#5b4a8a;border:1px solid #9a7adf;color:#fff;'
+            : 'background:#22223a;border:1px solid #4a4a6c;color:#d4d4e0;');
+      }
+      promoteRow.style.display = destination === 'clear' ? 'none' : 'flex';
+      setRow.style.display = destination === 'set' ? 'flex' : 'none';
+    };
+    for (const [key, label] of [
+      ['clear', '✓ Clear only — leave the saved file where it is'],
+      ['promote', '⬆ Promote to Library + tag'],
+      ['set', '🗂 Tag toward a set (promotes first if needed)'],
+    ]) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.dataset.destination = key; b.textContent = label;
+      b.addEventListener('click', () => { destination = key; paintDest(); });
+      destBtns.set(key, b);
+      destRow.appendChild(b);
+    }
+    sheet.appendChild(destRow);
+
+    const promoteRow = document.createElement('div');
+    promoteRow.style.cssText = 'display:none;gap:8px;margin-top:12px;align-items:center;';
+    const promoteLabel = document.createElement('span');
+    promoteLabel.textContent = 'Library tag:';
+    promoteLabel.style.cssText = 'font-size:13px;color:#d4d4e0;flex:none;';
+    const promoteInput = document.createElement('input');
+    promoteInput.placeholder = 'tag/project (blank = derive)';
+    promoteInput.value = (() => {
+      try { return store('local')?.getItem(PROMOTE_TAG_KEY) || ''; }
+      catch { return ''; }
+    })();
+    promoteInput.style.cssText = 'flex:1;min-height:48px;font-size:16px;background:#22223a;' +
+      'color:#e8e8f4;border:1px solid #4a4a6c;border-radius:10px;padding:8px 12px;box-sizing:border-box;';
+    promoteRow.append(promoteLabel, promoteInput);
+    sheet.appendChild(promoteRow);
+
+    const setRow = document.createElement('div');
+    setRow.style.cssText = 'display:none;gap:8px;margin-top:12px;flex-wrap:wrap;';
+    const setSel = document.createElement('select');
+    setSel.style.cssText = 'flex:1;min-height:48px;font-size:15px;background:#22223a;' +
+      'color:#e8e8f4;border:1px solid #4a4a6c;border-radius:10px;padding:8px;';
+    const noneOpt = document.createElement('option');
+    noneOpt.value = ''; noneOpt.textContent = '— pick a set —';
+    setSel.appendChild(noneOpt);
+    fetch('/api/library/sets').then(r => r.json()).then(d => {
+      for (const s of d.sets || []) {
+        const o = document.createElement('option');
+        o.value = s.id;
+        o.textContent = `${s.name} (${s.member_count ?? (s.members || []).length})`;
+        setSel.appendChild(o);
+      }
+    }).catch(() => { /* new-set name still works */ });
+    const setName = document.createElement('input');
+    setName.placeholder = 'or new set name…';
+    setName.style.cssText = 'flex:1;min-height:48px;font-size:16px;background:#22223a;' +
+      'color:#e8e8f4;border:1px solid #4a4a6c;border-radius:10px;padding:8px 12px;box-sizing:border-box;';
+    setRow.append(setSel, setName);
+    sheet.appendChild(setRow);
+
+    const nextRow = document.createElement('label');
+    nextRow.style.cssText = 'display:flex;align-items:center;gap:10px;min-height:48px;' +
+      'font-size:13px;color:#d4d4e0;cursor:pointer;';
+    const nextBox = document.createElement('input');
+    nextBox.type = 'checkbox'; nextBox.checked = true;
+    nextBox.style.cssText = 'width:22px;height:22px;';
+    nextRow.append(nextBox,
+      document.createTextNode(`Open the next ${ctx.tag} queue item after this`));
+    sheet.appendChild(nextRow);
+
+    const bar = document.createElement('div');
+    bar.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;margin-top:8px;';
+    const notYet = document.createElement('button');
+    notYet.type = 'button'; notYet.className = 'ee-btn';
+    notYet.textContent = 'Not yet — stay queued';
+    notYet.style.cssText = 'min-height:48px;';
+    const done = document.createElement('button');
+    done.type = 'button'; done.className = 'ee-btn primary';
+    done.textContent = 'Done';
+    done.style.cssText = 'min-height:48px;min-width:96px;';
+    notYet.addEventListener('click', () => { overlay.remove(); resolve(null); });
+    done.addEventListener('click', () => {
+      if (destination === 'set' && !setSel.value && !setName.value.trim()) {
+        alert('Pick a set or type a new set name.');
+        return;
+      }
+      try {
+        store('local')?.setItem(DEST_KEY, destination);
+        if (promoteInput.value.trim()) {
+          store('local')?.setItem(PROMOTE_TAG_KEY, promoteInput.value.trim());
+        }
+      } catch { /* remembered choice is best-effort */ }
+      overlay.remove();
+      resolve({
+        destination,
+        promote_tag: promoteInput.value.trim() || null,
+        set_id: setSel.value || null,
+        set_name: setName.value.trim() || null,
+        next: nextBox.checked,
+      });
+    });
+    bar.append(notYet, done);
+    sheet.appendChild(bar);
+    paintDest();
+    overlay.appendChild(sheet);
+    document.body.appendChild(overlay);
+  });
+}
+
+// Run a chosen completion: POST, then advance or drop the context.
+// Returns the server result; throws on failure (item stays queued,
+// context kept so the operator can retry from the banner/save).
+export async function executeQueueCompletion(ctx, savedRef, choice) {
+  const body = planQueueCompletion(ctx, savedRef, choice);
+  if (!body) return null;
+  const r = await fetch('/api/worktags/queue/complete', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body) });
+  if (!r.ok) throw new Error(((await r.json().catch(() => ({}))).detail) || `complete failed: ${r.status}`);
+  const result = await r.json();
+  if (choice.next) {
+    try { await advanceQueue(ctx); }
+    catch (err) { result.advance_error = err.message; }
+  } else {
+    clearQueueContext();
+    window.dispatchEvent(new CustomEvent('ellieedit:workqueue-context',
+      { detail: { ctx: null } }));
+  }
+  return result;
+}
+
+// Save hook shared by Studio/FaceCycle: if (and only if) queue
+// context applies to this save, prompt for the destination and run
+// it. Returns 'none' (no context — zero queue effects), 'stayed'
+// (operator chose Not yet), or the completion result.
+export async function maybeCompleteQueue({ route, probe, savedRef, savedLabel }) {
+  const ctx = getQueueContext();
+  if (!queueContextApplies(ctx, { route, ...(probe || {}) })) return 'none';
+  const choice = await askQueueCompletion(ctx, { savedLabel });
+  if (!choice) return 'stayed';
+  return executeQueueCompletion(ctx, savedRef, choice);
 }

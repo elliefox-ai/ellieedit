@@ -19,7 +19,7 @@ import { studioState, galleryFileUrl, restoreReport } from './studio-state.js';
 import { createCandidates, pathFromViewUrl } from './studio-candidates.js';
 import { captureLast, lastMaskNote, planReapply } from './studio-mask.js';
 import { askTag, loadTagMemory, recordTag } from '../components/tag-picker.js';
-import { fetchTagsBatch, collectLineageTags, setTags, removeTag } from './work-tags.js';
+import { fetchTagsBatch, collectLineageTags, setTags, removeTag, createQueueBanner, maybeCompleteQueue, getQueueContext, queueContextApplies } from './work-tags.js';
 import {
   createStack, current, source, canRevert,
   pushRender, selectEntry, revert, revertToOriginal, setViewedAsBase, saveable,
@@ -50,6 +50,7 @@ function panelHTML() {
     .st-root input, .st-root textarea, .st-root select { font: inherit; background: #161628; color: #d4d4e0;
       border: 1px solid #4a4a6c; border-radius: 6px; padding: 8px; width: 100%; box-sizing: border-box; }
     .st-root textarea { resize: vertical; }
+    [data-id="queue-banner"] .wt-queuebanner { margin: 8px 14px 0; }
     .st-head { display: flex; align-items: center; gap: 12px; padding: 8px 14px; background: #12121f;
       border-bottom: 1px solid #2a2a44; flex: 0 0 auto; flex-wrap: wrap; }
     .st-head h1 { font-size: 15px; font-weight: 600; margin: 0; }
@@ -414,6 +415,7 @@ function panelHTML() {
       <button data-id="fit" title="Reset zoom to fit" hidden>⤢ Fit</button>
       <button data-id="imm" title="Hide chrome; image fills screen">⛶ Fullscreen</button>
     </header>
+    <div data-id="queue-banner"></div>
 
     <div class="st-main">
       <section class="st-stagecol">
@@ -742,6 +744,44 @@ export function mountStudio(panel, jobbar) {
   let _maskLastPt = null;
 
   const say = (msg, isErr) => { if (jobbar) jobbar.innerHTML = `<span class="badge${isErr ? ' err' : ''}">${esc(msg)}</span>`; };
+
+  // Work queues (2026-12-16): banner + save-completion. The context
+  // applies only to the queue-opened working image (path match or the
+  // 'workqueue' store origin for imported copies); a hand-changed
+  // working image gets no queue effects.
+  const queueProbe = () => ({
+    path: stack && stack.entries[0] ? stack.entries[0].path : null,
+    origin: studioState().get().origin,
+  });
+  async function queueCompleteAfterSave(savedRef, savedLabel) {
+    try {
+      const result = await maybeCompleteQueue({
+        route: 'studio', probe: queueProbe(), savedRef, savedLabel });
+      if (result && typeof result === 'object') {
+        say(`🏷 cleared from queue${result.library_path
+          ? ` · Library: ${result.library_path}` : ''}` +
+          `${result.set ? ` · set: ${result.set.name}` : ''}`);
+      } else if (result === 'stayed') {
+        say('still in queue — Mark done in the banner when ready');
+      }
+      queueBanner.refresh();
+      return result;
+    } catch (err) {
+      // Destination failed server-side before clearing: item stays
+      // queued, context kept for a retry.
+      say(`queue completion failed (still queued): ${err.message}`, true);
+      queueBanner.refresh();
+      return null;
+    }
+  }
+  const queueBanner = createQueueBanner({
+    route: 'studio', probe: queueProbe, report: say,
+    onMarkDone: async () => {
+      const ctx = getQueueContext();
+      if (ctx) await queueCompleteAfterSave(ctx.items[0], null);
+    },
+  });
+  panel.querySelector('[data-id="queue-banner"]').appendChild(queueBanner.el);
   async function api(path, opts) {
     const r = await fetch(API + path, opts);
     const j = await r.json().catch(() => ({}));
@@ -1209,6 +1249,7 @@ export function mountStudio(panel, jobbar) {
   }
   studioState().subscribe(d => {
     syncChip(d);
+    queueBanner.refresh();
     renderCandidates();
     if (!d.path) {
       // Clearing the store must clear the canvas too (studio eval §3):
@@ -1568,7 +1609,13 @@ export function mountStudio(panel, jobbar) {
       return null;
     }
     const tagsByPath = new Map([...byPath].map(([p, v]) => [p, v.tags]));
-    const found = collectLineageTags(tagsByPath);
+    let found = collectLineageTags(tagsByPath);
+    // Queue context owns its tag: the completion prompt after the
+    // save decides its fate, so the carry prompt never asks twice.
+    const qctx = getQueueContext();
+    if (queueContextApplies(qctx, { route: 'studio', ...queueProbe() })) {
+      found = found.filter(t => t !== qctx.tag);
+    }
     if (!found.length) return { found: [], kept: [] };   // zero new UI
     const kept = new Set(found);
     const msg = `This image carries: ${found.join(', ')}.
@@ -1673,6 +1720,8 @@ Uncheck any that are addressed; the save keeps the rest.`;
         showToast(`Saved over ${d.overwritten}`);
         say(`saved over ${d.overwritten} (${d.bytes} bytes)`);
         await applyWorkTagCarry(d.overwritten, wtCarry);   // path unchanged — removals only
+        await queueCompleteAfterSave(
+          { path: d.overwritten, root: 'gallery' }, d.overwritten);
         // Targeted refresh (2026-11-27): the bytes changed — make the
         // browser cache and the stack entry show them. Failures only
         // report; the save stands.
@@ -1686,6 +1735,8 @@ Uncheck any that are addressed; the save keeps the rest.`;
         showToast('Saved as new file');
         say(`saved as new file — ${d.new_path}`);
         await applyWorkTagCarry(d.new_path, wtCarry);   // lineage carry onto the new file
+        await queueCompleteAfterSave(
+          { path: d.new_path, root: 'gallery' }, d.new_path);
       } else {
         const picked = await askTag({ title: 'Save to Library — tag/project:',
           def: loadTagMemory().recent[0] || 'zengosoft', okLabel: 'Save' });
@@ -1708,7 +1759,8 @@ Uncheck any that are addressed; the save keeps the rest.`;
         showToast('Saved to Library');
         say(`saved — final ${d.final} · original ${d.original} (family ${d.family_id})`);
         await applyWorkTagCarry(d.final, wtCarry);   // lineage carry onto the family final
-        say(`saved — final ${d.final} · original ${d.original} (family ${d.family_id})`);
+        await queueCompleteAfterSave(
+          { path: d.final, root: 'library' }, d.final);
       }
     } catch (err) {
       say(`save failed: ${err.message}`, true);

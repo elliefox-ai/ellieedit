@@ -123,3 +123,118 @@ test('setTags: propagates write failure', async () => {
   const { setTags } = await import('../../frontend/js/modules/work-tags.js');
   await assert.rejects(() => setTags('a.png', ['nope']), /unknown work tag/);
 });
+
+// ── work queues (2026-12-16): sticky, toggle, context, completion ──────
+
+import { normalizeTagName, togglePlan, stickyPlan, getLastTag, setLastTag,
+         queueContextApplies, planQueueCompletion, nextQueueItem,
+         itemKey } from '../../frontend/js/modules/work-tags.js';
+
+test('normalizeTagName mirrors server validation', () => {
+  assert.deepEqual(normalizeTagName('  Needs   Love '), { ok: true, name: 'Needs Love' });
+  assert.equal(normalizeTagName('Faces').ok, true);
+  assert.equal(normalizeTagName('').ok, false);
+  assert.equal(normalizeTagName('x'.repeat(41)).ok, false);
+  assert.equal(normalizeTagName('../escape').ok, false);
+  assert.equal(normalizeTagName('-leading').ok, false);
+});
+
+test('togglePlan: picker tap adds, tap again removes (no confirm)', () => {
+  assert.deepEqual(togglePlan([], 'Faces'), { action: 'add', next: ['Faces'] });
+  assert.deepEqual(togglePlan(['Faces', 'Fix Hands'], 'Faces'),
+    { action: 'remove', next: ['Fix Hands'] });
+});
+
+test('stickyPlan: last tag applies, already is a no-op, sticky advances', () => {
+  assert.deepEqual(stickyPlan({ lastTag: null, current: [], sticky: true }),
+    { action: 'none', tag: null, advance: false });
+  assert.deepEqual(stickyPlan({ lastTag: 'Faces', current: [], sticky: false }),
+    { action: 'apply', tag: 'Faces', advance: false });
+  assert.deepEqual(stickyPlan({ lastTag: 'Faces', current: [], sticky: true }),
+    { action: 'apply', tag: 'Faces', advance: true });
+  assert.deepEqual(stickyPlan({ lastTag: 'Faces', current: ['Faces'], sticky: true }),
+    { action: 'already', tag: 'Faces', advance: true });
+});
+
+test('last tag persists through injected storage', () => {
+  const m = new Map();
+  const storage = { getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, v) };
+  assert.equal(getLastTag(storage), null);
+  setLastTag('Faces', storage);
+  assert.equal(getLastTag(storage), 'Faces');
+});
+
+const CTX = { tag: 'Faces', route: 'studio',
+              items: [{ root: 'gallery', bank: null, path: 'a.png' }] };
+
+test('queueContextApplies: route + identity gate', () => {
+  assert.equal(queueContextApplies(CTX, { route: 'studio', path: 'a.png' }), true);
+  assert.equal(queueContextApplies(CTX, { route: 'facecycle', path: 'a.png' }), false);
+  assert.equal(queueContextApplies(CTX, { route: 'studio', path: 'other.png' }), false);
+  // imported-copy route: store origin proves the queue open
+  assert.equal(queueContextApplies(CTX, { route: 'studio', path: 'copy.png', origin: 'workqueue' }), true);
+  assert.equal(queueContextApplies(null, { route: 'studio', path: 'a.png' }), false);
+});
+
+test('planQueueCompletion: null without context (no queue effects)', () => {
+  assert.equal(planQueueCompletion(null, { path: 'x.png' }, {}), null);
+  assert.equal(planQueueCompletion({ tag: 'Faces', items: [] }, null, {}), null);
+  const body = planQueueCompletion(CTX,
+    { root: 'gallery', bank: null, path: 'saved.png' },
+    { destination: 'set', promote_tag: 'heroes', set_name: 'A' });
+  assert.equal(body.tag, 'Faces');
+  assert.deepEqual(body.source, { path: 'a.png', bank: null, root: 'gallery' });
+  assert.deepEqual(body.saved, { path: 'saved.png', bank: null, root: 'gallery' });
+  assert.equal(body.destination, 'set');
+});
+
+test('nextQueueItem skips current + missing, null when drained', () => {
+  const items = [
+    { root: 'gallery', bank: null, path: 'a.png', exists: true },
+    { root: 'library', bank: null, path: 'gone.png', exists: false },
+    { root: 'dupe', bank: null, path: 'd.png', exists: true },
+  ];
+  assert.equal(nextQueueItem(items, CTX).path, 'd.png');
+  assert.equal(nextQueueItem(items.slice(0, 2), CTX), null);
+  assert.notEqual(itemKey(items[0]),
+    itemKey({ root: 'library', bank: null, path: 'a.png' }));
+});
+
+test('fetchTagsBatch sends bank+root qualification', async () => {
+  let body = null;
+  globalThis.fetch = async (url, opts) => {
+    body = JSON.parse(opts.body);
+    return { ok: true, json: async () => ({ results: [] }) };
+  };
+  const { fetchTagsBatch } = await import('../../frontend/js/modules/work-tags.js');
+  await fetchTagsBatch(['a.png'], { bank: 'bankroot', root: 'gallery' });
+  assert.deepEqual(body, { paths: ['a.png'], bank: 'bankroot', root: 'gallery' });
+});
+
+// ── wiring pins (no browser in VM: code shape, live check post-deploy) ──
+import { readFileSync } from 'node:fs';
+const src = f => readFileSync(new URL(`../../frontend/js/modules/${f}`, import.meta.url), 'utf8');
+
+test('sleeve gone: no permanent chip row in Gallery/Library', () => {
+  assert.doesNotMatch(src('gallery.js'), /worktag-bar|createTagFilterRow/);
+  assert.doesNotMatch(src('library.js'), /lib-worktag-bar|createTagFilterRow/);
+  assert.match(src('gallery.js'), /data-act="toggle-queues"/);
+  assert.match(src('gallery.js'), /renderQueuePanel/);
+});
+
+test('sticky T + picker keys in both viewers', () => {
+  for (const f of ['gallery.js', 'library.js']) {
+    assert.match(src(f), /applyLastTag\(\)/);
+    assert.match(src(f), /e\.shiftKey/);
+  }
+});
+
+test('Studio/FaceCycle: banner + completion only via maybeCompleteQueue', () => {
+  assert.match(src('studio.js'), /createQueueBanner\(\{\s*\n?\s*route: 'studio'/);
+  assert.match(src('studio.js'), /queueCompleteAfterSave\(\s*\n?\s*\{ path: d\.overwritten, root: 'gallery' \}/);
+  assert.match(src('studio.js'), /queueCompleteAfterSave\(\s*\n?\s*\{ path: d\.final, root: 'library' \}/);
+  assert.match(src('facecycle.js'), /route: 'facecycle'/);
+  assert.match(src('facecycle.js'), /queueCompleteAfterSave\(savedRef, j\.saved_as\)/);
+  // carry prompt excludes the queue tag (no double prompt)
+  assert.match(src('studio.js'), /found = found\.filter\(t => t !== qctx\.tag\)/);
+});

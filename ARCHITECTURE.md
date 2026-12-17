@@ -63,6 +63,22 @@ byte-stable contracts:
   reader exists for this ledger (verified — dupe_calibrate reads no
   tags); any future reader must fold merge-default `set` entries
   honestly, latest-entry-wins.
+- Work-tag NAMES registry (2026-12-16 work queues): a second append-only
+  JSONL, `data/work-tag-names.jsonl` (env `ELLIEEDIT_WORK_TAG_REGISTRY`,
+  default beside the assignments ledger), entries `{ts, event:"add",
+  name}` only. The effective named set is config seeds
+  (`ELLIEEDIT_WORK_TAG_NAMES`/defaults) + registry adds in creation
+  order + names already in use in the assignments ledger — existing
+  assignments need no migration and survive seed-config changes.
+  Names are human-entered only, validated (≤40 chars, label charset),
+  case-insensitively de-duplicated (typing `facecycle` returns the
+  existing `FaceCycle`, never forks the queue). Rename/delete are
+  deferred, not implemented. A queue is one tag folded server-side
+  over ALL roots/banks (`media_io.tags.all_tagged`: latest-wins per
+  key, repoints followed forward, same-destination keys unioned);
+  queue completion (`/api/worktags/queue/complete`) runs its
+  destination (promote/set) BEFORE clearing the tag, so a destination
+  failure leaves the item queued.
 
 Rules: append-only (never rewrite), one write per batch, fid-sorted, every
 new signal must be folded into `_verdicts`/`_family_state` AND

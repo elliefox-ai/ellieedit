@@ -9,7 +9,8 @@ import { makeGenLayer, stepRing, followRegion, pickRepaintTarget, isRemaskable, 
 import { divergenceMask } from './meld-divergence.js';
 import {} from './facecycle-sheets.js'; // controller retired 2026-10-16f (sheets → drawers); module kept for its tests
 import { registerModule } from '../shell.js';
-import { badgeText, clearedMessage, EMPTY_TEXT, groupHandoffDetail, groupModel, handoffDetail, thumbUrl } from './facecycle-queue.js';
+import { badgeText, clearedMessage, EMPTY_TEXT, fileUrl, groupHandoffDetail, groupModel, handoffDetail, thumbUrl } from './facecycle-queue.js';
+import { createQueueBanner, maybeCompleteQueue, getQueueContext, clearQueueContext, setQueueContext, openQueueItem } from './work-tags.js';
 import { isTypingTarget } from '../key-guards.js';
 import { CanvasStack, drawFeatheredSource } from '../components/canvas-stack.js';
 import { JobPanel } from '../components/jobpanel.js';
@@ -142,6 +143,7 @@ function panelHTML() {
     .fc-queue .qitem:hover img { border-color:#7a6aaa; }
     .fc-queue .qitem .nm { font-size:9px; color:#9a9ab8; font-family:monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .fc-queue .qrefresh { align-self:flex-end; }
+    [data-id="queue-banner"] .wt-queuebanner { margin: 8px 20px 0; }
   </style>
   <div class="fc-header">
   <div class="fc-drawer fc-queue" data-id="queue-drawer" hidden>
@@ -182,6 +184,7 @@ function panelHTML() {
     </div>
     </div>
   </div>
+  <div data-id="queue-banner"></div>
   <div class="fc-drop" data-id="drop-zone">
     <div class="icon">📁</div>
     <p>Drop 1+ images here</p>
@@ -240,7 +243,7 @@ export class FaceCycle {
       meldSaveBtn: act('meld-save'), meldCancelBtn: act('meld-cancel'),
       replaceBtn: act('replace-sources'), toolsDrawer: $('tools-drawer'),
       queueDrawer: $('queue-drawer'), queueList: $('queue-list'),
-      queueBadge: $('queue-badge'),
+      queueBadge: $('queue-badge'), queueBannerHost: $('queue-banner'),
       thumbsDrawer: $('thumbs-drawer'), cycleBaseBtn: act('cycle-base'),
       removeAllBtn: act('remove-all'),
       drawBoxBtn: act('draw-box'), drawMaskBtn: act('draw-mask'),
@@ -394,6 +397,19 @@ export class FaceCycle {
     });
     pq('[data-act="queue-refresh"]').addEventListener('click', () => this.loadQueue());
     this.loadQueue();          // badge count is live even while the drawer stays closed
+    // Work queues (2026-12-16): banner while a queue-opened image is
+    // loaded; completion prompt on Replace-sources / Meld save-back /
+    // Mark done. Export (download) does not clear the queue.
+    this.queueBanner = createQueueBanner({
+      route: 'facecycle',
+      probe: () => ({ paths: this.state.images.map(im => im.srcPath).filter(Boolean) }),
+      report: (msg, isErr) => { this.el.statusBar.textContent = msg; },
+      onMarkDone: async () => {
+        const ctx = getQueueContext();
+        if (ctx) await this.queueCompleteAfterSave(ctx.items[0], null);
+      },
+    });
+    this.el.queueBannerHost.appendChild(this.queueBanner.el);
     this.el.keepBtn.addEventListener('click', () => this.commitPending());
     this.el.discardBtn.addEventListener('click', () => this.discardAction());
     this.el.undoBtn.addEventListener('click', () => this.undo());
@@ -429,11 +445,15 @@ export class FaceCycle {
     //   Save back (write blend + collapse, server-side meld-save) or Cancel
     //   (return marking NOTHING — no manifest, no ledger writes).
     window.addEventListener('ellieedit:facecycle-handoff', this.onHandoffEvent = async e => {
-      const { urls, names, meld, provenance, source } = e.detail || {};
+      const { urls, names, meld, provenance, source, queueContext } = e.detail || {};
       if (!Array.isArray(urls) || !urls.length) return;
       if (!this.panel.classList.contains('active')) return;
       try {
         this.resetAll();          // clears any prior meld context
+        // Queue context rides the handoff; a handoff without it
+        // supersedes any stored facecycle context (no stale clears).
+        if (queueContext) setQueueContext(queueContext);
+        else if (getQueueContext()?.route === 'facecycle') clearQueueContext();
         this.meldCtx = meld || null;
         this.paintMeldBar();
         const files = await Promise.all(urls.map(async (url, i) => {
@@ -446,7 +466,8 @@ export class FaceCycle {
         // Remember where each image came from (same order as the stack) so
         // Replace sources knows the base folder and what to retire.
         if (provenance && Array.isArray(provenance.paths) && provenance.paths.length === files.length) {
-          this.prov = { kind: provenance.kind, family: provenance.family || null };
+          this.prov = { kind: provenance.kind, family: provenance.family || null,
+                        bank: provenance.bank || null };
           this.state.images.forEach((im, i) => { im.srcPath = provenance.paths[i]; });
         }
         this.paintReplaceBar();
@@ -462,6 +483,7 @@ export class FaceCycle {
         // band (updateStatusBar re-renders it with the middle-ellipsized names).
         this.handoffReceipt = { src, list, full: full.replace(/"/g, '&quot;') };
         this.el.statusBar.innerHTML = `<span class="badge" style="color:#8ad08a" title="${full.replace(/"/g, '&quot;')}">→ ${files.length} image${files.length !== 1 ? 's' : ''} from ${src}</span>`;
+        this.queueBanner?.refresh();
       } catch (err) {
         alert('FaceCycle handoff failed: ' + err.message);
       }
@@ -515,7 +537,14 @@ export class FaceCycle {
         // item uses — multi-image payload with meld context, one resetAll.
         fid.addEventListener('click', () => {
           const detail = groupHandoffDetail(g);
-          if (detail) window.dispatchEvent(new CustomEvent('ellieedit:facecycle-handoff', { detail }));
+          if (detail) {
+            detail.queueContext = {
+              tag: 'FaceCycle', route: 'facecycle',
+              items: g.items.map(it => ({ root: it.root, bank: null, path: it.path })),
+              name: `${g.items.length} family images`, openedAt: Date.now(),
+            };
+            window.dispatchEvent(new CustomEvent('ellieedit:facecycle-handoff', { detail }));
+          }
           this.el.queueDrawer.hidden = true;
           pq('[data-act="toggle-queue"]').setAttribute('aria-expanded', 'false');
         });
@@ -537,8 +566,9 @@ export class FaceCycle {
         // Queue as input: the EXISTING handoff path - same flow as picking
         // from Gallery. One image at a time; the item IS the candidate.
         it.addEventListener('click', () => {
-          const detail = handoffDetail(item);
-          if (detail) window.dispatchEvent(new CustomEvent('ellieedit:facecycle-handoff', { detail }));
+          openQueueItem(
+            { ...item, file_url: fileUrl(item) },
+            { tag: 'FaceCycle', route: 'facecycle' });
           this.el.queueDrawer.hidden = true;
           pq('[data-act="toggle-queue"]').setAttribute('aria-expanded', 'false');
         });
@@ -551,6 +581,8 @@ export class FaceCycle {
 
   resetAll() {
     this.state.images = [];
+    if (getQueueContext()?.route === 'facecycle') clearQueueContext();
+    this.queueBanner?.refresh();
     this.meldCtx = null;          // leaving a meld batch = no Save back exits
     this.paintMeldBar();
     this.state.activeRegions = [];
@@ -2372,6 +2404,34 @@ export class FaceCycle {
     }
   }
 
+  // Save-completion from queue context (2026-12-16): prompt +
+  // destination + clear + optional next. No context = 'none', zero
+  // queue effects. Returns the result for flow control (a next item
+  // opening here must not be overridden by a tab switch).
+  async queueCompleteAfterSave(savedRef, savedLabel) {
+    try {
+      const result = await maybeCompleteQueue({
+        route: 'facecycle',
+        probe: { paths: this.state.images.map(im => im.srcPath).filter(Boolean) },
+        savedRef, savedLabel,
+      });
+      if (result && typeof result === 'object') {
+        this.el.statusBar.textContent =
+          `🏷 cleared from queue${result.library_path
+            ? ` · Library: ${result.library_path}` : ''}` +
+          `${result.set ? ` · set: ${result.set.name}` : ''}`;
+        this.loadQueue();
+      }
+      this.queueBanner?.refresh();
+      return result;
+    } catch (err) {
+      this.el.statusBar.textContent =
+        `queue completion failed (still queued): ${err.message}`;
+      this.queueBanner?.refresh();
+      return null;
+    }
+  }
+
   async meldSaveBack() {
     const ctx = this.meldCtx;
     if (!ctx) return;
@@ -2391,6 +2451,13 @@ export class FaceCycle {
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.status);
       const j = await r.json();
       this.meldCtx = null;
+      const completion = await this.queueCompleteAfterSave(
+        { path: j.saved_as, root: 'gallery' }, j.saved_as);
+      const advanced = completion && typeof completion === 'object'
+        && getQueueContext()?.route === 'facecycle';
+      if (advanced) return;   // next queue item is loading here (its
+                              // handoff resets; resetAll now would
+                              // wipe the new context)
       this.resetAll();
       window.dispatchEvent(new CustomEvent('ellieedit:activate', { detail: { name: 'dupe' } }));
       window.dispatchEvent(new CustomEvent('ellieedit:dupe-meld-saved',
@@ -2479,13 +2546,29 @@ export class FaceCycle {
         fr.readAsDataURL(blob);
       });
       const kind = this.prov.kind, family = this.prov.family;
+      const bank = this.prov.bank || null;
+      const basePath = info.base.srcPath;
       const r = await fetch('/api/facecycle/replace-sources', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ image_b64: b64, kind, family, base: info.base.srcPath, sources: info.srcs }),
+        body: JSON.stringify({ image_b64: b64, kind, family, bank, base: basePath, sources: info.srcs }),
       });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.status);
       const j = await r.json();
       this.meldCtx = null;
+      // Queue completion BEFORE resetAll drops the context/probe.
+      // Saved ref by kind: library/bank rel as returned; dupe result
+      // lands beside the base in the dupe root.
+      const savedRef = kind === 'library'
+        ? { path: j.saved_as, root: 'library' }
+        : kind === 'dupe'
+          ? { path: (basePath.includes('/')
+              ? basePath.slice(0, basePath.lastIndexOf('/') + 1) : '') + j.saved_as,
+              root: 'dupe' }
+          : { path: j.saved_as, bank, root: 'gallery' };
+      const completion = await this.queueCompleteAfterSave(savedRef, j.saved_as);
+      const advanced = completion && typeof completion === 'object'
+        && getQueueContext()?.route === 'facecycle';
+      if (advanced) { this.loadQueue(); return; }
       this.resetAll();
       if (kind === 'dupe' && family) {
         window.dispatchEvent(new CustomEvent('ellieedit:activate', { detail: { name: 'dupe' } }));
