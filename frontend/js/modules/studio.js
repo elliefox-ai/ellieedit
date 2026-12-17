@@ -374,6 +374,10 @@ function panelHTML() {
       .st-stagecol { order: 1; }
       .st-rail { order: 2; flex: 0 0 auto; border-left: 0; border-top: 1px solid #2a2a44; max-height: 52vh; }
       .st-frame img { max-height: 26vh; }
+      /* Growth-bug belt (2026-12-17): fitFrame's JS size can't exceed
+         the CSS cap even before the re-fit lands — max-height beats
+         the inline height. */
+      .st-frame { max-height: 26vh; }
       .st-verbswitch { position: sticky; top: 0; z-index: 5; margin: 0; border-radius: 0;
         border-left: 0; border-right: 0; background: #12121f; }
       .st-root button { min-height: 44px; }
@@ -837,7 +841,20 @@ export function mountStudio(panel, jobbar) {
     const natW = primary.naturalWidth, natH = primary.naturalHeight;
     if (!natW || !natH || el.frame.hidden) return;
     const availW = Math.max(60, el.canvasarea.clientWidth - 24);
-    const availH = Math.max(60, el.canvasarea.clientHeight - 24);
+    // Phone column fix (2026-12-17): in the ≤900px column layout the
+    // canvasarea's height is content-driven — it wraps the frame, and
+    // the frame is sized from this very measurement, so every ref
+    // switch re-fit against a taller box and the image grew each time
+    // (Alexander's "size increases on every Result/Input switch").
+    // Measure against the viewport instead: the same cap the CSS uses
+    // (26vh), so the fit and the layout agree. Immersive stays
+    // clientHeight-driven (it IS the viewport there).
+    const immersive = root.classList.contains('st-immersive');
+    const colMode = matchMedia('(max-width: 900px)').matches;
+    const boxH = (!immersive && colMode)
+      ? window.innerHeight * 0.26
+      : el.canvasarea.clientHeight;
+    const availH = Math.max(60, boxH - 24);
     const scale = Math.min(availW / natW, availH / natH, root.classList.contains('st-immersive') ? 10 : 1.6);
     el.frame.style.width = Math.round(natW * scale) + 'px';
     el.frame.style.height = Math.round(natH * scale) + 'px';
