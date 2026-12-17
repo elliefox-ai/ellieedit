@@ -471,13 +471,33 @@ function panelHTML() {
       /* Prompt summon belongs to canvas; History to controls. */
       .st-root.st-mode-controls [data-id=mode-prompt] { display: none; }
       .st-root.st-mode-canvas [data-id=mode-history] { display: none; }
-      /* ---- canvas mode: compact rail, image takes the rest ---- */
-      .st-root.st-mode-canvas .st-rail { flex: 0 0 auto; max-height: none; }
-      .st-root.st-mode-canvas .st-stagecol { flex: 1; }
+      /* ---- canvas mode: image first, rail on a budget ----
+         Phone screenshot 2026-12-17: rail above stage with no height
+         budget buried the image below the fold. Canvas mode now
+         budgets the column: slim header, queue banner, stage
+         (flex, min-height 0 — the image shrinks to fit, never
+         scrolls), candidates drawer header, compact rail capped
+         at 44dvh with its body scrolling internally, mode bar
+         pinned. Root height is the shell's flex column (tab bar +
+         module host + jobbar, body overflow hidden), so canvas
+         mode cannot scroll the page. */
+      .st-root.st-mode-canvas { overflow: hidden; }
+      .st-root.st-mode-canvas .st-head { padding: 4px 10px; gap: 8px; flex-wrap: nowrap; }
+      .st-root.st-mode-canvas .st-head h1 { display: none; }
+      .st-root.st-mode-canvas .st-cmpbar button { min-height: 40px; padding: 4px 10px; }
+      .st-root.st-mode-canvas [data-id=queue-banner] .wt-queuebanner { margin: 4px 8px 0; }
+      .st-root.st-mode-canvas .st-main { min-height: 0; overflow: hidden; }
+      .st-root.st-mode-canvas .st-stagecol { order: 1; flex: 1 1 auto; min-height: 0; }
+      .st-root.st-mode-canvas .st-rail { order: 2; flex: 0 1 auto; max-height: 44dvh;
+        border-top: 1px solid #2a2a44; border-bottom: 0; }
       .st-root.st-mode-canvas .st-canvasarea { padding: 8px; min-height: 0; }
       .st-root.st-mode-canvas .st-frame { max-width: 100%; max-height: 100%; }
-      .st-root.st-mode-canvas .st-frame img { max-height: 100%; }
-      .st-root.st-mode-canvas .st-railbody { padding: 0 12px; overflow: visible; }
+      .st-root.st-mode-canvas .st-frame img { max-height: 100%; object-fit: contain; }
+      .st-root.st-mode-canvas .st-strip { flex: 0 0 auto; }
+      .st-root.st-mode-canvas .st-railbody { padding: 0 12px; flex: 1 1 auto;
+        min-height: 0; overflow-y: auto; }
+      .st-root.st-mode-canvas .st-railactions { flex: 0 1 auto; overflow-y: auto; }
+      .st-root.st-mode-canvas .st-modebar { position: sticky; bottom: 0; z-index: 5; }
       /* ---- controls mode: full menu, stage out of the way ---- */
       .st-root.st-mode-controls:not(.st-immersive) .st-stagecol { display: none; }
       .st-root.st-mode-controls .st-rail { flex: 1; min-height: 0; max-height: none; }
@@ -491,10 +511,19 @@ function panelHTML() {
          composition are controls-mode menu. Children are hidden, not
          moved — every handler stays wired. */
       .st-root.st-mode-canvas [data-panel="generate"] > * { display: none; }
-      .st-root.st-mode-canvas [data-panel="generate"] > label:first-child { display: block; margin-top: 8px; }
-      .st-root.st-mode-canvas [data-panel="generate"] > select[data-id=wf] { display: block; min-height: 44px; }
+      /* Compact inline rows under the stage: workflow + segments
+         share wrapped rows instead of four stacked 44px rows.
+         The Workflow label drops (select names itself); targets
+         stay ≥40px. */
+      .st-root.st-mode-canvas [data-panel="generate"]:not([hidden]) {
+        display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 0; }
+      .st-root.st-mode-canvas [data-panel="generate"] > label:first-child { display: none; }
+      .st-root.st-mode-canvas [data-panel="generate"] > select[data-id=wf] {
+        display: block; min-height: 40px; flex: 1 1 150px; width: auto; }
       .st-root.st-mode-canvas [data-panel="generate"] > [data-id=segrow]:not([hidden]),
-      .st-root.st-mode-canvas [data-panel="generate"] > [data-id=promptmode-row] { display: flex; }
+      .st-root.st-mode-canvas [data-panel="generate"] > [data-id=promptmode-row] {
+        display: flex; margin: 0; flex: 0 1 auto; }
+      .st-root.st-mode-canvas .st-seg button { min-height: 40px; }
       /* Compact save row in canvas (Save over / new / Library, or the
          queue finish panel in queue mode); the Save All toggle stays
          with the full save panel in controls. Generate + save are in
@@ -557,7 +586,7 @@ function panelHTML() {
          with the menu. Verb tabs stay visible in both modes — they
          are navigation, not controls. */
       .st-root.st-mode-canvas .st-railbody:has([data-panel="provenance"]:not([hidden])) {
-        max-height: 42vh; overflow-y: auto; padding-bottom: 12px; }
+        padding-bottom: 12px; }
     }
   </style>
   <div class="st-root st-mode-canvas">
