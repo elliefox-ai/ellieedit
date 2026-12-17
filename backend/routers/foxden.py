@@ -771,11 +771,26 @@ def scan_loras() -> list[str]:
     return out
 
 
-def reachable() -> bool:
+# ComfyUI reachability, TTL-cached (Q3, backend efficiency audit 2026-12-17):
+# /config is fetched on every Studio refresh, and a cold reachable() call
+# held the request up to 3s whenever ComfyUI was slow/down. 30s TTL keeps
+# the flag honest enough for an availability chip without hanging the
+# config fetch; callers needing a fresh answer can pass force=True.
+_REACHABLE_TTL = 30.0
+_reachable_cache = {"ts": 0.0, "v": False}
+
+
+def reachable(force: bool = False) -> bool:
+    now = time.monotonic()
+    if not force and now - _reachable_cache["ts"] < _REACHABLE_TTL:
+        return _reachable_cache["v"]
     try:
-        return _comfy("/system_stats", timeout=3)[0] == 200
+        v = _comfy("/system_stats", timeout=3)[0] == 200
     except ComfyDown:
-        return False
+        v = False
+    _reachable_cache["ts"] = now
+    _reachable_cache["v"] = v
+    return v
 
 
 EDIT_WORKFLOWS = {"moss-edit", "klein-9b-mask",   # always-feed graphs; klein-4b gates by denoise now

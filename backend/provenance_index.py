@@ -646,19 +646,24 @@ def record_for_file(abspath, log_paths=None) -> dict:
     """The provenance record for one file: embedded first, then the
     jsonl log (by the caller's path spellings, then by the file's
     sha256). Returns {"has_record", "source", "record", "sha256"} —
-    has_record False is the honest no-record state, never an error."""
+    has_record False is the honest no-record state, never an error.
+    sha256 is None unless the hash was actually needed (by-sha lookup
+    or no record): the lightbox call path pays this per image open,
+    and a full-file sha256 over the /mnt mount serializes browsing
+    (Q2, backend efficiency audit 2026-12-17). Callers that need the
+    hash for an embedded/log-path record can hash on demand."""
     p = Path(abspath)
-    sha = _sha256_file(p)
     embedded = read_embedded_record(p)
     if embedded is not None:
         return {"has_record": True, "source": "embedded",
-                "record": embedded, "sha256": sha}
+                "record": embedded, "sha256": None}
     _by_sha, by_path = _jsonl_maps()
     for cand in (log_paths or []):
         rec = by_path.get(str(cand))
         if rec is not None:
             return {"has_record": True, "source": "log",
-                    "record": rec, "sha256": sha}
+                    "record": rec, "sha256": None}
+    sha = _sha256_file(p)
     if sha and sha in _by_sha:
         return {"has_record": True, "source": "log",
                 "record": _by_sha[sha], "sha256": sha}

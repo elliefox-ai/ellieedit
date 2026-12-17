@@ -612,7 +612,9 @@ def test_record_for_file_embedded(roots, prov_path):
     out = pidx.record_for_file(p)
     assert out["has_record"] is True and out["source"] == "embedded"
     assert out["record"]["prompt"] == "a wisp"
-    assert out["sha256"] == _sha(p)
+    # Q2 (2026-12-17): embedded hits no longer pay the full-file hash —
+    # the lightbox path calls this per image open over the slow mount.
+    assert out["sha256"] is None
 
 
 def test_record_for_file_log_by_sha(roots, prov_path):
