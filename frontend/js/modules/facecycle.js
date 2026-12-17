@@ -69,6 +69,17 @@ function panelHTML() {
       padding: 6px 14px; max-width: calc(100% - 64px); text-align: center;
       box-shadow: 0 2px 12px rgba(0,0,0,0.4); transition: opacity 0.5s ease; }
     .fc-status.fc-dim { opacity: 0.3; }
+    /* Mobile triage (2026-12-17): on-stage mask touch strip. The spec
+       forbids brush/paint controls in tucked menus — while mask mode is
+       active, painting verbs float over the canvas so touch never needs
+       the keyboard (Enter/[ ]/E/,/. equivalents). 44px targets. */
+    .fc-maskstrip { position: absolute; left: 50%; bottom: 64px; transform: translateX(-50%);
+      z-index: 35; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: center;
+      background: rgba(18,18,31,0.92); border: 1px solid #2a2a44; border-radius: 14px;
+      padding: 6px 10px; max-width: calc(100% - 24px); box-shadow: 0 4px 16px rgba(0,0,0,0.55); }
+    .fc-maskstrip[hidden] { display: none; }
+    .fc-maskstrip .ee-btn { min-height: 44px; min-width: 44px; }
+    .fc-maskstrip .ms-val { min-width: 2ch; text-align: center; color: #b0b0d0; font-size: 12px; }
     .fc-status .badge { background: #2a2a44; padding: 1px 7px; border-radius: 10px; font-size: 11px; color: #b0b0d0; }
     .fc-status .help { color: #6c6c8e; }
     .fc-canvas-wrap { flex: 1; display: flex; overflow: auto; min-height: 0; }
@@ -193,6 +204,16 @@ function panelHTML() {
   </div>
   <div class="fc-main" data-id="main-view">
     <div class="fc-status" data-id="status-bar"></div>
+    <div class="fc-maskstrip" data-id="mask-strip" hidden>
+      <button class="ee-btn primary" data-id="ms-apply" title="Apply the painted mask to the target layer">✓ Apply</button>
+      <button class="ee-btn" data-id="ms-erase" title="Erase mode">🧽 Off</button>
+      <button class="ee-btn" data-id="ms-brush-minus" aria-label="Smaller brush" title="Smaller brush">−</button>
+      <span class="ms-val" data-id="ms-brush-val">25</span>
+      <button class="ee-btn" data-id="ms-brush-plus" aria-label="Bigger brush" title="Bigger brush">＋</button>
+      <button class="ee-btn" data-id="ms-layer-prev" aria-label="Previous layer" title="Previous layer ( [ )">◀</button>
+      <button class="ee-btn" data-id="ms-layer-next" aria-label="Next layer" title="Next layer ( ] )">▶</button>
+      <button class="ee-btn warn" data-id="ms-reset" title="Clear the painted mask">✕ Reset</button>
+    </div>
     <div class="fc-drawer fc-repaint" data-id="repaint-drawer" hidden>
       <div class="fc-row">
         <label style="flex:1">Prompt <input type="text" data-id="repaint-prompt" placeholder="repaint prompt… (select a box, then Generate)"></label>
@@ -249,6 +270,9 @@ export class FaceCycle {
       drawBoxBtn: act('draw-box'), drawMaskBtn: act('draw-mask'),
       brushControls: $('brush-controls'), brushSizeSlider: $('brush-size'),
       brushSizeVal: $('brush-size-val'), eraseToggleBtn: act('erase'), applyMaskBtn: act('apply-mask'),
+      maskStrip: $('mask-strip'), msApply: $('ms-apply'), msErase: $('ms-erase'),
+      msBrushMinus: $('ms-brush-minus'), msBrushPlus: $('ms-brush-plus'), msBrushVal: $('ms-brush-val'),
+      msLayerPrev: $('ms-layer-prev'), msLayerNext: $('ms-layer-next'), msReset: $('ms-reset'),
       preseedMaskBtn: act('preseed-mask'),
       repaintPromptInput: $('repaint-prompt'),
       repaintSourceSelect: $('repaint-source'),
@@ -364,6 +388,27 @@ export class FaceCycle {
     this.el.drawBoxBtn.addEventListener('click', () => this.toggleDrawBox());
     this.el.drawMaskBtn.addEventListener('click', () => this.toggleDrawMask());
     this.el.eraseToggleBtn.addEventListener('click', () => this.toggleErase());
+    // Mask touch strip (2026-12-17): touch equivalents for the
+    // keyboard verbs — Enter applies, [ ] cycles layer, E erases,
+    // ,/. resize brush, Esc resets.
+    this.el.msApply.addEventListener('click', () => this.applyMaskToTarget());
+    this.el.msErase.addEventListener('click', () => this.toggleErase());
+    this.el.msReset.addEventListener('click', () => this.clearMaskCanvas());
+    const bumpBrush = (d) => {
+      this.brushSize = Math.max(5, Math.min(80, this.brushSize + d));
+      this.el.brushSizeSlider.value = this.brushSize;
+      this.el.brushSizeVal.textContent = this.brushSize;
+      this.el.msBrushVal.textContent = this.brushSize;
+      this.render();
+    };
+    this.el.msBrushMinus.addEventListener('click', () => bumpBrush(-5));
+    this.el.msBrushPlus.addEventListener('click', () => bumpBrush(5));
+    const cycleMaskTarget = (dir) => {
+      const r = this.maskEditRegion() ?? this.state.activeRegions.find(r => r.id === this.selectedRegionId);
+      if (r) this.cycleRegion(r, dir);
+    };
+    this.el.msLayerPrev.addEventListener('click', () => cycleMaskTarget(-1));
+    this.el.msLayerNext.addEventListener('click', () => cycleMaskTarget(1));
     this.el.applyMaskBtn.addEventListener('click', () => this.applyMaskToTarget());
     // Meld pre-seed (Increment 1, SALVAGE §3): divergence suggestion mask.
     this.el.preseedMaskBtn.addEventListener('click', () => this.preseedMask());
@@ -1617,6 +1662,9 @@ export class FaceCycle {
       this.el.eraseToggleBtn.style.display = '';
       this.syncPreseedBtn();
       this.el.applyMaskBtn.style.display = '';
+      this.el.maskStrip.hidden = false;
+      this.el.msBrushVal.textContent = this.brushSize;
+      this.syncMaskStripErase();
       this.stack.setCursor('crosshair');
       this.initMaskCanvas();
     } else {
@@ -1626,6 +1674,7 @@ export class FaceCycle {
       this.el.eraseToggleBtn.style.display = 'none';
       this.el.preseedMaskBtn.style.display = 'none';
       this.el.applyMaskBtn.style.display = 'none';
+      this.el.maskStrip.hidden = true;
       this.stack.setCursor('pointer');
       this.maskPaintCanvas = null;
       this.maskPaintCtx = null;
@@ -1638,7 +1687,16 @@ export class FaceCycle {
     this.eraseMode = !this.eraseMode;
     this.el.eraseToggleBtn.textContent = `Erase: ${this.eraseMode ? 'On' : 'Off'}`;
     this.el.eraseToggleBtn.classList.toggle('active-toggle', this.eraseMode);
+    this.syncMaskStripErase();
     this.render();
+  }
+
+  syncMaskStripErase() {
+    // Mask touch strip mirrors the erase toggle so touch and keyboard
+    // stay in agreement no matter which flipped the mode.
+    if (!this.el.msErase) return;
+    this.el.msErase.textContent = `🧽 ${this.eraseMode ? 'On' : 'Off'}`;
+    this.el.msErase.classList.toggle('active-toggle', this.eraseMode);
   }
 
   initMaskCanvas() {
