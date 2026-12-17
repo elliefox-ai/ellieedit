@@ -354,11 +354,11 @@ export async function openTagPicker({ path, bank, root, names, current,
     'box-shadow:0 -10px 30px rgba(0,0,0,.6);';
   const title = document.createElement('div');
   title.textContent = `🏷 Work tags — ${String(path).split('/').pop()}`;
-  title.style.cssText = 'font-size:15px;font-weight:600;margin-bottom:4px;color:#e8e8f4;';
+  title.style.cssText = 'font-size:15px;font-weight:600;margin-bottom:4px;color:#e0e0f0;';
   const hint = document.createElement('div');
   hint.textContent = 'Tap a tag to add it to its queue; tap again to remove. ' +
     'T applies the last tag without opening this sheet.';
-  hint.style.cssText = 'font-size:12px;color:#9a9ab8;margin-bottom:12px;';
+  hint.style.cssText = 'font-size:12px;color:#8a8aaa;margin-bottom:12px;';
   const pickerRow = document.createElement('div');
   pickerRow.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
 
@@ -375,7 +375,7 @@ export async function openTagPicker({ path, bank, root, names, current,
       b.style.cssText = 'min-height:48px;min-width:48px;font-size:14px;cursor:pointer;' +
         'border-radius:10px;padding:8px 14px;' + (on
           ? 'background:#5b4a8a;border:1px solid #9a7adf;color:#fff;'
-          : 'background:#22223a;border:1px solid #4a4a6c;color:#d4d4e0;');
+          : 'background:#22223a;border:1px solid #4a4a6c;color:#e0e0f0;');
       b.addEventListener('click', async () => {
         const plan = togglePlan([...have], name);
         try {
@@ -410,7 +410,7 @@ export async function openTagPicker({ path, bank, root, names, current,
   input.placeholder = 'New tag… (e.g. Faces)';
   input.maxLength = 40;
   input.style.cssText = 'flex:1;min-height:48px;font-size:16px;background:#22223a;' +
-    'color:#e8e8f4;border:1px solid #4a4a6c;border-radius:10px;padding:8px 12px;box-sizing:border-box;';
+    'color:#e0e0f0;border:1px solid #4a4a6c;border-radius:10px;padding:8px 12px;box-sizing:border-box;';
   const addBtn = document.createElement('button');
   addBtn.type = 'button';
   addBtn.textContent = '＋ Create + tag';
@@ -441,7 +441,7 @@ export async function openTagPicker({ path, bank, root, names, current,
   // last tag AND advances to the next image (succession tagging).
   const stickyRow = document.createElement('label');
   stickyRow.style.cssText = 'display:flex;align-items:center;gap:10px;min-height:48px;' +
-    'font-size:13px;color:#d4d4e0;cursor:pointer;margin-top:6px;';
+    'font-size:13px;color:#e0e0f0;cursor:pointer;margin-top:6px;';
   const stickyBox = document.createElement('input');
   stickyBox.type = 'checkbox';
   stickyBox.checked = getSticky();
@@ -485,7 +485,7 @@ export function renderQueuePanel(host, { onChanged } = {}) {
   head.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;';
   const title = document.createElement('b');
   title.textContent = '🏷 Work queues';
-  title.style.cssText = 'font-size:14px;color:#e8e8f4;';
+  title.style.cssText = 'font-size:14px;color:#e0e0f0;';
   const sub = document.createElement('span');
   sub.textContent = 'every tagged image, all folders & banks';
   sub.style.cssText = 'font-size:12px;color:#8a8aaa;';
@@ -515,7 +515,7 @@ export function renderQueuePanel(host, { onChanged } = {}) {
       b.style.cssText = 'min-height:48px;font-size:14px;cursor:pointer;border-radius:10px;' +
         'padding:8px 14px;' + (on
           ? 'background:#5b4a8a;border:1px solid #9a7adf;color:#fff;'
-          : 'background:#22223a;border:1px solid #4a4a6c;color:#d4d4e0;');
+          : 'background:#22223a;border:1px solid #4a4a6c;color:#e0e0f0;');
       // W-5 (UX audit 2026-12-17): chip taps repaint locally and refetch
       // only the selected queue's items — never the whole queues list.
       b.addEventListener('click', () => { selected = q.tag; paintChips(); renderItems(); });
@@ -567,7 +567,7 @@ export function renderQueuePanel(host, { onChanged } = {}) {
       meta.style.cssText = 'flex:1;min-width:160px;';
       const nm = document.createElement('div');
       nm.textContent = item.name + (item.exists ? '' : ' · missing file');
-      nm.style.cssText = 'font-size:13px;color:#e8e8f4;word-break:break-all;';
+      nm.style.cssText = 'font-size:13px;color:#e0e0f0;word-break:break-all;';
       const where = document.createElement('div');
       const rootLabel = item.root === 'gallery'
         ? (item.bank_label || 'Gallery') : item.root;
@@ -704,11 +704,11 @@ export function askQueueCompletion(ctx, { savedLabel } = {}) {
       'width:min(100vw,560px);max-height:88dvh;overflow-y:auto;box-sizing:border-box;';
     const title = document.createElement('div');
     title.textContent = `🏷 ${ctx.tag} queue — done with ${ctx.name || 'this image'}?`;
-    title.style.cssText = 'font-size:15px;font-weight:600;color:#e8e8f4;margin-bottom:4px;';
+    title.style.cssText = 'font-size:15px;font-weight:600;color:#e0e0f0;margin-bottom:4px;';
     const sub = document.createElement('div');
     sub.textContent = (savedLabel ? `Saved ${savedLabel}. ` : '') +
       `Choosing a destination clears it from the ${ctx.tag} queue.`;
-    sub.style.cssText = 'font-size:12px;color:#9a9ab8;margin-bottom:12px;';
+    sub.style.cssText = 'font-size:12px;color:#8a8aaa;margin-bottom:12px;';
     sheet.append(title, sub);
 
     let destination = ['clear', 'promote', 'set'].includes(lastDest)
@@ -723,7 +723,7 @@ export function askQueueCompletion(ctx, { savedLabel } = {}) {
         b.style.cssText = 'min-height:52px;font-size:14px;text-align:left;cursor:pointer;' +
           'border-radius:10px;padding:10px 14px;' + (on
             ? 'background:#5b4a8a;border:1px solid #9a7adf;color:#fff;'
-            : 'background:#22223a;border:1px solid #4a4a6c;color:#d4d4e0;');
+            : 'background:#22223a;border:1px solid #4a4a6c;color:#e0e0f0;');
       }
       promoteRow.style.display = destination === 'clear' ? 'none' : 'flex';
       setRow.style.display = destination === 'set' ? 'flex' : 'none';
@@ -745,7 +745,7 @@ export function askQueueCompletion(ctx, { savedLabel } = {}) {
     promoteRow.style.cssText = 'display:none;gap:8px;margin-top:12px;align-items:center;';
     const promoteLabel = document.createElement('span');
     promoteLabel.textContent = 'Library tag:';
-    promoteLabel.style.cssText = 'font-size:13px;color:#d4d4e0;flex:none;';
+    promoteLabel.style.cssText = 'font-size:13px;color:#e0e0f0;flex:none;';
     const promoteInput = document.createElement('input');
     promoteInput.placeholder = 'tag/project (blank = derive)';
     promoteInput.value = (() => {
@@ -753,7 +753,7 @@ export function askQueueCompletion(ctx, { savedLabel } = {}) {
       catch { return ''; }
     })();
     promoteInput.style.cssText = 'flex:1;min-height:48px;font-size:16px;background:#22223a;' +
-      'color:#e8e8f4;border:1px solid #4a4a6c;border-radius:10px;padding:8px 12px;box-sizing:border-box;';
+      'color:#e0e0f0;border:1px solid #4a4a6c;border-radius:10px;padding:8px 12px;box-sizing:border-box;';
     promoteRow.append(promoteLabel, promoteInput);
     sheet.appendChild(promoteRow);
 
@@ -761,7 +761,7 @@ export function askQueueCompletion(ctx, { savedLabel } = {}) {
     setRow.style.cssText = 'display:none;gap:8px;margin-top:12px;flex-wrap:wrap;';
     const setSel = document.createElement('select');
     setSel.style.cssText = 'flex:1;min-height:48px;font-size:15px;background:#22223a;' +
-      'color:#e8e8f4;border:1px solid #4a4a6c;border-radius:10px;padding:8px;';
+      'color:#e0e0f0;border:1px solid #4a4a6c;border-radius:10px;padding:8px;';
     const noneOpt = document.createElement('option');
     noneOpt.value = ''; noneOpt.textContent = '— pick a set —';
     setSel.appendChild(noneOpt);
@@ -776,13 +776,13 @@ export function askQueueCompletion(ctx, { savedLabel } = {}) {
     const setName = document.createElement('input');
     setName.placeholder = 'or new set name…';
     setName.style.cssText = 'flex:1;min-height:48px;font-size:16px;background:#22223a;' +
-      'color:#e8e8f4;border:1px solid #4a4a6c;border-radius:10px;padding:8px 12px;box-sizing:border-box;';
+      'color:#e0e0f0;border:1px solid #4a4a6c;border-radius:10px;padding:8px 12px;box-sizing:border-box;';
     setRow.append(setSel, setName);
     sheet.appendChild(setRow);
 
     const nextRow = document.createElement('label');
     nextRow.style.cssText = 'display:flex;align-items:center;gap:10px;min-height:48px;' +
-      'font-size:13px;color:#d4d4e0;cursor:pointer;';
+      'font-size:13px;color:#e0e0f0;cursor:pointer;';
     const nextBox = document.createElement('input');
     nextBox.type = 'checkbox'; nextBox.checked = true;
     nextBox.style.cssText = 'width:22px;height:22px;';

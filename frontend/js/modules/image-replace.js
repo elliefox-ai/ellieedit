@@ -37,14 +37,14 @@ function ensureStyle() {
       color: #e0e0f0; padding: 18px; width: min(480px, 92vw); max-height: 88vh;
       overflow: auto; display: flex; flex-direction: column; gap: 12px; }
     .ee-replace-sheet h2 { font-size: 15px; margin: 0; }
-    .ee-replace-sheet .sub { color: #8a8ab0; font-size: 12px; }
+    .ee-replace-sheet .sub { color: #8a8aaa; font-size: 12px; }
     .ee-replace-paste { border: 1px dashed #4a4a6a; border-radius: 8px; padding: 14px;
-      text-align: center; color: #8a8ab0; font-size: 13px; cursor: pointer; outline: none; }
+      text-align: center; color: #8a8aaa; font-size: 13px; cursor: pointer; outline: none; }
     .ee-replace-paste:focus { border-color: #7a7ab0; color: #e0e0f0; }
     .ee-replace-preview { display: none; flex-direction: column; gap: 6px; }
     .ee-replace-preview img { max-width: 100%; max-height: 220px; object-fit: contain;
       border-radius: 6px; background: #0e0e1a; }
-    .ee-replace-preview .fname { font-size: 12px; color: #8a8ab0; word-break: break-all; }
+    .ee-replace-preview .fname { font-size: 12px; color: #8a8aaa; word-break: break-all; }
     .ee-replace-err { display: none; color: #ff9a9a; font-size: 13px; }
     .ee-replace-actions { display: flex; gap: 10px; justify-content: flex-end; }`;
   document.head.appendChild(st);

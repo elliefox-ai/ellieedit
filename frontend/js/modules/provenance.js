@@ -27,19 +27,19 @@ function ensureStyle() {
   st.textContent = `
     .ee-prov { border-top: 1px solid #2a2a44; margin-top: 6px; padding-top: 8px;
       display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: #e0e0f0; }
-    .ee-prov .settings { color: #8a8ab0; font-size: 12px; }
-    .ee-prov .label { color: #8a8ab0; font-size: 12px; }
+    .ee-prov .settings { color: #8a8aaa; font-size: 12px; }
+    .ee-prov .label { color: #8a8aaa; font-size: 12px; }
     .ee-prov .ptext { white-space: pre-wrap; word-break: break-word; line-height: 1.45; }
     .ee-prov .ptext.clamped { max-height: 4.5em; overflow: hidden; }
-    .ee-prov .quiet { color: #8a8ab0; font-size: 12px; }
+    .ee-prov .quiet { color: #8a8aaa; font-size: 12px; }
     .ee-prov .linkbtn { background: none; border: none; color: #7a7ab0; cursor: pointer;
       font-size: 12px; padding: 0; text-decoration: underline; }
     .ee-provsearch { display: flex; flex-direction: column; gap: 6px;
       padding: 8px 16px; background: #12121f; border-bottom: 1px solid #2a2a44; }
-    .ee-provsearch input { background: #22223a; color: #d4d4e0; border: 1px solid #4a4a6c;
+    .ee-provsearch input { background: #22223a; color: #e0e0f0; border: 1px solid #4a4a6c;
       border-radius: 4px; padding: 6px 10px; font-size: 13px; width: 100%; box-sizing: border-box; }
-    .ee-provsearch .status { color: #8a8ab0; font-size: 11px; }
-    .ee-provsearch .refreshbtn { background: #22223a; color: #d4d4e0; border: 1px solid #4a4a6c;
+    .ee-provsearch .status { color: #8a8aaa; font-size: 11px; }
+    .ee-provsearch .refreshbtn { background: #22223a; color: #e0e0f0; border: 1px solid #4a4a6c;
       border-radius: 4px; padding: 4px 10px; font-size: 12px; cursor: pointer; align-self: flex-start; }
     .ee-provsearch .refreshbtn:disabled { opacity: 0.5; cursor: default; }
     .ee-provsearch .results { display: flex; flex-direction: column; gap: 4px; max-height: 260px; overflow-y: auto; }
@@ -50,13 +50,13 @@ function ensureStyle() {
     .ee-provsearch .row .txt { min-width: 0; flex: 1; }
     .ee-provsearch .row .prompt { font-size: 12px; color: #e0e0f0; white-space: nowrap;
       overflow: hidden; text-overflow: ellipsis; }
-    .ee-provsearch .row .meta { font-size: 11px; color: #8a8ab0; white-space: nowrap;
+    .ee-provsearch .row .meta { font-size: 11px; color: #8a8aaa; white-space: nowrap;
       overflow: hidden; text-overflow: ellipsis; }
     .ee-provsearch .row .bank { font-size: 10px; color: #6c6c8e; border: 1px solid #4a4a6c;
       border-radius: 8px; padding: 1px 6px; flex: none; }
     /* Mobile (2026-12-08): the results toggle is mobile-only — hidden
        above 900px, so desktop never sees it and never collapses. */
-    .ee-provsearch .restoggle { display: none; background: #22223a; color: #d4d4e0;
+    .ee-provsearch .restoggle { display: none; background: #22223a; color: #e0e0f0;
       border: 1px solid #4a4a6c; border-radius: 4px; padding: 4px 10px;
       font-size: 12px; cursor: pointer; align-self: flex-start; }
     @media (max-width: 900px) {

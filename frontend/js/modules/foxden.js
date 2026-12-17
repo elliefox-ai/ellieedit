@@ -167,7 +167,7 @@ export function mountFoxden(panel, jobbar) {
       // clamps to ±5 and moves the thumb to the mapped position.
       const nu = document.createElement('input');
       nu.type = 'number'; nu.min = '-5'; nu.max = '5'; nu.step = '0.01'; nu.value = strength;
-      nu.style.cssText = 'width:64px;background:#161628;border:1px solid #4a4a6c;color:#d8d8ee;border-radius:4px;padding:3px 5px;font-size:12px;';
+      nu.style.cssText = 'width:64px;background:#161628;border:1px solid #4a4a6c;color:#e0e0f0;border-radius:4px;padding:3px 5px;font-size:12px;';
       rg.addEventListener('input', () => {
         const v = sliderPosToValue(parseFloat(rg.value)); pins.setStrength(n, v);
         val.textContent = v.toFixed(2); nu.value = v.toFixed(2);

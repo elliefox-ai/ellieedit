@@ -1,0 +1,50 @@
+/* EllieEdit design tokens (2026-12-17) — the shared vocabulary.
+ *
+ * Linked from index.html BEFORE any module styles load. New code uses
+ * these custom properties instead of raw hex; existing modules adopt
+ * opportunistically. Rolled back by deleting the link + this file.
+ *
+ * ELEVATION SCALE (panel backgrounds — intentional, not drift):
+ *   --ee-page    #0f0f1a   app background (body)
+ *   --ee-panel   #12121f   standard panel/drawer surface
+ *   --ee-subtle  #161628   slightly-raised band inside a panel
+ *   --ee-raised  #1a1a2e   raised surface (cards, list rows)
+ *   --ee-input   #1d1d33   input/select/chip fill
+ *   --ee-chip    #22223a   chip/button fill, pressed surfaces
+ */
+:root {
+  /* surfaces (elevation, light to dark) */
+  --ee-page: #0f0f1a;
+  --ee-panel: #12121f;
+  --ee-subtle: #161628;
+  --ee-raised: #1a1a2e;
+  --ee-input: #1d1d33;
+  --ee-chip: #22223a;
+
+  /* borders */
+  --ee-border: #4a4a6c;
+  --ee-border-strong: #2a2a44;
+
+  /* text */
+  --ee-text: #e0e0f0;
+  --ee-muted: #8a8aaa;      /* default muted */
+  --ee-muted-bright: #b0b0d0; /* dashboard/summary muted — keep distinct */
+
+  /* accents */
+  --ee-accent: #b39ae0;
+  --ee-accent-fill: #5b4a8a;
+  --ee-accent-fill-border: #7a6aaa;
+  --ee-amber: #e8b84d;
+  --ee-green: #7de08a;
+  --ee-red: #e87a7a;
+}
+
+/* Shared control states: every button/select/input in every module
+   inherits an indication without per-module CSS (audit QW, 2026-12-17). */
+button:focus-visible, select:focus-visible, input:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--ee-accent); outline-offset: 2px;
+}
+button:disabled, select:disabled, input:disabled {
+  opacity: 0.45; cursor: not-allowed;
+}

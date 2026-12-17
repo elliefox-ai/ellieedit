@@ -20,19 +20,19 @@ function ensureStyle() {
   st.textContent = `
     .ee-prompt { border-top: 1px solid #2a2a44; margin-top: 6px; padding-top: 8px;
       display: flex; flex-direction: column; gap: 8px; font-size: 13px; color: #e0e0f0; }
-    .ee-prompt .settings { color: #8a8ab0; font-size: 12px; overflow-wrap: anywhere; }
-    .ee-prompt .label { color: #8a8ab0; font-size: 12px; }
+    .ee-prompt .settings { color: #8a8aaa; font-size: 12px; overflow-wrap: anywhere; }
+    .ee-prompt .label { color: #8a8aaa; font-size: 12px; }
     .ee-prompt .ptext { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; line-height: 1.45; }
     .ee-prompt .ptext.clamped { max-height: 4.5em; overflow: hidden; }
     .ee-prompt .negtext { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; line-height: 1.45;
       font-size: 12px; color: #b9b9d9; }
     .ee-prompt .negtext.clamped { max-height: 3em; overflow: hidden; }
     .ee-prompt .actions { display: flex; gap: 10px; align-items: center; }
-    .ee-prompt .status { color: #8a8ab0; font-size: 12px; }
-    .ee-prompt .quiet { color: #8a8ab0; font-size: 12px; }
+    .ee-prompt .status { color: #8a8aaa; font-size: 12px; }
+    .ee-prompt .quiet { color: #8a8aaa; font-size: 12px; }
     .ee-prompt .phead { display: flex; gap: 10px; align-items: center; }
     .ee-prompt .psummary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
-      white-space: nowrap; color: #8a8ab0; font-size: 12px; }
+      white-space: nowrap; color: #8a8aaa; font-size: 12px; }
     .ee-prompt .pbody { display: flex; flex-direction: column; gap: 8px; }
     .ee-prompt .linkbtn { background: none; border: none; color: #7a7ab0; cursor: pointer;
       font-size: 12px; padding: 0; text-decoration: underline; }`;

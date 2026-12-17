@@ -36,7 +36,7 @@ function panelHTML() {
     label { font-size: 11px; color: #8a8aaa; display: flex; align-items: center; gap: 6px; }
     input[type="range"] { width: 100px; accent-color: #7a6aaa; }
     input[type="text"], input[type="number"], select {
-      background: #22223a; color: #d4d4e0; border: 1px solid #4a4a6c;
+      background: #22223a; color: #e0e0f0; border: 1px solid #4a4a6c;
       border-radius: 4px; padding: 4px 8px; font-size: 12px;
     }
     .val { font-size: 11px; color: #6c6c8e; min-width: 28px; text-align: right; }
@@ -87,7 +87,7 @@ function panelHTML() {
     /* Kept gens live in the media row (2026-11-16, was the layers row):
        right-aligned, no extra bar, no canvas-height cost — and they hide
        with the media drawer. */
-    .fc-zoom { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:#9a9ab8; }
+    .fc-zoom { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:#8a8aaa; }
     .fc-zoom input[type=range] { width: 90px; }
     .fc-zoom .val { min-width: 34px; font-family: monospace; }
     .fc-gens { display: none; margin-left: auto; max-width: 45%; gap: 4px; padding: 2px 6px; background: #12121f; border: 1px solid #2a2a44; border-radius: 8px; overflow-x: auto; align-items: center; }
@@ -95,12 +95,12 @@ function panelHTML() {
     .gen-thumb { position: relative; flex-shrink: 0; border: 2px solid transparent; border-radius: 4px; overflow: hidden; cursor: pointer; }
     .gen-thumb.current { border-color: #7de08a; }
     .gen-thumb canvas { display: block; height: 48px; width: auto; }
-    .gen-del { position: absolute; top: 1px; right: 1px; width: 14px; height: 14px; background: rgba(0,0,0,0.75); color: #d4d4e0; border: none; border-radius: 50%; font-size: 11px; line-height: 12px; text-align: center; cursor: pointer; padding: 0; }
+    .gen-del { position: absolute; top: 1px; right: 1px; width: 14px; height: 14px; background: rgba(0,0,0,0.75); color: #e0e0f0; border: none; border-radius: 50%; font-size: 11px; line-height: 12px; text-align: center; cursor: pointer; padding: 0; }
     .thumb { position: relative; border-radius: 4px; overflow: hidden; border: 2px solid transparent; cursor: pointer; flex-shrink: 0; }
     .thumb img { display: block; height: 56px; width: auto; }
-    .thumb .label { position: absolute; bottom: 2px; left: 2px; background: rgba(0,0,0,0.75); color: #d4d4e0; font-size: 10px; padding: 1px 5px; border-radius: 2px; font-family: monospace; }
+    .thumb .label { position: absolute; bottom: 2px; left: 2px; background: rgba(0,0,0,0.75); color: #e0e0f0; font-size: 10px; padding: 1px 5px; border-radius: 2px; font-family: monospace; }
     .thumb.current { border-color: #7a6aaa; }
-    .thumb-del { position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; background: rgba(0,0,0,0.75); color: #d4d4e0; border: none; border-radius: 50%; font-size: 13px; line-height: 14px; text-align: center; cursor: pointer; opacity: 0; transition: opacity .15s; padding: 0; }
+    .thumb-del { position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; background: rgba(0,0,0,0.75); color: #e0e0f0; border: none; border-radius: 50%; font-size: 13px; line-height: 14px; text-align: center; cursor: pointer; opacity: 0; transition: opacity .15s; padding: 0; }
     .thumb:hover .thumb-del { opacity: 1; }
     .thumb-del:hover { background: rgba(200,60,60,0.85); }
     /* Dupe→Meld save-back bar (2026-10-08g): visible only while a meld
@@ -141,7 +141,7 @@ function panelHTML() {
     .fc-queue .qitem { width:64px; cursor:pointer; text-align:center; }
     .fc-queue .qitem img { width:64px; height:48px; object-fit:cover; border-radius:4px; border:2px solid transparent; display:block; }
     .fc-queue .qitem:hover img { border-color:#7a6aaa; }
-    .fc-queue .qitem .nm { font-size:9px; color:#9a9ab8; font-family:monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .fc-queue .qitem .nm { font-size:9px; color:#8a8aaa; font-family:monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .fc-queue .qrefresh { align-self:flex-end; }
     [data-id="queue-banner"] .wt-queuebanner { margin: 8px 20px 0; }
   </style>

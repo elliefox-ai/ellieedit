@@ -41,13 +41,13 @@ function panelHTML() {
   return `
   <style>
     .st-root { height: 100%; display: flex; flex-direction: column; min-height: 0; background: #0f0f1a; }
-    .st-root button { font: inherit; color: #d4d4e0; background: #1d1d33; border: 1px solid #4a4a6c;
+    .st-root button { font: inherit; color: #e0e0f0; background: #1d1d33; border: 1px solid #4a4a6c;
       border-radius: 6px; padding: 8px 14px; cursor: pointer; min-height: 36px; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
     .st-root button:hover:not(:disabled) { background: #4a4a6c; }
     .st-root button.primary { background: #5b4a8a; border-color: #7a6aaa; color: #fff; }
     .st-root button:disabled { opacity: .4; cursor: default; }
     .st-root label { font-size: 11px; color: #8a8aaa; text-transform: uppercase; letter-spacing: .06em; display: block; margin: 10px 0 4px; }
-    .st-root input, .st-root textarea, .st-root select { font: inherit; background: #161628; color: #d4d4e0;
+    .st-root input, .st-root textarea, .st-root select { font: inherit; background: #161628; color: #e0e0f0;
       border: 1px solid #4a4a6c; border-radius: 6px; padding: 8px; width: 100%; box-sizing: border-box; }
     .st-root textarea { resize: vertical; }
     [data-id="queue-banner"] .wt-queuebanner { margin: 8px 14px 0; }
@@ -58,7 +58,7 @@ function panelHTML() {
       border-radius: 20px; padding: 4px 12px 4px 6px; font-size: 12px; color: #8a8aaa; max-width: 40vw; min-width: 0; overflow: hidden; }
     .st-provchip .dot { width: 22px; height: 22px; border-radius: 50%; flex: 0 0 auto;
       background: linear-gradient(135deg,#5b4a8a,#b39ae0); display: grid; place-items: center; font-size: 12px; }
-    .st-provchip b { color: #d4d4e0; font-weight: 500; }
+    .st-provchip b { color: #e0e0f0; font-weight: 500; }
     .st-provchain { color: #6c6c8e; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .st-head .spacer { flex: 1; }
     .st-main { flex: 1; display: flex; min-height: 0; }
@@ -115,7 +115,7 @@ function panelHTML() {
     .st-lsec-h { display: flex; align-items: center; gap: 8px; padding: 9px 12px; cursor: pointer;
       font-size: 11px; letter-spacing: .1em; color: #8a8aaa; user-select: none; }
     .st-lsec-h .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
-    .st-lsec-h .n { color: #d8d8ee; }
+    .st-lsec-h .n { color: #e0e0f0; }
     .st-lsec-b { display: none; border-top: 1px solid #1c1c30; max-height: 40vh; overflow-y: auto; }
     .st-lsec.open .st-lsec-b { display: block; }
     .st-lrow { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 12px; border-bottom: 1px solid #1c1c30;
@@ -146,7 +146,7 @@ function panelHTML() {
     .st-lsubs button { background: none; border: 1px solid #4a4a6c; color: #8a8aaa; border-radius: 14px;
       font-size: 11px; padding: 4px 10px; min-height: 30px; cursor: pointer; }
     .st-lsubs button.on { background: #b39ae033; color: #e6dbff; border-color: #b39ae0; }
-    .st-lq { width: 100%; box-sizing: border-box; background: #12121f; border: 1px solid #2a2a44; color: #d8d8ee;
+    .st-lq { width: 100%; box-sizing: border-box; background: #12121f; border: 1px solid #2a2a44; color: #e0e0f0;
       border-radius: 8px; padding: 9px 12px; font-size: 16px; }
     .st-lwarn { font-size: 11px; padding: 6px 10px; border-radius: 6px; }
     .st-lwarn.amber { color: #e8b84d; background: #2a2410; }
@@ -229,7 +229,7 @@ function panelHTML() {
     .st-pips { display: flex; align-items: center; gap: 10px; border: 1px solid #4a4a6c; border-radius: 8px;
       background: #161628; padding: 8px 12px; min-height: 52px; touch-action: none; cursor: ns-resize;
       user-select: none; -webkit-user-select: none; }
-    .st-pips .st-rock-val { font-size: 22px; color: #d4d4e0; line-height: 1; }
+    .st-pips .st-rock-val { font-size: 22px; color: #e0e0f0; line-height: 1; }
     .st-pips .st-rock-val b { font-weight: 600; }
     .st-pips .st-rock-of { font-size: 12px; color: #6c6c8e; }
     .st-pips .st-rock-hint { font-size: 11px; color: #6c6c8e; margin-left: auto; }
@@ -241,7 +241,7 @@ function panelHTML() {
     .st-provtable td { padding: 7px 6px; border-bottom: 1px solid #2a2a44; vertical-align: top; }
     .st-provtable td:first-child { color: #8a8aaa; font-size: 11px; text-transform: uppercase;
       letter-spacing: .05em; width: 38%; padding-top: 9px; }
-    .st-provtable td b { color: #d4d4e0; font-weight: 500; }
+    .st-provtable td b { color: #e0e0f0; font-weight: 500; }
     .st-provtable .mono { font-family: ui-monospace, monospace; color: #b39ae0; font-size: 12px; }
     .st-parentchain { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
     .st-parentchain .node { display: flex; align-items: center; gap: 8px; background: #161628;
@@ -339,7 +339,7 @@ function panelHTML() {
     .st-histrow.cur { background: #1d1d33; border-radius: 6px; }
     .st-histrow img { width: 64px; height: 64px; object-fit: cover; border-radius: 6px; flex: 0 0 auto; }
     .st-histrow .meta { flex: 1; min-width: 0; }
-    .st-histrow .nm { font-size: 13px; color: #d8d8ee; overflow-wrap: anywhere; }
+    .st-histrow .nm { font-size: 13px; color: #e0e0f0; overflow-wrap: anywhere; }
     .st-histrow .sub { font-size: 11px; color: #6c6c8e; }
     .st-histrow .mark { font-size: 11px; color: #b39ae0; letter-spacing: .08em; }
     .st-histrow button { min-height: 44px; min-width: 44px; }
@@ -347,7 +347,7 @@ function panelHTML() {
     .st-lovsec.act { color: #7ee0a0; } .st-lovsec.pau { color: #e8b84d; }
     .st-lovrow { padding: 10px 0; border-bottom: 1px solid #1c1c30; }
     .st-lovrow:last-child { border-bottom: 0; }
-    .st-lovrow .fn { font-size: 13px; color: #d8d8ee; overflow-wrap: anywhere; }
+    .st-lovrow .fn { font-size: 13px; color: #e0e0f0; overflow-wrap: anywhere; }
     .st-lovrow .fp { font-size: 11px; color: #6c6c8e; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
     .st-lovrow .ctl { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
     /* st-root input sets width:100% at (0,2,1) — these need equal-or-higher
@@ -362,7 +362,7 @@ function panelHTML() {
       font-size: 12px; min-width: 38px; min-height: 40px; cursor: pointer; }
     .st-toast { position: fixed; top: 18px; left: 50%; transform: translate(-50%, -140%); z-index: 99;
       background: rgba(22,22,40,.95); border: 1px solid #b39ae0; border-radius: 10px; padding: 10px 18px;
-      font-size: 13px; color: #d4d4e0; display: flex; align-items: center; gap: 10px;
+      font-size: 13px; color: #e0e0f0; display: flex; align-items: center; gap: 10px;
       box-shadow: 0 6px 24px rgba(0,0,0,.6); transition: transform .3s ease; }
     .st-toast.show { transform: translate(-50%, 0); }
     .st-toast .tick { width: 20px; height: 20px; border-radius: 50%; background: #7de08a; color: #0f0f1a;
@@ -1621,7 +1621,7 @@ export function mountStudio(panel, jobbar) {
     const msg = `This image carries: ${found.join(', ')}.
 Uncheck any that are addressed; the save keeps the rest.`;
     const body = document.createElement('div');
-    body.style.cssText = 'display:flex;flex-direction:column;gap:8px;font-size:13px;color:#e8e8f4;';
+    body.style.cssText = 'display:flex;flex-direction:column;gap:8px;font-size:13px;color:#e0e0f0;';
     const note = document.createElement('div');
     note.textContent = msg;
     body.appendChild(note);

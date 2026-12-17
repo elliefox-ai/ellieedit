@@ -49,7 +49,7 @@ ${SIMILAR_CSS}
     /* Breadcrumb folder navigation (2026-10-09e) */
     .gal-crumbs { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
     .gal-crumbs .crumb {
-      background: transparent; border: none; color: #8a8ab0; font-size: 12px;
+      background: transparent; border: none; color: #8a8aaa; font-size: 12px;
       padding: 6px 6px; min-height: 32px; cursor: pointer; border-radius: 4px;
     }
     .gal-crumbs .crumb:hover { color: #e0e0f0; background: #22223a; }
@@ -59,7 +59,7 @@ ${SIMILAR_CSS}
        current folder, under the crumbs. */
     .gal-bookmarks { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
     .gal-bookmarks .bmark {
-      background: transparent; border: 1px solid #4a4a6c; color: #8a8ab0; font-size: 12px;
+      background: transparent; border: 1px solid #4a4a6c; color: #8a8aaa; font-size: 12px;
       padding: 4px 8px; min-height: 32px; cursor: pointer; border-radius: 4px;
     }
     .gal-bookmarks .bmark:hover { color: #e0e0f0; background: #22223a; }
@@ -67,13 +67,13 @@ ${SIMILAR_CSS}
     .gal-bookmarks .bmark .bx { color: #6c6c8e; margin-left: 6px; }
     .gal-bookmarks .bmark .bx:hover { color: #e87a7a; }
     .gal-bookmarks .bmark-toggle {
-      background: transparent; border: none; color: #8a8ab0; font-size: 12px;
+      background: transparent; border: none; color: #8a8aaa; font-size: 12px;
       padding: 6px 6px; min-height: 32px; cursor: pointer; border-radius: 4px;
     }
     .gal-bookmarks .bmark-toggle:hover { color: #e0e0f0; background: #22223a; }
     .gal-bookmarks .bmark-toggle.on { color: #ffd479; }
     .gal-header select {
-      background: #22223a; color: #d4d4e0; border: 1px solid #4a4a6c;
+      background: #22223a; color: #e0e0f0; border: 1px solid #4a4a6c;
       border-radius: 4px; padding: 4px 8px; font-size: 12px; max-width: 220px;
     }
     .gal-status { font-size: 11px; color: #6c6c8e; flex: 1; }
@@ -198,12 +198,12 @@ ${SIMILAR_CSS}
       display: flex; flex-direction: column; gap: 10px; }
     .gal-movesheet-title { color: #e0e0f0; font-size: 14px; font-weight: 600; }
     .gal-movesheet-list { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; }
-    .gal-movesheet-list .mvdir { text-align: left; background: #22223a; color: #d4d4e0;
+    .gal-movesheet-list .mvdir { text-align: left; background: #22223a; color: #e0e0f0;
       border: 1px solid #4a4a6c; border-radius: 6px; padding: 8px 12px; min-height: 40px;
       font-size: 13px; cursor: pointer; }
     .gal-movesheet-list .mvdir:hover { border-color: #7a7aff; color: #fff; }
     .gal-movesheet-list .mvdir:disabled { opacity: 0.5; cursor: default; }
-    .gal-movesheet-list .mvdir .mvn { color: #8a8ab0; font-size: 11px; }
+    .gal-movesheet-list .mvdir .mvn { color: #8a8aaa; font-size: 11px; }
     .gal-viewer {
       display: none; position: absolute; inset: 0; background: rgba(8,8,16,0.96);
       z-index: 50; flex-direction: column; touch-action: none;
@@ -266,7 +266,7 @@ ${SIMILAR_CSS}
       .gal-header.show-ctl .gal-ctl { display: flex; flex-wrap: wrap; gap: 10px; }
       .gal-crumbs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
       /* Back-chip nav (2026-12-08c): replaces the crumb trail on mobile. */
-      .crumb-up { background: #22223a; border: 1px solid #4a4a6c; color: #d4d4e0;
+      .crumb-up { background: #22223a; border: 1px solid #4a4a6c; color: #e0e0f0;
         min-height: 44px; padding: 0 14px; border-radius: 6px; font-size: 14px;
         cursor: pointer; flex: none; max-width: 60vw; overflow: hidden;
         text-overflow: ellipsis; white-space: nowrap; }

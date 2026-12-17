@@ -9,22 +9,13 @@
 <link rel="apple-touch-icon" href="/icons/icon-192.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="stylesheet" href="/css/tokens.css">
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  /* Keyboard + disabled states (audit 2026-12-17): one global rule so
-     every button/select/input in every module inherits an indication
-     without per-module CSS. */
-  button:focus-visible, select:focus-visible, input:focus-visible,
-  [tabindex]:focus-visible {
-    outline: 2px solid #b39ae0; outline-offset: 2px;
-  }
-  button:disabled, select:disabled, input:disabled {
-    opacity: 0.45; cursor: not-allowed;
-  }
   html, body { height: 100%; }
   body {
     background: #0f0f1a;
-    color: #d4d4e0;
+    color: #e0e0f0;
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     display: flex;
     flex-direction: column;
@@ -84,7 +75,7 @@
   #jobbar .badge.ok { color: #7de08a; }
   /* Shared button style available to modules */
   .ee-btn {
-    background: #3a3a5c; color: #d4d4e0; border: 1px solid #4a4a6c;
+    background: #3a3a5c; color: #e0e0f0; border: 1px solid #4a4a6c;
     padding: 5px 12px; border-radius: 4px; cursor: pointer; font-size: 12px;
   }
   .ee-btn:hover:not(:disabled) { background: #4a4a6c; }

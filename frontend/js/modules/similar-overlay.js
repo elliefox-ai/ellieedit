@@ -61,7 +61,7 @@ export const SIMILAR_CSS = `
       .ss-similar-bar .seg-btn { padding:3px 10px; font-size:12px;
         cursor:pointer; color:#8a8aaa; user-select:none;
         min-height:44px; display:inline-flex; align-items:center; }
-      .ss-similar-bar .seg-btn.active { background:#2a2a44; color:#e8e8f4; }
+      .ss-similar-bar .seg-btn.active { background:#2a2a44; color:#e0e0f0; }
       .ss-cell .sim-badge { display:block; font-size:10px;
         color:#b0b0d0; padding:1px 4px; overflow:hidden;
         text-overflow:ellipsis; white-space:nowrap; }

@@ -23,7 +23,7 @@ function panelHTML() {
     .rv-header h1 { font-size: 17px; font-weight: 600; color: #e0e0f0; }
     .rv-header .subtitle { color: #6c6c8e; font-weight: 400; font-size: 12px; margin-left: 8px; }
     .rv-header select {
-      background: #22223a; color: #d4d4e0; border: 1px solid #4a4a6c;
+      background: #22223a; color: #e0e0f0; border: 1px solid #4a4a6c;
       border-radius: 4px; padding: 4px 8px; font-size: 12px; max-width: 220px;
     }
     .rv-status { font-size: 11px; color: #6c6c8e; flex: 1; }
@@ -106,7 +106,7 @@ function panelHTML() {
     .rv-results .rr-fig.champ .rr-label { color: #e8b84d; font-weight: 600; }
     .rv-results .rr-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
     input.rv-name-in {
-      background: #22223a; color: #d4d4e0; border: 1px solid #4a4a6c;
+      background: #22223a; color: #e0e0f0; border: 1px solid #4a4a6c;
       border-radius: 4px; padding: 4px 8px; font-size: 12px; width: 180px;
     }
     .rv-hint { font-size: 11px; color: #6c6c8e; }

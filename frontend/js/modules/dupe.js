@@ -98,7 +98,7 @@ ${SIMILAR_CSS}
                               text-align:center; padding:2px 0; }
       .ss-reject { background:#3a1d1d; border-color:#6a2f2f; color:#e87a7a; font-size:15px; }
       .ss-reject:hover:not(:disabled) { background:#5a2a2a; }
-      .ss-defer { background:#332c1a; border-color:#4a4a6c; color:#d4d4e0; font-size:15px; }
+      .ss-defer { background:#332c1a; border-color:#4a4a6c; color:#e0e0f0; font-size:15px; }
       .ss-defer:hover:not(:disabled) { background:#4a4230; }
       .ss-defer:disabled { opacity:.45; }
       .ss-odds { background:#262038; border-color:#4a3a6c; color:#b9a8e8; font-size:15px; }
@@ -243,7 +243,7 @@ ${SIMILAR_CSS}
       .ss-badge.committed { background:#1d3a25; color:#7de08a; }
       .ss-badge.saved { background:#1d3a25; color:#7de08a; }
       .ss-badge.save-fail { background:#3a1d1d; color:#e87a7a; }
-      .dupe-note { flex:1; min-width:160px; background:#0f0f1a; color:#d4d4e0;
+      .dupe-note { flex:1; min-width:160px; background:#0f0f1a; color:#e0e0f0;
                    border:1px solid #2a2a44; border-radius:4px; padding:5px 8px; font-size:12px; }
       /* iPad thumb-reach (2026-10-08p): bottom-bar controls ≥44px tall */
       .dupe-bottom .ee-btn { min-height:44px; }
@@ -290,7 +290,7 @@ ${SIMILAR_CSS}
                      text-overflow:ellipsis; white-space:nowrap; }
       .ss-zoom-reset-chip { position:absolute; left:8px; bottom:8px; z-index:7;
         min-height:44px; border-radius:10px; border:1px solid #4a4a6c;
-        background:rgba(29,29,51,0.92); color:#d4d4e0; cursor:pointer;
+        background:rgba(29,29,51,0.92); color:#e0e0f0; cursor:pointer;
         touch-action:manipulation; }
       /* zoom view filter (2026-10-08j re-scope) */
       .zoom-mode-btn.active { background:#5b4a8a; border-color:#7a6aaa; color:#fff; }
@@ -319,8 +319,8 @@ ${SIMILAR_CSS}
       .ss-row { display:flex; gap:10px; align-items:center; padding:6px 8px;
         border:1px solid transparent; border-radius:10px; cursor:pointer;
         background:transparent; }
-      .ss-row.kbd-focus { border-color:#d4d4e0; background:#1d1d33;
-        outline:2px solid #d4d4e0; }
+      .ss-row.kbd-focus { border-color:#e0e0f0; background:#1d1d33;
+        outline:2px solid #e0e0f0; }
       .ss-row img { width:110px; height:110px; object-fit:contain;
         border-radius:8px; background:#0c0c16; flex-shrink:0; }
       .ss-row .nm { font-size:11px; color:#8a8aaa; overflow:hidden;
@@ -349,7 +349,7 @@ ${SIMILAR_CSS}
         padding:8px 10px; border-top:1px solid #2a2a44; background:#14141f; }
       #ss-split-bar .split-chip { min-width:44px; min-height:44px;
         border-radius:10px; border:2px solid #2a2a44; background:#1d1d33;
-        color:#d4d4e0; font-weight:700; cursor:pointer; }
+        color:#e0e0f0; font-weight:700; cursor:pointer; }
       #ss-split-bar .split-chip.active { color:#14141f; }
       #ss-split-bar .note { font-size:11px; color:#8a8aaa; flex:1;
         min-width:180px; }
@@ -360,7 +360,7 @@ ${SIMILAR_CSS}
       /* twin loop (2026-10-08m): zoom badges — big CURRENT / PINNED #n
          overlays; the stage border goes amber while the pinned twin shows */
       .ss-zoom-badge { position:absolute; top:8px; left:8px; z-index:5;
-        background:rgba(15,15,26,0.85); color:#d4d4e0; font-size:12px;
+        background:rgba(15,15,26,0.85); color:#e0e0f0; font-size:12px;
         font-weight:700; letter-spacing:1px; padding:3px 10px;
         border-radius:8px; pointer-events:none; }
       .ss-zoom-badge.pin { background:rgba(58,42,10,0.9); color:#e8b84d;
@@ -379,24 +379,24 @@ ${SIMILAR_CSS}
       .ghost-chip.proposal { background:rgba(232,161,58,0.2); color:#e8b84d; }
       .seg { display:inline-flex; margin-left:6px; border:1px solid #2a2a44; border-radius:14px; overflow:hidden; }
       .seg-btn { padding:3px 10px; font-size:12px; cursor:pointer; color:#8a8aaa; user-select:none; }
-      .seg-btn.active { background:#2a2a44; color:#e8e8f4; }
+      .seg-btn.active { background:#2a2a44; color:#e0e0f0; }
       .dupe-day { margin:6px 0 10px; }
       .dupe-day > summary { cursor:pointer; padding:4px 8px; font-size:12px; color:#b8b8d0; }
       .ss-proposal { margin:6px 12px 0; padding:8px 10px; background:#2a220f55; border:1px solid #5a4620;
-        border-radius:8px; font-size:12px; color:#d4d4e0; flex-shrink:0; }
+        border-radius:8px; font-size:12px; color:#e0e0f0; flex-shrink:0; }
       .ss-proposal-pair { display:flex; gap:10px; margin:6px 0; }
       .ss-proposal figure { margin:0; flex:1 1 0; min-width:0; text-align:center; }
       .ss-proposal img { max-width:100%; max-height:150px; border-radius:6px; object-fit:contain; }
       .ss-proposal .ph { height:90px; display:flex; align-items:center; justify-content:center; color:#7a7a9a; }
-      .ss-proposal figcaption, .ss-proposal-hint { font-size:11px; color:#9a9ab8; overflow:hidden; text-overflow:ellipsis; }
+      .ss-proposal figcaption, .ss-proposal-hint { font-size:11px; color:#8a8aaa; overflow:hidden; text-overflow:ellipsis; }
       .kbd-legend { position:absolute; z-index:60; right:12px; top:46px;
                     background:#1d1d33; border:1px solid #4a4a6c; border-radius:10px;
-                    padding:10px 14px; font-size:12px; color:#d4d4e0;
+                    padding:10px 14px; font-size:12px; color:#e0e0f0;
                     display:flex; flex-direction:column; gap:4px;
                     box-shadow:0 8px 30px rgba(0,0,0,0.6); }
       .kbd-legend b { color:#e8b84d; margin-right:8px; font-weight:600; }
       .ss-kbd-pos { font-size:10px; color:#7a7a9a; }
-      .ss-cell.kbd-focus { border-color:#d4d4e0; outline:2px solid #d4d4e0; }
+      .ss-cell.kbd-focus { border-color:#e0e0f0; outline:2px solid #e0e0f0; }
       [data-kbd]::after { content:''; }
       @media (hover:hover) and (pointer:fine) {
         [data-kbd]::after { content:' (' attr(data-kbd) ')';
@@ -2134,7 +2134,7 @@ ${SIMILAR_CSS}
         for (const { m, cell } of thumbCells) {
           const v = verdictOf(m);
           cell.style.borderColor = VERDICT_BORDER[v] || '#33334d';
-          cell.style.outline = list[idx] === m ? '2px solid #d4d4e0'
+          cell.style.outline = list[idx] === m ? '2px solid #e0e0f0'
             : m === pinned ? '2px solid #e8b84d' : '';
           cell.style.opacity = v === 'rejected' || v === 'odds' ? '0.55' : '';
         }
@@ -2305,7 +2305,7 @@ ${SIMILAR_CSS}
           const d = document.createElement('span');
           const vv = verdictOf(mm);
           d.className = 'ss-dot' + (vv ? ` ${DRAFT_CLASSES[vv]}` : '');
-          if (i === idx) d.style.outline = '2px solid #d4d4e0';
+          if (i === idx) d.style.outline = '2px solid #e0e0f0';
           else if (mm === pinned) d.style.outline = '2px solid #e8b84d';  // ring on pinned
           else d.style.outline = '';
           d.title = mm.name;
