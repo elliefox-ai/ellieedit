@@ -1388,6 +1388,95 @@ def _separate_internal_edges(members: list[dict],
     return edges
 
 
+# ------------------------------------------- merge materialisation (#70)
+# The merged family's id is a hash of its member set, so existence of
+# that id is NOT a stable idempotency check: reconcile prunes a dead
+# member from the merged family in place (same id), the target or
+# proposal drifts, and the union recomputed on the next scan hashes
+# to a fresh id — minting a duplicate merged family every scan (the
+# re-mint ladder). Provenance is the stable key instead: the merged
+# family file records merged_from {proposal, family}, and its index
+# row now carries the same. apply_decisions looks the materialised
+# family up by provenance (index row, then exact id, then one lazy
+# scan of the family files for legacy rows) before it mints.
+# Duplicate ladder copies already on disk are never deleted here —
+# that stays an operator cleanup.
+
+def _index_row_from_family(fid: str, fam: dict,
+                           merged_from: dict | None = None) -> dict:
+    members = fam.get("members", [])
+    if not isinstance(members, list):
+        members = []
+    tiers = fam.get("tiers", [])
+    first = members[0] if members and isinstance(members[0], dict) else {}
+    row = {"id": fid, "size": len(members),
+           "tiers": list(tiers) if isinstance(tiers, list) else [],
+           "first_member": first.get("path", ""),
+           "authored": bool(fam.get("authored", False)),
+           "source": fam.get("source", SOURCE_V2),
+           "library_matches": fam.get(
+               "library_matches",
+               sum(1 for m in members
+                   if isinstance(m, dict) and m.get("library_match")))}
+    mf = merged_from if merged_from is not None else fam.get("merged_from")
+    if mf:
+        row["merged_from"] = mf
+    return row
+
+
+def _ensure_merged_index_row(idx: dict, fid: str, fam: dict,
+                             merged_from: dict) -> bool:
+    """Repair/backfill fid's index row so it carries merged_from:
+    append a row built from the family when absent, set merged_from
+    in place when missing/stale. Returns True when idx changed."""
+    for row in idx.get("families", []):
+        if row.get("id") == fid:
+            if row.get("merged_from") != merged_from:
+                row["merged_from"] = merged_from
+                return True
+            return False
+    idx.setdefault("families", []).append(
+        _index_row_from_family(fid, fam, merged_from))
+    return True
+
+
+def _scan_cache_add(cache: dict, fid: str, fam: dict, dupe_root: Path):
+    """Insert/refresh one family in the merged-candidate scan cache."""
+    members = fam.get("members", [])
+    if not isinstance(members, list):
+        members = []
+    abs_set = frozenset(
+        a for a in (_abs_of(m, dupe_root) for m in members
+                    if isinstance(m, dict)) if a)
+    cache["info"][fid] = {"id": fid, "size": len(members), "fam": fam}
+    if abs_set and fid not in cache["by_members"].setdefault(abs_set, []):
+        cache["by_members"][abs_set].append(fid)
+    mf = fam.get("merged_from")
+    if isinstance(mf, dict) and mf.get("proposal"):
+        ids = cache["by_proposal"].setdefault(mf["proposal"], [])
+        if fid not in ids:
+            ids.append(fid)
+
+
+def _scan_merged_candidates(families_dir: Path, dupe_root: Path) -> dict:
+    """One full scan of the family files, for legacy merged families
+    minted before index rows carried merged_from: candidates keyed by
+    merged_from.proposal and by exact absolute member set. Sorted
+    glob (determinism), unreadable files skipped, pending proposals
+    are not materialised families and never candidates."""
+    cache: dict = {"by_proposal": {}, "by_members": {}, "info": {}}
+    if not families_dir.is_dir():
+        return cache
+    for p in sorted(families_dir.glob("fam-*.json")):
+        try:
+            fam = json.loads(p.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(fam, dict) or fam.get("proposed_merge"):
+            continue
+        _scan_cache_add(cache, p.stem, fam, dupe_root)
+    return cache
+
 
 def apply_decisions(dupe_root: Path, dupe_data: Path, decisions: dict[str, str]) -> dict:
     """Materialise ruled proposals. decisions: {proposal_family_id: action}
@@ -1401,7 +1490,12 @@ def apply_decisions(dupe_root: Path, dupe_data: Path, decisions: dict[str, str])
     edges — an ordinary, resolved family of its own. Staging members
     with no credible internal match are NOT faked into a family:
     they land in ``separate_blocked`` with the reason. Idempotent:
-    an already-materialised family reports itself separated.
+    an already-materialised family reports itself separated. Merge is
+    idempotent by provenance, not by membership hash (#70, see the
+    merge-materialisation note above): an already-materialised merged
+    family reports itself in ``merged_map`` and is never re-minted,
+    however far membership has drifted since it landed. ``merged``
+    lists only families minted by this call.
 
     Returns, additively: ``merged_map`` {proposal_id: merged_family_id} and
     ``separated_map`` {proposal_id: new_family_id} so callers can report
@@ -1414,6 +1508,8 @@ def apply_decisions(dupe_root: Path, dupe_data: Path, decisions: dict[str, str])
     separate_blocked: dict[str, str] = {}
     dead_dropped = 0
     idx = None
+    idx_dirty = False
+    scan_cache = None                  # lazy, one per call (#70)
     for pid, action in decisions.items():
         if action == "separate":
             # Materialise IN PLACE (2026-12-12): the staging family
@@ -1483,6 +1579,7 @@ def apply_decisions(dupe_root: Path, dupe_data: Path, decisions: dict[str, str])
                    "authored": False, "source": SOURCE_V2,
                    "library_matches": fam["library_matches"]}
             _replace_index_row(idx, pid, [row])
+            idx_dirty = True
             separated_map[pid] = pid
             continue
         if action != "merge":
@@ -1507,9 +1604,6 @@ def apply_decisions(dupe_root: Path, dupe_data: Path, decisions: dict[str, str])
         # simply means no proposal edge.
         merged, edges, n_dead = _drop_dead_members(merged, edges, dupe_root)
         dead_dropped += n_dead
-        if len(merged) < 2 or not edges:
-            skipped.append(pid)
-            continue
         mi = next((k for k, m in enumerate(merged)
                    if m.get("path") == pm.get("matched_member")), None)
         pj = next((k for k, m in enumerate(merged)
@@ -1519,27 +1613,130 @@ def apply_decisions(dupe_root: Path, dupe_data: Path, decisions: dict[str, str])
                           "mode": "proposal", "distance": pm.get("distance")})
         abs_paths = [_abs_of(m, dupe_root) for m in merged]
         fid = _family_id(abs_paths)
-        path = families_dir / f"{fid}.json"
-        if path.exists():
-            skipped.append(pid)
-            continue
+        target_id = pm["family_id"]
+        merged_from = {"proposal": pid, "family": target_id}
         tiers = sorted(set(target.get("tiers", [])) | set(prop.get("tiers", [])))
-        fam = {"format": "dupe-analyzer.family", "version": 1, "id": fid,
-               "created": _now(), "root": str(dupe_root), "authored": False,
-               "source": SOURCE_V2, "engine_schema": SCHEMA_VERSION,
-               "library_matches": sum(1 for m in merged if m.get("library_match")),
-               "tiers": tiers, "members": merged, "edges": edges,
-               "merged_from": {"proposal": pid, "family": pm["family_id"]}}
-        path.write_text(json.dumps(fam, indent=1))
-        merged_map[pid] = fid
+
+        def _mint_family(new_id: str) -> dict:
+            fam = {"format": "dupe-analyzer.family", "version": 1,
+                   "id": new_id, "created": _now(), "root": str(dupe_root),
+                   "authored": False, "source": SOURCE_V2,
+                   "engine_schema": SCHEMA_VERSION,
+                   "library_matches": sum(
+                       1 for m in merged if m.get("library_match")),
+                   "tiers": tiers, "members": merged, "edges": edges,
+                   "merged_from": merged_from}
+            (families_dir / f"{new_id}.json").write_text(
+                json.dumps(fam, indent=1))
+            return fam
+
+        # Already-materialised check by provenance (#70), before any
+        # mint — and before the <2/no-edges skip, so a merged family
+        # that already landed reports success in merged_map even if
+        # the union recomputed today has degraded past minting.
+        # Membership-only evidence (b, exact-set in c) still requires
+        # a >=2 union: a lone surviving member matching some family
+        # is not a merged family. Proposal/target retirement is
+        # untouched either way; idempotency makes the re-fire harmless.
         if idx is None:
             idx = _read_index(dupe_data)
-        idx["families"].append({
-            "id": fid, "size": len(merged), "tiers": tiers,
-            "first_member": merged[0].get("path", ""), "authored": False,
-            "source": SOURCE_V2, "library_matches": fam["library_matches"]})
+        # (a) an index row already carries this proposal's merged_from
+        rows = [r for r in idx.get("families", [])
+                if isinstance(r.get("merged_from"), dict)
+                and r["merged_from"].get("proposal") == pid
+                and r.get("id") and r["id"] not in (pid, target_id)]
+        if rows:
+            def _row_rank(r):
+                size = r.get("size")
+                return (0 if (families_dir / f"{r['id']}.json").exists()
+                        else 1,
+                        -(size if isinstance(size, int) else 0), r["id"])
+            row = min(rows, key=_row_rank)
+            row_id = row["id"]
+            if (families_dir / f"{row_id}.json").exists():
+                if row.get("merged_from") != merged_from:
+                    row["merged_from"] = merged_from
+                    idx_dirty = True
+                if scan_cache is not None:
+                    try:
+                        fam = json.loads(
+                            (families_dir / f"{row_id}.json").read_text())
+                        if isinstance(fam, dict):
+                            _scan_cache_add(
+                                scan_cache, row_id,
+                                {**fam, "merged_from": merged_from},
+                                dupe_root)
+                    except (OSError, json.JSONDecodeError):
+                        pass
+                merged_map[pid] = row_id
+                continue
+            # Row survived, family file did not (crash mid-write):
+            # re-mint under the row's id, updating the row in place.
+            if len(merged) < 2 or not edges:
+                skipped.append(pid)
+                continue
+            fam = _mint_family(row_id)
+            row.update(_index_row_from_family(row_id, fam, merged_from))
+            idx_dirty = True
+            merged_map[pid] = row_id
+            done.append(row_id)
+            if scan_cache is not None:
+                _scan_cache_add(scan_cache, row_id, fam, dupe_root)
+            continue
+        # (b) the recomputed membership id's file exists (no drift):
+        # that file IS the materialised merged family; backfill its row.
+        if (len(merged) >= 2 and fid not in (pid, target_id)
+                and (families_dir / f"{fid}.json").exists()):
+            try:
+                fam = json.loads((families_dir / f"{fid}.json").read_text())
+                if not isinstance(fam, dict):
+                    raise ValueError("family")
+            except (OSError, json.JSONDecodeError, ValueError):
+                fam = {"members": merged, "tiers": tiers,
+                       "source": SOURCE_V2}
+            if _ensure_merged_index_row(idx, fid, fam, merged_from):
+                idx_dirty = True
+            if scan_cache is not None:
+                _scan_cache_add(scan_cache, fid,
+                                {**fam, "merged_from": merged_from},
+                                dupe_root)
+            merged_map[pid] = fid
+            continue
+        # (c) legacy: one lazy scan of the family files for a merged
+        # family whose index row predates merged_from (or never
+        # landed), matched by its own merged_from.proposal, or a
+        # family holding exactly this union's members. Deterministic
+        # best candidate: largest member count, tie-break sorted id.
+        # Ladder duplicates already on disk are left for the operator.
+        if scan_cache is None:
+            scan_cache = _scan_merged_candidates(families_dir, dupe_root)
+        cand_ids = set(scan_cache["by_proposal"].get(pid, []))
+        if len(merged) >= 2:
+            cand_ids |= set(scan_cache["by_members"].get(
+                frozenset(abs_paths), []))
+        cand_ids -= {pid, target_id}
+        if cand_ids:
+            best = min(cand_ids,
+                       key=lambda i: (-scan_cache["info"][i]["size"], i))
+            fam = scan_cache["info"][best]["fam"]
+            if _ensure_merged_index_row(idx, best, fam, merged_from):
+                idx_dirty = True
+            _scan_cache_add(scan_cache, best,
+                            {**fam, "merged_from": merged_from}, dupe_root)
+            merged_map[pid] = best
+            continue
+        # (d) genuinely new: mint as before, row carrying merged_from.
+        if len(merged) < 2 or not edges:
+            skipped.append(pid)
+            continue
+        fam = _mint_family(fid)
+        idx.setdefault("families", []).append(
+            _index_row_from_family(fid, fam, merged_from))
+        idx_dirty = True
+        merged_map[pid] = fid
         done.append(fid)
-    if idx is not None:
+        _scan_cache_add(scan_cache, fid, fam, dupe_root)
+    if idx is not None and idx_dirty:
         _write_index(dupe_data, idx)
     return {"merged": done, "skipped": skipped, "dead_dropped": dead_dropped,
             "merged_map": merged_map, "separated_map": separated_map,

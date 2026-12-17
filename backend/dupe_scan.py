@@ -522,7 +522,10 @@ def scan_stragglers(roots: list[dict], dupe_root: Path, dupe_data: Path,
                 p.unlink()          # superseded by this rescan
     idx["families"] = old + new_fams
     idx["generated"] = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
-    tmp = idx_path.with_suffix(".json.tmp")
+    # unique tmp name (#70): a fixed ".json.tmp" collides across
+    # concurrent index writers and can rename a half-written index
+    tmp = idx_path.with_name(
+        f"{idx_path.name}.tmp-{os.getpid()}-{time.time_ns()}")
     tmp.write_text(json.dumps(idx, indent=1))
     tmp.replace(idx_path)
 

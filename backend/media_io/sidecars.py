@@ -21,6 +21,7 @@ operation itself.
 """
 
 import json
+import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -150,7 +151,10 @@ def _repoint_proposals(moves, warnings, context):
                     row["first_member"] = fam["members"][0].get("path", "")
                     touched = True
         if touched:
-            itmp = dupe_data / "index.json.tmp"
+            # unique tmp name (#70): a fixed "index.json.tmp" collides
+            # across concurrent index writers and can rename a
+            # half-written index
+            itmp = dupe_data / f"index.json.tmp-{os.getpid()}-{time.time_ns()}"
             itmp.write_text(json.dumps(idx, indent=1))
             itmp.replace(dupe_data / "index.json")
     except (OSError, json.JSONDecodeError) as e:

@@ -596,6 +596,197 @@ def test_merge_apply_new_id_old_family_untouched(world):
                               {prop["id"]: "separate"})["merged"] == []
 
 
+# ------------------------------------- merge re-mint ladder (#70)
+# A merged family pruned in place by reconcile keeps its id, but the
+# union recomputed from target+proposal no longer hashes to that id
+# once a member file is dead — membership-hash existence alone then
+# mints a duplicate merged family on every scan. The materialised
+# merged family must be found by provenance instead.
+
+def _mint_merged_proposal(w):
+    base, _ = _proposal_world(w)
+    _save(_jpeg(base), w["dupe"] / "new_near_F.png")
+    _run(w)
+    prop, = [f for f in _fams(w).values() if f.get("proposed_merge")]
+    r = ce.apply_decisions(w["dupe"], w["data"], {prop["id"]: "merge"})
+    assert len(r["merged"]) == 1
+    return prop, r["merged"][0]
+
+
+def _family_file_ids(w) -> set[str]:
+    return {p.stem for p in (w["data"] / "families").glob("fam-*.json")}
+
+
+def _index_rows(w, fid) -> list[dict]:
+    return [r for r in _index(w)["families"] if r["id"] == fid]
+
+
+def _write_index(w, idx):
+    (w["data"] / "index.json").write_text(json.dumps(idx))
+
+
+def _prune_merged_member(w, merged_id, name="new_near_F.png"):
+    """Simulate reconcile pruning a dead member from the merged family
+    in place (same id, edges remapped), then the file itself is gone —
+    so the recomputed union hashes to a different id than merged_id."""
+    p = w["data"] / "families" / f"{merged_id}.json"
+    fam = json.loads(p.read_text())
+    pos, kept = {}, []
+    for k, m in enumerate(fam["members"]):
+        if Path(m["path"]).name != name:
+            pos[k] = len(kept)
+            kept.append(m)
+    assert len(kept) == len(fam["members"]) - 1
+    fam["members"] = kept
+    fam["edges"] = [{**e, "a": pos[e["a"]], "b": pos[e["b"]]}
+                    for e in fam["edges"]
+                    if e.get("a") in pos and e.get("b") in pos]
+    p.write_text(json.dumps(fam, indent=1))
+    (w["dupe"] / name).unlink()
+    idx = _index(w)
+    for row in idx["families"]:
+        if row["id"] == merged_id:
+            row["size"] = len(kept)
+            row["first_member"] = kept[0].get("path", "")
+    _write_index(w, idx)
+    return fam
+
+
+def test_merge_reapply_after_prune_no_remint(world):
+    prop, merged_id = _mint_merged_proposal(world)
+    assert _index_rows(world, merged_id)[0]["merged_from"] == {
+        "proposal": prop["id"], "family": "fam-111111111111"}
+    _prune_merged_member(world, merged_id)
+    before = _family_file_ids(world)
+    r = ce.apply_decisions(world["dupe"], world["data"],
+                           {prop["id"]: "merge"})
+    assert r["merged"] == [] and prop["id"] not in r["skipped"]
+    assert r["merged_map"] == {prop["id"]: merged_id}
+    assert _family_file_ids(world) == before
+    assert len(_index_rows(world, merged_id)) == 1
+
+
+def test_merge_reapply_legacy_row_without_merged_from_no_remint(world):
+    # Legacy merged family: index row predates merged_from, so only the
+    # family file's own merged_from (found by scan) proves provenance.
+    prop, merged_id = _mint_merged_proposal(world)
+    idx = _index(world)
+    for row in idx["families"]:
+        if row["id"] == merged_id:
+            row.pop("merged_from", None)
+    _write_index(world, idx)
+    _prune_merged_member(world, merged_id)
+    before = _family_file_ids(world)
+    r = ce.apply_decisions(world["dupe"], world["data"],
+                           {prop["id"]: "merge"})
+    assert r["merged"] == [] and r["merged_map"] == {prop["id"]: merged_id}
+    assert _family_file_ids(world) == before
+    rows = _index_rows(world, merged_id)
+    assert len(rows) == 1
+    assert rows[0]["merged_from"] == {"proposal": prop["id"],
+                                      "family": "fam-111111111111"}
+
+
+def test_merge_reapply_crash_before_index_no_remint(world):
+    # Crash after the family file landed but before its index row:
+    # re-apply must adopt the file and repair the row, not re-mint.
+    prop, merged_id = _mint_merged_proposal(world)
+    idx = _index(world)
+    idx["families"] = [r for r in idx["families"] if r["id"] != merged_id]
+    _write_index(world, idx)
+    _prune_merged_member(world, merged_id)
+    before = _family_file_ids(world)
+    r = ce.apply_decisions(world["dupe"], world["data"],
+                           {prop["id"]: "merge"})
+    assert r["merged"] == [] and r["merged_map"] == {prop["id"]: merged_id}
+    assert _family_file_ids(world) == before
+    rows = _index_rows(world, merged_id)
+    assert len(rows) == 1 and rows[0]["size"] == 2
+    assert rows[0]["merged_from"] == {"proposal": prop["id"],
+                                      "family": "fam-111111111111"}
+
+
+def test_merge_reapply_row_without_family_file_remints_same_id(world):
+    # Index row survived but the family file did not, and membership
+    # has since drifted: re-mint under the row's id, row updated in
+    # place — never a second ladder copy under the recomputed id.
+    prop, merged_id = _mint_merged_proposal(world)
+    (world["data"] / "families" / f"{merged_id}.json").unlink()
+    (world["dupe"] / "new_near_F.png").unlink()
+    before = _family_file_ids(world)
+    r = ce.apply_decisions(world["dupe"], world["data"],
+                           {prop["id"]: "merge"})
+    assert r["merged"] == [merged_id]
+    assert r["merged_map"] == {prop["id"]: merged_id}
+    assert _family_file_ids(world) == before | {merged_id}
+    assert _names(_fams(world)[merged_id]) == {"F1.png", "F2.png"}
+    rows = _index_rows(world, merged_id)
+    assert len(rows) == 1 and rows[0]["size"] == 2
+    assert rows[0]["merged_from"] == {"proposal": prop["id"],
+                                      "family": "fam-111111111111"}
+
+
+def test_merge_reapply_exact_fid_backfills_row(world):
+    # No drift, but merged_from stripped from BOTH row and family file:
+    # the recomputed id's file existing is itself the materialisation.
+    prop, merged_id = _mint_merged_proposal(world)
+    p = world["data"] / "families" / f"{merged_id}.json"
+    fam = json.loads(p.read_text())
+    fam.pop("merged_from", None)
+    p.write_text(json.dumps(fam, indent=1))
+    idx = _index(world)
+    for row in idx["families"]:
+        if row["id"] == merged_id:
+            row.pop("merged_from", None)
+    _write_index(world, idx)
+    before = _family_file_ids(world)
+    r = ce.apply_decisions(world["dupe"], world["data"],
+                           {prop["id"]: "merge"})
+    assert r["merged"] == [] and r["merged_map"] == {prop["id"]: merged_id}
+    assert _family_file_ids(world) == before
+    rows = _index_rows(world, merged_id)
+    assert len(rows) == 1
+    assert rows[0]["merged_from"] == {"proposal": prop["id"],
+                                      "family": "fam-111111111111"}
+
+
+def test_merge_apply_exact_membership_legacy_family_adopted(world):
+    # A family with exactly the union's members already exists under a
+    # different id, with no merged_from anywhere: adopt it, don't mint.
+    base, _ = _proposal_world(world)
+    _save(_jpeg(base), world["dupe"] / "new_near_F.png")
+    _run(world)
+    prop, = [f for f in _fams(world).values() if f.get("proposed_merge")]
+    target = _fams(world)["fam-111111111111"]
+    members = target["members"] + prop["members"]
+    hand_id = "fam-999999999999"
+    hand = {"format": "dupe-analyzer.family", "version": 1, "id": hand_id,
+            "created": "x", "root": str(world["dupe"]), "authored": False,
+            "source": ce.SOURCE_V2, "tiers": ["near-identical"],
+            "members": members,
+            "edges": [{"a": 0, "b": 1, "tier": "near-identical"},
+                      {"a": 1, "b": 2, "tier": "near-identical"}],
+            "library_matches": 0}
+    (world["data"] / "families" / f"{hand_id}.json").write_text(
+        json.dumps(hand, indent=1))
+    idx = _index(world)
+    idx["families"].append({"id": hand_id, "size": len(members),
+                            "tiers": hand["tiers"],
+                            "first_member": members[0]["path"],
+                            "authored": False, "source": ce.SOURCE_V2,
+                            "library_matches": 0})
+    _write_index(world, idx)
+    before = _family_file_ids(world)
+    r = ce.apply_decisions(world["dupe"], world["data"],
+                           {prop["id"]: "merge"})
+    assert r["merged"] == [] and r["merged_map"] == {prop["id"]: hand_id}
+    assert _family_file_ids(world) == before
+    rows = _index_rows(world, hand_id)
+    assert len(rows) == 1
+    assert rows[0]["merged_from"] == {"proposal": prop["id"],
+                                      "family": "fam-111111111111"}
+
+
 # --------------------------------------------------- T6 cache guard
 
 def test_t6_cache_presence_guard_and_schema_bump(world, tmp_path, monkeypatch):
