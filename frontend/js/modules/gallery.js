@@ -254,6 +254,18 @@ ${SIMILAR_CSS}
       .gal-header select[data-act="sort"] { display: none; }
       .gal-header .ee-more-btn { display: inline-flex; }
       .gal-grid { min-height: 40vh; }
+      /* Viewer bar tuck (2026-12-17): Promote, Data, zoom, × stay on
+         the bar; the nine other actions live in the bar's ⋯ More. */
+      .gal-viewer .bar [data-act="viewer-worktag"],
+      .gal-viewer .bar [data-act="viewer-copy"],
+      .gal-viewer .bar [data-act="set-working"],
+      .gal-viewer .bar [data-act="to-update"],
+      .gal-viewer .bar [data-act="viewer-delete"],
+      .gal-viewer .bar [data-act="viewer-similar"],
+      .gal-viewer .bar [data-act="viewer-refresh"],
+      .gal-viewer .bar [data-act="viewer-replace"] { display: none; }
+      .gal-viewer .bar .gal-vmore { display: inline-flex; }
+      .gal-viewer .bar .fname { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       /* Tighten (2026-12-08b): the wrapped header rows read as loose
          bands on a phone; smaller gap + padding pulls them together. */
       .gal-header { gap: 4px; padding: 8px 12px; }
@@ -864,6 +876,25 @@ export class Gallery {
         ] });
         const head = this.panel.querySelector('.gal-header');
         if (head) head.appendChild(more.el);
+        // Mobile triage (2026-12-17): the viewer bar keeps Promote, Data,
+        // zoom, and close visible — the nine other actions tuck into a
+        // ⋯ More on the bar itself, dispatched to the same handlers.
+        const vbar = this.panel.querySelector('.gal-viewer .bar');
+        if (vbar) {
+          const vb = (n) => vbar.querySelector(`[data-act="${n}"]`);
+          const vmore = createMoreButton({ items: () => [
+            { label: '🏷 Tag…', onClick: () => vb('viewer-worktag')?.click() },
+            { label: '⧉ Copy', onClick: () => vb('viewer-copy')?.click() },
+            { label: '📌 Set as Working', onClick: () => vb('set-working')?.click() },
+            { label: '🎨 Open in Studio', onClick: () => vb('to-update')?.click() },
+            { label: '◎ Similar', onClick: () => vb('viewer-similar')?.click() },
+            { label: '⇄ Replace…', onClick: () => vb('viewer-replace')?.click() },
+            { label: '↻ Refresh image', onClick: () => vb('viewer-refresh')?.click() },
+            { label: '🗑 Delete', danger: true, onClick: () => vb('viewer-delete')?.click() },
+          ], align: 'left' });
+          vmore.el.classList.add('gal-vmore');
+          vbar.appendChild(vmore.el);
+        }
       }
     }
     try {
