@@ -650,6 +650,76 @@ class MoveBody(BaseModel):
     dest_dir: str = ""
 
 
+class MkdirBody(BaseModel):
+    dir: str = ""
+    name: str = ""
+    bank: str = "primary"
+
+
+@router.post("/mkdir")
+def make_folder(body: MkdirBody):
+    """Create ONE folder inside an existing gallery folder (2026-12-17).
+
+    Jail-safe: the parent resolves under the named bank's root (symlink
+    escapes rejected like every other path here), the bank must be
+    writable, and ``name`` is a single segment — no separators, no
+    traversal, no leading dot (dot-dirs never list, so one would be
+    invisible), no reserved ellieedit_tmp. Existing dir/file is a 409,
+    never a silent success or a -N rename: the operator typed a name.
+    """
+    name = (body.name or "").strip()
+    if not name:
+        raise HTTPException(400, "folder name is empty")
+    if len(name) > 255:
+        raise HTTPException(400, "folder name is too long (255 max)")
+    if "/" in name or "\\" in name:
+        raise HTTPException(400, "folder name cannot contain / or \\")
+    if name in (".", ".."):
+        raise HTTPException(400, "folder name cannot be . or ..")
+    if name.startswith("."):
+        raise HTTPException(400, "folder names cannot start with a dot "
+                                 "(hidden from listings)")
+    if name == "ellieedit_tmp":
+        raise HTTPException(400, "ellieedit_tmp is reserved")
+    if any(ord(c) < 32 or ord(c) == 127 for c in name):
+        raise HTTPException(400, "folder name contains control characters")
+    bank = bank_by_id(body.bank)
+    if bank is None:
+        raise HTTPException(400, f"unknown gallery bank: {body.bank}")
+    if not bank["writable"]:
+        raise HTTPException(400, f"bank '{bank['label']}' is read-only — "
+                                 "cannot create folders")
+    drel = (body.dir or "").strip().strip("/")
+    if drel:
+        parent = bank_jailed(body.bank, drel) if body.bank != "primary" \
+            else jailed(drel)
+    else:
+        parent = bank["root"].resolve()
+    if not parent.is_dir():
+        raise HTTPException(404, "parent folder not found")
+    target = parent / name
+    # Parent is jailed and name is one segment, so target cannot escape;
+    # resolve anyway so a symlinked parent segment is judged, not trusted.
+    root_real = bank["root"].resolve()
+    resolved = target.resolve()
+    if root_real not in resolved.parents:
+        raise HTTPException(400, "folder escapes the bank root")
+    if target.exists() or target.is_symlink():
+        kind = "folder" if target.is_dir() else "file"
+        raise HTTPException(409, f"a {kind} named {name!r} already exists here")
+    try:
+        target.mkdir()
+    except FileExistsError:
+        raise HTTPException(409, f"a folder named {name!r} already exists here")
+    except OSError as e:
+        raise HTTPException(500, f"could not create folder: {e}")
+    rel = target.relative_to(root_real).as_posix() \
+        if target.is_relative_to(root_real) else \
+        (f"{drel}/{name}" if drel else name)
+    log.info("gallery mkdir %s (bank %s)", rel, body.bank)
+    return {"ok": True, "dir": rel, "name": name, "bank": body.bank}
+
+
 @router.post("/move")
 def move_images(body: MoveBody):
     """Move images into ``dest_dir`` (bank-relative) — G9 multi-select move,
@@ -680,7 +750,11 @@ def move_images(body: MoveBody):
             if not src.is_file():
                 raise HTTPException(404, "source not found")
             drel = (body.dest_dir or "").strip().strip("/").replace("\\", "/")
-            if not drel or drel.startswith("..") or "/../" in f"/{drel}/":
+            # '' is the bank root — a legitimate destination (the picker
+            # offers it; rejecting it made root moves always fail,
+            # 2026-12-17). Traversal/absolute forms still escape-reject.
+            if (drel.startswith("~") or Path(body.dest_dir or "").is_absolute()
+                    or any(seg == ".." for seg in drel.split("/"))):
                 raise HTTPException(400, "destination escapes the bank root")
             dest_dir = (root / drel).resolve()
             root_real = root.resolve()

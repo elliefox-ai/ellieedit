@@ -309,6 +309,29 @@ export function handlePositions(layer) {
   return out;
 }
 
+/** Handle hit radius in STAGE units (2026-12-17): the visual handle
+ * is 16 stage px, rendered at 16*fitScale screen px. Invisible
+ * padding of ~12 screen px per side, with a 44 screen-px minimum
+ * target: radius_screen = max(22, 8*fitScale + 12). */
+export function handleHitRadius(fitScale) {
+  const fs = Number.isFinite(fitScale) && fitScale > 0 ? fitScale : 1;
+  return Math.max(22, 8 * fs + 12) / fs;
+}
+
+/** Nearest handle within the padded hit radius, or null. Padding
+ * overlaps on small layers — nearest centre wins, never first-match
+ * order. positions: {nw:{x,y}, ne, se, sw, rot?} in stage coords. */
+export function nearestHandle(positions, pt, fitScale) {
+  const r = handleHitRadius(fitScale);
+  let best = null, bestD = Infinity;
+  for (const [name, pos] of Object.entries(positions || {})) {
+    if (!pos) continue;
+    const d = Math.hypot(pt.x - pos.x, pt.y - pos.y);
+    if (d <= r && d < bestD) { best = name; bestD = d; }
+  }
+  return best;
+}
+
 /**
  * Resize by dragging a corner. Coordinates are in the layer's LOCAL space:
  * the caller converts the pointer via stageToLocal against the ORIGINAL

@@ -608,3 +608,71 @@ def test_move_empty_selection_noop(client):
     r = client.post("/api/gallery/move", json={"dest_dir": "sub", "items": []})
     assert r.status_code == 200
     assert r.json()["moved"] == 0
+
+
+# ---- New folder + move-to-root/nested (2026-12-17) -------------------------
+
+def test_mkdir_creates_in_current_and_nested(client):
+    r = client.post("/api/gallery/mkdir", json={"dir": "", "name": "fresh"})
+    assert r.status_code == 200 and r.json()["dir"] == "fresh"
+    assert (gallery_mod.GALLERY_ROOT / "fresh").is_dir()
+    r = client.post("/api/gallery/mkdir", json={"dir": "sub", "name": "deep"})
+    assert r.status_code == 200 and r.json()["dir"] == "sub/deep"
+    assert (gallery_mod.GALLERY_ROOT / "sub" / "deep").is_dir()
+    # Listing sees it as a subdir.
+    assert "fresh" in client.get("/api/gallery/list").json()["subdirs"]
+
+
+def test_mkdir_validation(client):
+    for bad in ["", "  ", "a/b", "a\\b", "..", ".", ".hidden",
+                "ellieedit_tmp", "x" * 256]:
+        r = client.post("/api/gallery/mkdir", json={"dir": "", "name": bad})
+        assert r.status_code == 400, (bad, r.status_code, r.text)
+    # Parent traversal / missing parent / unknown bank.
+    assert client.post("/api/gallery/mkdir",
+                       json={"dir": "../", "name": "x"}).status_code == 400
+    assert client.post("/api/gallery/mkdir",
+                       json={"dir": "nope", "name": "x"}).status_code == 404
+    assert client.post("/api/gallery/mkdir",
+                       json={"dir": "", "name": "x", "bank": "nope"}
+                       ).status_code == 400
+
+
+def test_mkdir_exists_is_409(client):
+    assert client.post("/api/gallery/mkdir",
+                       json={"dir": "", "name": "sub"}).status_code == 409
+    assert client.post("/api/gallery/mkdir",
+                       json={"dir": "", "name": "a.png"}).status_code == 409
+
+
+def test_mkdir_readonly_bank_rejected(client, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv(
+        "ELLIEEDIT_GALLERY_BANKS",
+        '[{"label": "Home", "root": "%s", "writable": false}]' % home)
+    r = client.post("/api/gallery/mkdir",
+                    json={"dir": "", "name": "x", "bank": "home"})
+    assert r.status_code == 400 and "read-only" in r.json()["detail"]
+    assert not (home / "x").exists()
+
+
+def test_move_to_bank_root_and_nested(client):
+    # Root dest ('' ) was rejected before 2026-12-17 — the picker's
+    # "Bank root" choice could never succeed.
+    r = client.post("/api/gallery/move", json={
+        "dest_dir": "", "items": [{"path": "sub/c.png"}]})
+    assert r.json()["results"][0]["ok"] is True
+    assert r.json()["results"][0]["dest"] == "c.png"
+    assert (gallery_mod.GALLERY_ROOT / "c.png").is_file()
+    # Nested dest two levels down.
+    (gallery_mod.GALLERY_ROOT / "sub" / "deep").mkdir()
+    r = client.post("/api/gallery/move", json={
+        "dest_dir": "sub/deep", "items": [{"path": "a.png"}]})
+    assert r.json()["results"][0]["dest"] == "sub/deep/a.png"
+    assert (gallery_mod.GALLERY_ROOT / "sub" / "deep" / "a.png").is_file()
+    # Traversal in the middle still escapes-rejects per file.
+    r = client.post("/api/gallery/move", json={
+        "dest_dir": "sub/../../outside", "items": [{"path": "b.jpg"}]})
+    assert r.json()["results"][0]["ok"] is False
+    assert (gallery_mod.GALLERY_ROOT / "b.jpg").is_file()

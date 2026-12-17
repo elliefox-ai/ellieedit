@@ -8,7 +8,7 @@ import { registerModule, registerReceiver } from '../shell.js';
 import { createMoreButton } from './ee-more.js';
 import { nameFromUrl, receiptText } from '../send-to.js';
 import { clampDenoise, presetSize, normalizeState, defaultState, fitPlacement,
-  moveLayerZ, stageToLocal, localToStage, handlePositions, resizeRect,
+  moveLayerZ, stageToLocal, localToStage, handlePositions, nearestHandle, resizeRect,
   rotationFromPointer, pointerAngle, History, CANVAS_PRESETS,
   planRestore, runRestore, grayMaskIsEmpty, resolveRenderMask,
   stageHintVisible, makeRenderLayer, hitLayer, topmostBoundsAt,
@@ -1235,20 +1235,21 @@ registerModule({
       const sel = selected();
       // handles of the selected layer first (they sit outside its rect too)
       if (sel && sel.visible !== false) {
+        // Padded hit zone (2026-12-17): ~12 screen px invisible
+        // padding around the 16px visual handle, >=44px target,
+        // nearest handle wins where padding overlaps (small layers).
         const hp = handlePositions(sel);
         hp.rot = localToStage(sel, sel.w / 2, -28);
-        for (const hn of ['nw', 'ne', 'se', 'sw', 'rot']) {
-          const d = Math.hypot(pt.x - hp[hn].x, pt.y - hp[hn].y);
-          if (d <= Math.max(14 / fitScale, 10)) {
-            op = hn === 'rot'
-              ? { type: 'rotate', id: sel.id, startAngle: pointerAngle(sel, pt.x, pt.y),
-                  startRot: sel.rotation || 0, moved: false }
-              : { type: 'resize', id: sel.id, corner: hn, start: { ...sel },
-                  lock: !e.shiftKey, moved: false };
-            el.stage.setPointerCapture(e.pointerId);
-            e.preventDefault();
-            return;
-          }
+        const hn = nearestHandle(hp, pt, fitScale);
+        if (hn) {
+          op = hn === 'rot'
+            ? { type: 'rotate', id: sel.id, startAngle: pointerAngle(sel, pt.x, pt.y),
+                startRot: sel.rotation || 0, moved: false }
+            : { type: 'resize', id: sel.id, corner: hn, start: { ...sel },
+                lock: !e.shiftKey, moved: false };
+          el.stage.setPointerCapture(e.pointerId);
+          e.preventDefault();
+          return;
         }
       }
       // Focus stickiness (v1.3): a pointer-down inside the SELECTED

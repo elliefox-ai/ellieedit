@@ -12,6 +12,7 @@
 // import throws and the caller says why.
 
 import { studioState } from './studio-state.js';
+import { announceGalleryFiles } from './listing-sync.js';
 
 // THE single import-image function: any image data — File/Blob or a
 // data URL — becomes the working image, via the gallery upload (the
@@ -31,6 +32,7 @@ export async function importImageAsWorking(data, { name = 'pasted-image.png', or
   const r = await fetch('/api/gallery/upload', { method: 'POST', body: fd });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(d.detail || `upload failed: ${r.status}`);
+  announceGalleryFiles({ added: [{ path: d.path }] });
   studioState().set(d.path, origin, { name: d.path.split('/').pop() });
   return d.path;
 }

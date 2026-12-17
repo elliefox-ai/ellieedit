@@ -46,6 +46,10 @@
 .pt-layer.sel { outline:2px solid #7a6aaa; outline-offset:1px; }
 .pt-handle { position:absolute; width:16px; height:16px; margin:-8px 0 0 -8px;
   background:#7a6aaa; border:2px solid #0f0f1a; border-radius:4px; display:none; z-index:5; }
+/* Invisible hit padding (2026-12-17): visual handle unchanged;
+   the geometric test in puppet.js (nearestHandle) is authoritative,
+   this only widens the hover/cursor area to match. */
+.pt-handle::after { content:''; position:absolute; inset:-12px; }
 .pt-layer.sel .pt-handle { display:block; }
 .pt-handle[data-handle="nw"] { left:0; top:0; cursor:nwse-resize; }
 .pt-handle[data-handle="ne"] { left:100%; top:0; cursor:nesw-resize; }

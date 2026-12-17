@@ -13,6 +13,7 @@ import { badgeText, clearedMessage, EMPTY_TEXT, fileUrl, groupHandoffDetail, gro
 import { createQueueBanner, maybeCompleteQueue, getQueueContext, clearQueueContext, setQueueContext, openQueueItem } from './work-tags.js';
 import { isTypingTarget } from '../key-guards.js';
 import { CanvasStack, drawFeatheredSource } from '../components/canvas-stack.js';
+import { announceGalleryFiles, announceLibraryFiles } from './listing-sync.js';
 import { JobPanel } from '../components/jobpanel.js';
 
 const REPAINT_URL = '/api/facecycle/repaint';
@@ -52,22 +53,20 @@ function panelHTML() {
     .fc-drop p { color: #8a8aaa; font-size: 15px; }
     .fc-drop p.hint { font-size: 12px; color: #4a4a6c; }
     .fc-main { display: none; flex: 1; flex-direction: column; padding: 12px 20px 16px; gap: 10px; min-height: 0; position: relative; }
-    /* 2026-10-29 — HUD pill: the status band no longer takes a row.
-       It floats over the bottom of the canvas, inside .fc-main, so
-       the canvas gains the band's height. pointer-events: none, so
-       it can never block a canvas click, drag, or region cycle.
-       It sits just above the Media button row (bottom ~64px), so
-       it overlaps canvas margin, not the Media/thumbs rows below.
-       .fc-dim fades it to 30% when nothing actionable changed;
-       any updateStatusBar call brings it back to full opacity,
-       and actionable states (preview, generating, fallback
-       target, masking, failure) never fade at all. */
-    .fc-status { position: absolute; left: 50%; bottom: 64px; transform: translateX(-50%);
-      z-index: 30; pointer-events: none; font-size: 12px; color: #b0b0d0;
+    /* Status pill (2026-10-29 HUD; docked 2026-12-17): it used to
+       float absolute bottom-centre OVER the canvas (bottom:64px,
+       pointer-events:none) — the info hover covered the working
+       area, wrapped tall with many badges, and its title tooltips
+       could never fire. It now sits in-flow in the Media row under
+       the canvas: never covers/blocks the image, hover titles work,
+       and it costs no extra row (flex:1 beside Media/Base).
+       .fc-dim still fades it to 30% when nothing actionable changed. */
+    .fc-status { flex: 1; min-width: 0;
+      font-size: 12px; color: #b0b0d0;
       display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap;
       background: rgba(18,18,31,0.85); border: 1px solid #2a2a44; border-radius: 16px;
-      padding: 6px 14px; max-width: calc(100% - 64px); text-align: center;
-      box-shadow: 0 2px 12px rgba(0,0,0,0.4); transition: opacity 0.5s ease; }
+      padding: 6px 14px; text-align: center;
+      transition: opacity 0.5s ease; }
     .fc-status.fc-dim { opacity: 0.3; }
     /* Mobile triage (2026-12-17): on-stage mask touch strip. The spec
        forbids brush/paint controls in tucked menus — while mask mode is
@@ -203,7 +202,6 @@ function panelHTML() {
     <input type="file" data-id="file-input" multiple accept="image/*" class="hidden">
   </div>
   <div class="fc-main" data-id="main-view">
-    <div class="fc-status" data-id="status-bar"></div>
     <div class="fc-maskstrip" data-id="mask-strip" hidden>
       <button class="ee-btn primary" data-id="ms-apply" title="Apply the painted mask to the target layer">✓ Apply</button>
       <button class="ee-btn" data-id="ms-erase" title="Erase mode">🧽 Off</button>
@@ -238,6 +236,7 @@ function panelHTML() {
     <div style="display:flex;gap:8px;align-items:center;align-self:flex-start">
       <button class="ee-btn fc-drawer-toggle" data-act="toggle-thumbs" aria-expanded="false" title="Show/hide the media strip (drop images here too)">🎞 Media</button>
       <button class="ee-btn" data-act="cycle-base" disabled title="Make the next image the Base (per-region selections are untouched)">Base: A →</button>
+      <div class="fc-status" data-id="status-bar"></div>
     </div>
     <div class="fc-drawer" data-id="thumbs-drawer" hidden>
     <div class="fc-mediarow">
@@ -2509,6 +2508,7 @@ export class FaceCycle {
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.status);
       const j = await r.json();
       this.meldCtx = null;
+      announceGalleryFiles({ added: [{ path: j.saved_as }] });
       const completion = await this.queueCompleteAfterSave(
         { path: j.saved_as, root: 'gallery' }, j.saved_as);
       const advanced = completion && typeof completion === 'object'
@@ -2635,9 +2635,17 @@ export class FaceCycle {
       } else {
         const cleared = clearedMessage(j);
         this.el.statusBar.textContent = `♻ Saved ${j.saved_as} · ${j.pending_added} source${j.pending_added !== 1 ? 's' : ''} queued for deletion` + (cleared ? ` · ${cleared}` : '');
-        // Manual gallery update (2026-10-16g): no alert, no gallery reload —
-        // the Gallery slides the new file into its grid in place.
-        window.dispatchEvent(new CustomEvent('ellieedit:gallery-file-added', { detail: { path: j.saved_as } }));
+        // Listing sync (2026-12-17): result slides into the Gallery
+        // (or Library) listing in place; sources leave it (they are
+        // in the deletion queue now). No reload either way.
+        if (kind === 'library') {
+          announceLibraryFiles({ added: [{ path: j.saved_as }],
+            removed: info.srcs.map(path => ({ path })) });
+        } else {
+          announceGalleryFiles({ added: [{ path: j.saved_as, bank: bank || 'primary' }],
+            removed: info.srcs.map(path => ({ path, bank: bank || 'primary' })) });
+          window.dispatchEvent(new CustomEvent('ellieedit:pending-changed'));
+        }
       }
       // The loop closed for at least one tagged image: re-read the queue so
       // its item disappears (badge + drawer stay truthful).

@@ -16,6 +16,7 @@
 // the previous layout for one release.
 import { registerModule, registerReceiver, toast } from '../shell.js';
 import { createMoreButton } from './ee-more.js';
+import { announceGalleryFiles, announceLibraryFiles } from './listing-sync.js';
 import { studioState, galleryFileUrl, restoreReport } from './studio-state.js';
 import { createCandidates, pathFromViewUrl } from './studio-candidates.js';
 import { captureLast, lastMaskNote, planReapply } from './studio-mask.js';
@@ -202,7 +203,16 @@ function panelHTML() {
     .st-railactions .row { display: flex; gap: 8px; }
     .st-railactions .row + .row { margin-top: 8px; }
     .st-railactions button { flex: 1; font-size: 12.5px; min-width: 0; }
-    .st-savenote { font-size: 11px; color: #6c6c8e; margin-top: 8px; text-align: center; }
+    /* Save All toggle (2026-12-17): full-width switch directly under
+       the save buttons — bordered pill, filled when on, state word
+       on the right. No explainer text; the title carries the detail. */
+    .st-saveall-toggle { display: flex; align-items: center; gap: 10px; margin-top: 8px;
+      padding: 10px 12px; min-height: 44px; border: 1px solid #4a4a6c; border-radius: 8px;
+      background: #1d1d33; color: #c8c8e8; font-size: 13px; cursor: pointer; user-select: none; }
+    .st-saveall-toggle input { width: 20px; height: 20px; accent-color: #7a6aaa; flex: none; margin: 0; }
+    .st-saveall-toggle .st-saveall-state { margin-left: auto; font-weight: 700; color: #6c6c8e; }
+    .st-saveall-toggle:has(input:checked) { background: #3a2f5e; border-color: #7a6aaa; color: #fff; }
+    .st-saveall-toggle:has(input:checked) .st-saveall-state { color: #8ad08a; }
     .st-row2 { display: flex; gap: 8px; }
     .st-row2 > * { flex: 1; min-width: 0; }
     .st-presetrow { display: flex; gap: 8px; align-items: stretch; }
@@ -319,7 +329,7 @@ function panelHTML() {
     .st-loraoverlay.open { transform: translateY(0); }
     /* header + close stay pinned (2026-11-27); only the list scrolls, with
        the search/filter controls sticky at the top of it */
-    .st-loraoverlay > .st-striphead, .st-loraoverlay > .st-hintline { flex: 0 0 auto; }
+    .st-loraoverlay > .st-striphead { flex: 0 0 auto; }
     .st-loraoverlay [data-id="loraovbody"] { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
     .st-lovctl { position: sticky; top: 0; z-index: 2; background: rgba(18,18,31,.98); padding: 8px 0 6px;
       display: flex; flex-direction: column; gap: 6px; }
@@ -456,7 +466,6 @@ function panelHTML() {
         <div class="st-strip" data-id="strip">
           <div class="st-striphead">
             <h2>Candidates</h2>
-            <span class="note">nothing auto-saves — <em>next run overwrites unretrieved candidates</em></span>
             <button data-id="saveall" class="st-saveall" title="Save all candidates to the gallery">⬇ Save all</button>
           </div>
           <div class="st-cands" data-id="cands" aria-label="Candidate outputs of this generation run"></div>
@@ -528,7 +537,6 @@ function panelHTML() {
                 </div>
               </div>
               <div class="st-motley-preview" data-id="motley-preview" title=""></div>
-              <span class="st-hintline">Hover the line above for the full rolled prompt. Switching back keeps your typed prompt.</span>
             </div>
             <div class="st-row2">
               <div><label>Aspect</label>
@@ -588,15 +596,12 @@ function panelHTML() {
             <label style="margin-top:14px">Composition</label>
             <button data-id="reuse" style="width:100%" title="Apply the working image's generation settings to this form">↺ Load settings from working image</button>
             <button data-id="restorepin" style="width:100%" title="Apply the pinned baseline image's generation settings to this form" hidden>Restore Settings from Pinned</button>
-            <label style="margin-top:14px"><input type="checkbox" data-id="save-all" style="width:auto"> save all outputs to gallery</label>
-            <span class="st-hintline">Default off. When on, finished outputs are copied into the gallery bank automatically (Gallery, not Library).</span>
           </div>
 
           <!-- MASK -->
           <div class="st-verbpanel" data-panel="mask" hidden>
             <label>Model</label>
             <select data-id="mmodel"><option value="">loading…</option></select>
-            <span class="st-hintline">The mask uses this model's inpaint version — more arrive as their mask paths land.</span>
             <div class="st-mask" data-id="mask">
               <label>Mask — paint on the canvas</label>
               <div class="st-row2">
@@ -623,8 +628,7 @@ function panelHTML() {
               <div><label>Seed</label><input type="number" data-id="mseed" value="0"></div>
               <div style="display:flex;align-items:end;flex-wrap:wrap;min-width:0"><label style="margin:0 0 8px"><input type="checkbox" data-id="mrandom" checked style="width:auto"> random</label></div>
             </div>
-            <span class="st-hintline" style="margin-top:14px">Run from the button below — on the Mask tab it runs the mask edit.</span>
-            <span class="st-hintline">To continue from a result, promote it with the ⬇ beside the source thumbnail — the next mask edit then starts from it. Never automatic — make as many attempts as you like first.</span>
+            <span class="st-hintline">⬇ beside the source thumbnail promotes a result to the next mask edit's source.</span>
             <span class="st-hintline" data-id="mstatus"></span>
           </div>
 
@@ -646,7 +650,7 @@ function panelHTML() {
             <button data-save="new" title="Save as a new file">Save new</button>
             <button data-save="library" title="Save to Library">📚 Library</button>
           </div>
-          <div class="st-savenote">explicit save only — candidates die on the next run unless saved</div>
+          <label class="st-saveall-toggle" title="When on, finished outputs are copied into the Gallery bank automatically (Gallery, not Library). Default off."><input type="checkbox" data-id="save-all"> Save all outputs to Gallery <span class="st-saveall-state" data-id="save-all-state">OFF</span></label>
         </div>
       </aside>
     </div>
@@ -664,7 +668,6 @@ function panelHTML() {
     <div class="st-candoverlay" data-id="candoverlay">
       <div class="ov-head">
         <button class="st-bottomhandle" data-id="bottomhandle">CANDIDATES ▴</button>
-        <span class="note">nothing auto-saves — <em>next run overwrites unretrieved candidates</em></span>
       </div>
       <div class="ov-body">
         <div class="st-cands" data-id="ovcands"></div>
@@ -687,7 +690,6 @@ function panelHTML() {
         </select>
         <button class="ee-btn" data-id="loraclose">✕ Close</button>
       </div>
-      <span class="st-hintline">Full names, full paths, big sliders — active and paused pins first, then everything else. Same pins as the tray.</span>
       <div data-id="loraovbody"></div>
     </div>
     <div class="st-historyoverlay" data-id="historyoverlay">
@@ -696,7 +698,6 @@ function panelHTML() {
         <button class="ee-btn" data-id="histback" title="Step back one entry and make it the base">↩ Back</button>
         <button class="ee-btn" data-id="histclose">✕ Close</button>
       </div>
-      <span class="st-hintline">The stack, oldest first — every render stays reachable. View jumps to an entry; Make base makes it the next run's source; Back steps to the previous entry and re-bases to it in one move.</span>
       <span class="st-hintline">Viewing restores pixels only — the seed, prompt and LoRA settings stay as they are, so generating from an old entry uses today's settings.</span>
       <div data-id="histbody"></div>
     </div>
@@ -717,7 +718,7 @@ export function mountStudio(panel, jobbar) {
     'motley-mode', 'motley-genre', 'motley-count', 'motley-seed', 'motley-reroll', 'motley-preview',
     'aspects', 'size', 'sizeval', 'seed', 'lock', 'dice',
     'denoise', 'dval', 'scalerow', 'seg-scale', 'pips', 'batchval', 'lcount', 'loraui', 'lorapop', 'loramultrow', 'loramult', 'loramultnum', 'loramultreset',
-    'preset-pick', 'preset-save', 'preset-refresh', 'preset-del', 'reuse', 'save-all', 'saveall',
+    'preset-pick', 'preset-save', 'preset-refresh', 'preset-del', 'reuse', 'save-all', 'save-all-state', 'saveall',
     'mmodel', 'mprompt', 'mdenoise', 'mdenoise-val', 'mseed', 'mrandom',
     'mask', 'mask-paint', 'mask-erase', 'brush', 'mask-clear', 'mask-undo', 'mask-hide', 'mask-last',
     'mstatus',
@@ -1772,6 +1773,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
         // (studio eval §9): drop it so the next run re-prepares.
         if (d.overwritten === inputParent) { inputName = null; inputParent = null; inputDims = null; inputTs = null; }
         showToast(`Saved over ${d.overwritten}`);
+        announceGalleryFiles({ updated: [{ path: d.overwritten }] });
         say(`saved over ${d.overwritten} (${d.bytes} bytes)`);
         await applyWorkTagCarry(d.overwritten, wtCarry);   // path unchanged — removals only
         await queueCompleteAfterSave(
@@ -1787,6 +1789,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
         if (!r.ok) throw new Error(((await r.json().catch(() => ({}))).detail || r.status));
         const d = await r.json();
         showToast('Saved as new file');
+        announceGalleryFiles({ added: [{ path: d.new_path }] });
         say(`saved as new file — ${d.new_path}`);
         await applyWorkTagCarry(d.new_path, wtCarry);   // lineage carry onto the new file
         await queueCompleteAfterSave(
@@ -1811,6 +1814,11 @@ Uncheck any that are addressed; the save keeps the rest.`;
         const d = await r.json();
         recordTag(tag);
         showToast('Saved to Library');
+        // Final + travelling original land in Library; the render
+        // leaves the Gallery (promote-move), original is copied.
+        announceLibraryFiles({ added: [{ path: d.final },
+                                       ...(d.original ? [{ path: d.original }] : [])] });
+        if (entry.path) announceGalleryFiles({ removed: [{ path: entry.path }] });
         say(`saved — final ${d.final} · original ${d.original} (family ${d.family_id})`);
         await applyWorkTagCarry(d.final, wtCarry);   // lineage carry onto the family final
         await queueCompleteAfterSave(
@@ -2308,6 +2316,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const j = await r.json();
       say(`saved ${j.saved.length} output${j.saved.length === 1 ? '' : 's'} to gallery`);
+      announceGalleryFiles({ added: (j.saved || []).map(path => ({ path })) });
     } catch (e) { say(`save all failed: ${e.message}`, true); }
   }
 
@@ -2315,6 +2324,10 @@ Uncheck any that are addressed; the save keeps the rest.`;
   // checkbox flow, but on demand for the current strip. Wired once at
   // mount — the striphead is static markup. Disabled while no candidate
   // has a server path; renderCandidates() refreshes that state.
+  el['save-all'].addEventListener('change', () => {
+    if (el['save-all-state']) el['save-all-state'].textContent =
+      el['save-all'].checked ? 'ON' : 'OFF';
+  });
   el.saveall.addEventListener('click', async () => {
     const paths = cands.get().filter(c => c.path).map(c => c.path);
     if (!paths.length) return;
