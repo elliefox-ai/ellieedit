@@ -15,6 +15,7 @@
 // helpers unrouted; shell.js reverting to the Stage 3 studio (git) restores
 // the previous layout for one release.
 import { registerModule, registerReceiver, toast } from '../shell.js';
+import { createMoreButton } from './ee-more.js';
 import { studioState, galleryFileUrl, restoreReport } from './studio-state.js';
 import { createCandidates, pathFromViewUrl } from './studio-candidates.js';
 import { captureLast, lastMaskNote, planReapply } from './studio-mask.js';
@@ -383,6 +384,14 @@ function panelHTML() {
       .st-cand { flex-basis: 110px; }
       .st-cand img { height: 72px; }
       .st-provchip { max-width: 34vw; }
+      /* Header tuck (2026-12-17): Paste/Copy/History/Pin/Fullscreen
+         live in the ⋯ More; canvas chrome (cmpbar, clear, fit) stays. */
+      .st-head [data-id="history"],
+      .st-head [data-id="paste"],
+      .st-head [data-id="copy"],
+      .st-head [data-id="pinbase"],
+      .st-head [data-id="imm"] { display: none; }
+      .st-head .st-hmore { display: inline-flex; min-height: 44px; }
     }
   </style>
   <div class="st-root">
@@ -703,6 +712,23 @@ export function mountStudio(panel, jobbar) {
     'toast', 'toasttext'].map(k => [k, $(k)]));
 
   let verb = 'generate';
+  // Mobile triage (2026-12-17): the studio header tucks Paste/Copy/
+  // History/Pin/Fullscreen into a ⋯ More at phone width — canvas,
+  // candidate strip, verb tabs, and Generate stay core. Dispatches to
+  // the same data-id buttons, so all handlers fire identically.
+  {
+    const head = root.querySelector('.st-head');
+    const hid = (n) => root.querySelector(`[data-id="${n}"]`);
+    const more = createMoreButton({ items: () => [
+      { label: '🕘 History', onClick: () => hid('history')?.click() },
+      { label: '📋 Paste image', onClick: () => hid('paste')?.click() },
+      { label: '⧉ Copy', onClick: () => hid('copy')?.click() },
+      { label: '📌 Pin baseline', onClick: () => hid('pinbase')?.click() },
+      { label: '⛶ Fullscreen', onClick: () => hid('imm')?.click() },
+    ] });
+    more.el.classList.add('st-hmore');
+    if (head) head.appendChild(more.el);
+  }
   let stack = null;            // update-stack state: original = working image at load
   // Compare rework (2026-12-09): the reference SELECTOR (Result | Input |
   // Pinned) plus a Split toggle replace the old compare flag. refMode
