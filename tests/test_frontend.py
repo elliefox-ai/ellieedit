@@ -1770,7 +1770,8 @@ def test_stage4_six_fixes_pins():
     assert "el.saveall.addEventListener('click'" in studio
     assert "await saveAllOutputs(paths)" in studio
     assert "el.saveall.disabled = !list.some(c => c.path);" in studio
-    assert "if (el['save-all'].checked && collected.length) await saveAllOutputs(collected.map(c => c.path));" in studio
+    # 2026-12-17 queue panel: Save All also inert in queue mode
+    assert "if (el['save-all'].checked && !queueActive && collected.length) await saveAllOutputs(collected.map(c => c.path));" in studio
     # 3 — generate fab shows on ≤900px in normal mode too, not only
     # immersive; the rail run button is unchanged
     mq = studio.split("@media (max-width: 900px)")[1].split("</style>")[0]

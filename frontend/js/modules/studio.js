@@ -21,7 +21,7 @@ import { studioState, galleryFileUrl, restoreReport } from './studio-state.js';
 import { createCandidates, pathFromViewUrl } from './studio-candidates.js';
 import { captureLast, lastMaskNote, planReapply } from './studio-mask.js';
 import { askTag, loadTagMemory, recordTag } from '../components/tag-picker.js';
-import { fetchTagsBatch, collectLineageTags, setTags, removeTag, createQueueBanner, maybeCompleteQueue, getQueueContext, queueContextApplies } from './work-tags.js';
+import { fetchTagsBatch, collectLineageTags, setTags, removeTag, createQueueBanner, createQueueSavePanel, maybeCompleteQueue, getQueueContext, queueContextApplies, splitTagStates } from './work-tags.js';
 import {
   createStack, current, source, canRevert,
   pushRender, selectEntry, revert, revertToOriginal, setViewedAsBase, saveable,
@@ -213,6 +213,14 @@ function panelHTML() {
     .st-saveall-toggle .st-saveall-state { margin-left: auto; font-weight: 700; color: #6c6c8e; }
     .st-saveall-toggle:has(input:checked) { background: #3a2f5e; border-color: #7a6aaa; color: #fff; }
     .st-saveall-toggle:has(input:checked) .st-saveall-state { color: #8ad08a; }
+    /* Queue-mode save-panel takeover (2026-12-17): while a work-queue
+       context applies, the queue finish panel replaces the rail save
+       bar and the Save All toggle hides (and is inert — see the
+       generate path). Non-queue Studio is unchanged. */
+    .st-railactions.st-queue-mode > .st-savebar,
+    .st-railactions.st-queue-mode > .st-saveall-toggle { display: none; }
+    .st-railactions .wt-queuesavepanel { margin-top: 8px; }
+    .st-railactions .wt-queuesavepanel button { flex: none; }
     .st-row2 { display: flex; gap: 8px; }
     .st-row2 > * { flex: 1; min-width: 0; }
     .st-presetrow { display: flex; gap: 8px; align-items: stretch; }
@@ -417,6 +425,13 @@ function panelHTML() {
       .st-head [data-id="pinbase"],
       .st-head [data-id="imm"] { display: none; }
       .st-head .st-hmore { display: inline-flex; min-height: 44px; }
+      /* Queue finish panel thumb-reachable on phone: the rail actions
+         stick to the bottom while queue mode is on; chips wrap and
+         every target is >=44px (panel actions are 48px inline). */
+      .st-railactions.st-queue-mode { position: sticky; bottom: 0; z-index: 6;
+        padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
+      .wt-queuesavepanel .wt-queuechips button,
+      .wt-queuebanner .wt-queuechips button { min-height: 44px; }
     }
   </style>
   <div class="st-root">
@@ -645,6 +660,7 @@ function panelHTML() {
 
         <div class="st-railactions">
           <div class="row"><button class="primary" data-id="runbtn">⚡ Generate · batch 1</button></div>
+          <div data-id="queue-savepanel"></div>
           <div class="row st-savebar">
             <button data-save="over" title="Save over the original file">Save over</button>
             <button data-save="new" title="Save as a new file">Save new</button>
@@ -800,30 +816,65 @@ export function mountStudio(panel, jobbar) {
       const result = await maybeCompleteQueue({
         route: 'studio', probe: queueProbe(), savedRef, savedLabel });
       if (result && typeof result === 'object') {
-        say(`🏷 cleared from queue${result.library_path
-          ? ` · Library: ${result.library_path}` : ''}` +
+        const kept = result.kept_tags || [];
+        say(`🏷 finished${(result.resolved_tags || []).length
+            ? ` — resolved ${(result.resolved_tags).join(', ')}` : ''}` +
+          `${kept.length ? ` · still queued for ${kept.join(', ')}`
+            + (result.kept_on ? ` on ${result.kept_on}` : '') : ''}` +
+          `${result.library_path ? ` · Library: ${result.library_path}` : ''}` +
           `${result.set ? ` · set: ${result.set.name}` : ''}`);
       } else if (result === 'stayed') {
-        say('still in queue — Mark done in the banner when ready');
+        say('still in queue — finish from the queue panel when ready');
       }
-      queueBanner.refresh();
+      refreshQueueUI();
       return result;
     } catch (err) {
       // Destination failed server-side before clearing: item stays
       // queued, context kept for a retry.
       say(`queue completion failed (still queued): ${err.message}`, true);
-      queueBanner.refresh();
+      refreshQueueUI();
       return null;
     }
   }
   const queueBanner = createQueueBanner({
     route: 'studio', probe: queueProbe, report: say,
-    onMarkDone: async () => {
-      const ctx = getQueueContext();
-      if (ctx) await queueCompleteAfterSave(ctx.items[0], null);
-    },
+    // Slim banner: finish actions live in the rail queue panel.
+    onFinishWithoutSaving: null,
   });
   panel.querySelector('[data-id="queue-banner"]').appendChild(queueBanner.el);
+  // Queue-mode save-panel takeover: the panel owns finish actions in
+  // the rail; saveAs is the same save the bar ran, completion after.
+  const queueSavePanel = createQueueSavePanel({
+    probe: queueProbe, report: say,
+    onSave: kind => saveAs(kind),
+    onFinishWithoutSaving: () => queueCompleteAfterSave(null, null),
+    canSave: () => !!(stack && saveable(stack) && stack.entries[0].path),
+  });
+  panel.querySelector('[data-id="queue-savepanel"]')
+    .appendChild(queueSavePanel.el);
+  // One sync point: banner, panel, rail takeover class, and the
+  // fullscreen overlay save bar (relabelled +finish, Library gated
+  // by kept tags — chips themselves live in the rail panel/prompt).
+  function refreshQueueUI() {
+    queueBanner.refresh();
+    const ctx = getQueueContext();
+    const active = queueContextApplies(ctx, { route: 'studio', ...queueProbe() });
+    panel.querySelector('.st-railactions')
+      ?.classList.toggle('st-queue-mode', active);
+    const keep = active ? splitTagStates(ctx.tagStates || {}).keep : [];
+    for (const b of panel.querySelectorAll('.ov-actions [data-save]')) {
+      const kind = b.dataset.save;
+      b.textContent = !active
+        ? ({ over: 'Save over', new: 'Save new', library: '📚 Library' })[kind]
+        : ({ over: 'Save over + finish', new: 'Save new + finish',
+             library: '📚 Save to Library + finish' })[kind];
+      const saveableNow = !!(stack && saveable(stack) && stack.entries[0].path);
+      b.disabled = !saveableNow
+        || (active && kind === 'library' && keep.length > 0);
+    }
+    queueSavePanel.refresh();
+  }
+  window.addEventListener('ellieedit:workqueue-context', refreshQueueUI);
   async function api(path, opts) {
     const r = await fetch(API + path, opts);
     const j = await r.json().catch(() => ({}));
@@ -1304,7 +1355,7 @@ export function mountStudio(panel, jobbar) {
   }
   studioState().subscribe(d => {
     syncChip(d);
-    queueBanner.refresh();
+    refreshQueueUI();
     renderCandidates();
     if (!d.path) {
       // Clearing the store must clear the canvas too (studio eval §3):
@@ -1665,11 +1716,13 @@ export function mountStudio(panel, jobbar) {
     }
     const tagsByPath = new Map([...byPath].map(([p, v]) => [p, v.tags]));
     let found = collectLineageTags(tagsByPath);
-    // Queue context owns its tag: the completion prompt after the
-    // save decides its fate, so the carry prompt never asks twice.
+    // Queue context owns ALL work tags on the item: the panel chips
+    // already decided resolve/keep, and completion clears resolved /
+    // transfers kept onto the saved file — the carry prompt must not
+    // ask again or re-tag the saved file behind the chips' back.
     const qctx = getQueueContext();
     if (queueContextApplies(qctx, { route: 'studio', ...queueProbe() })) {
-      found = found.filter(t => t !== qctx.tag);
+      return { found: [], kept: [] };
     }
     if (!found.length) return { found: [], kept: [] };   // zero new UI
     const kept = new Set(found);
@@ -1738,8 +1791,22 @@ Uncheck any that are addressed; the save keeps the rest.`;
     for (const bar of panel.querySelectorAll('.st-savebar')) {
       for (const b of bar.querySelectorAll('[data-save]')) b.disabled = !ok;
     }
+    refreshQueueUI();
   }
   async function saveAs(kind) {
+    // Promote gate (queue mode): Save to Library is itself a promote,
+    // so any tag kept queued disables it — panel and overlay alike.
+    if (kind === 'library') {
+      const qctx = getQueueContext();
+      if (queueContextApplies(qctx, { route: 'studio', ...queueProbe() })) {
+        const keep = splitTagStates(qctx.tagStates || {}).keep;
+        if (keep.length) {
+          say(`still needs work: ${keep.join(', ')} kept queued — `
+            + 'Save to Library is off until every tag resolves', true);
+          return;
+        }
+      }
+    }
     const s = stack;
     if (!s || !saveable(s)) { say('nothing saveable on the canvas — run or promote first', true); return; }
     // Save acts on what the canvas shows (§10 review 12:34): a viewed
@@ -2271,7 +2338,11 @@ Uncheck any that are addressed; the save keeps the rest.`;
       // No auto-promote (decision §7.2/§10): outputs become the working
       // image only on explicit candidate selection — otherwise edit chains
       // silently drift off the user's chosen source image.
-      if (el['save-all'].checked && collected.length) await saveAllOutputs(collected.map(c => c.path));
+      // Save All toggle hides in queue mode; hidden must also mean
+      // inert, or outputs would auto-save behind the finish panel.
+      const queueActive = queueContextApplies(getQueueContext(),
+        { route: 'studio', ...queueProbe() });
+      if (el['save-all'].checked && !queueActive && collected.length) await saveAllOutputs(collected.map(c => c.path));
       openOverlayInImmersive();
       say(`done — ${collected.length} candidate${collected.length === 1 ? '' : 's'}`);
     } catch (err) {

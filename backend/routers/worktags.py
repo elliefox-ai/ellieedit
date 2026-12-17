@@ -421,6 +421,16 @@ class QueueCompleteBody(BaseModel):
     promote_tag: str | None = None   # Library tag/project (promote/set)
     set_id: str | None = None        # existing Library set (set)
     set_name: str | None = None      # or create one by name (set)
+    # Multi-tag finish (2026-12-17 queue panel): every work tag on the
+    # item is resolve-or-keep at finish time. resolve_tags defaults to
+    # [tag] (legacy single-tag completion); an explicit [] resolves
+    # nothing (everything sent back). keep_tags stay queued — on the
+    # SAVED file (transferred off the source when they differ, so one
+    # queued file per kept tag, never source+saved duplicates) — and
+    # any keep blocks promote/set destinations: still needs work means
+    # no Library final yet.
+    resolve_tags: list[str] | None = None
+    keep_tags: list[str] = []
 
 
 @router.post("/queue/complete")
@@ -438,13 +448,46 @@ def queue_complete(body: QueueCompleteBody):
       references only).
     The queue tag is also removed from the saved file when lineage
     carry put it there — the finished image must not re-queue itself.
+
+    Multi-tag: resolved tags clear from source/also_clear/saved;
+    kept tags remain queued on the saved file (see QueueCompleteBody)
+    and gate promote/set off entirely. All validation and the gate
+    run BEFORE the destination, so a rejected completion writes
+    nothing and leaves the item fully queued.
     """
-    _validate_names([body.tag])
+    resolve_tags = ([body.tag] if body.resolve_tags is None
+                    else list(dict.fromkeys(body.resolve_tags)))
+    keep_tags = list(dict.fromkeys(body.keep_tags))
+    _validate_names([body.tag] + resolve_tags + keep_tags)
+    overlap = sorted(set(resolve_tags) & set(keep_tags))
+    if overlap:
+        raise HTTPException(
+            400, f"tag(s) both resolved and kept: {', '.join(overlap)}")
     if body.destination not in ("clear", "promote", "set"):
         raise HTTPException(400, "destination must be clear|promote|set")
+    if keep_tags and body.destination in ("promote", "set"):
+        raise HTTPException(
+            400, "still needs work (" + ", ".join(keep_tags) +
+            " kept queued) — promote is off until every tag resolves")
     saved_ref = body.saved or body.source
     library_path = None
     set_info = None
+    # A kept tag must land on the saved file; prove that ref resolves
+    # before anything writes (outside-ledger refs cannot carry it).
+    saved_abs = None
+    if keep_tags:
+        saved_abs = _abs_for_ref(saved_ref)
+    # Set target validated/created BEFORE the promote move, so a bad
+    # set_id cannot strand a moved file with the item still queued.
+    set_target = None
+    if body.destination == "set":
+        if body.set_id:
+            set_target = _library_mod.get_set_or_404(body.set_id)
+        elif (body.set_name or "").strip():
+            set_target = _library_mod.create_set(body.set_name.strip())
+        else:
+            raise HTTPException(400, "set destination needs set_id "
+                                     "or set_name")
 
     if body.destination in ("promote", "set"):
         tag = (body.promote_tag or "").strip().lower() or None
@@ -467,25 +510,18 @@ def queue_complete(body: QueueCompleteBody):
             record = _library_mod.promote_move(src, tag)
             library_path = record["path"]
         if body.destination == "set":
-            if body.set_id:
-                target = _library_mod.get_set_or_404(body.set_id)
-            elif (body.set_name or "").strip():
-                target = _library_mod.create_set(body.set_name.strip())
-            else:
-                raise HTTPException(400, "set destination needs set_id "
-                                         "or set_name")
-            target = _library_mod.add_set_members(target["id"],
+            target = _library_mod.add_set_members(set_target["id"],
                                                   [library_path])
             set_info = {"id": target["id"], "name": target["name"],
                         "member_count": len(target.get("members", []))}
 
     cleared = []
     refs = [body.source] + list(body.also_clear)
-    # The saved file may carry the tag via lineage carry; clear it too
-    # (unless it IS the source, already in the list). A promoted saved
-    # file moved: its ledger key repoints on promote only when the
-    # move went through media_io — promote_move does not repoint, so
-    # clear by the pre-move key as well as the Library key.
+    # The saved file may carry a resolved tag via lineage carry; clear
+    # it too (unless it IS the source, already in the list). A promoted
+    # saved file moved: its ledger key repoints on promote only when
+    # the move went through media_io — promote_move does not repoint,
+    # so clear by the pre-move key as well as the Library key.
     extra_refs = []
     if saved_ref is not body.source:
         extra_refs.append(saved_ref)
@@ -496,9 +532,30 @@ def queue_complete(body: QueueCompleteBody):
             abs_path = _abs_for_ref(ref)
         except HTTPException:
             continue
-        if body.tag in _tags.get(abs_path)["tags"]:
-            _tags.remove(abs_path, body.tag)
-            cleared.append(ref.path)
+        for t in resolve_tags:
+            if t in _tags.get(abs_path)["tags"]:
+                _tags.remove(abs_path, t)
+                if ref.path not in cleared:
+                    cleared.append(ref.path)
+    # Kept tags: the saved file is the one that still needs work, so
+    # it carries them and the source/also_clear originals drop them —
+    # exactly one queued file per kept tag. (Promote/set never reach
+    # here with keeps: gated above, before any write.)
+    if keep_tags and saved_abs is not None:
+        cur = _tags.get(saved_abs)["tags"]
+        _tags.set(saved_abs, sorted(set(cur) | set(keep_tags)))
+        for ref in refs:
+            try:
+                abs_path = _abs_for_ref(ref)
+            except HTTPException:
+                continue
+            if abs_path == saved_abs:
+                continue
+            for t in keep_tags:
+                if t in _tags.get(abs_path)["tags"]:
+                    _tags.remove(abs_path, t)
     return {"tag": body.tag, "destination": body.destination,
             "cleared": cleared, "library_path": library_path,
-            "set": set_info}
+            "set": set_info, "resolved_tags": resolve_tags,
+            "kept_tags": keep_tags,
+            "kept_on": saved_ref.path if keep_tags else None}

@@ -441,16 +441,21 @@ export class FaceCycle {
     });
     pq('[data-act="queue-refresh"]').addEventListener('click', () => this.loadQueue());
     this.loadQueue();          // badge count is live even while the drawer stays closed
-    // Work queues (2026-12-16): banner while a queue-opened image is
-    // loaded; completion prompt on Replace-sources / Meld save-back /
-    // Mark done. Export (download) does not clear the queue.
+    // Work queues (2026-12-16; finish panel 2026-12-17): banner
+    // while a queue-opened image is loaded, with resolve/keep chips
+    // for ALL work tags on it + Finish without saving; completion
+    // prompt on Replace-sources / Meld save-back / finish. Export
+    // (download) never clears. No save-panel takeover here — the
+    // banner is FaceCycle's finish surface.
     this.queueBanner = createQueueBanner({
       route: 'facecycle',
       probe: () => ({ paths: this.state.images.map(im => im.srcPath).filter(Boolean) }),
       report: (msg, isErr) => { this.el.statusBar.textContent = msg; },
-      onMarkDone: async () => {
-        const ctx = getQueueContext();
-        if (ctx) await this.queueCompleteAfterSave(ctx.items[0], null);
+      showChips: true,
+      onFinishWithoutSaving: async () => {
+        // null savedRef: destination acts on the last file saved in
+        // this context, else the original — named in the prompt.
+        await this.queueCompleteAfterSave(null, null);
       },
     });
     this.el.queueBannerHost.appendChild(this.queueBanner.el);
@@ -2471,13 +2476,24 @@ export class FaceCycle {
         route: 'facecycle',
         probe: { paths: this.state.images.map(im => im.srcPath).filter(Boolean) },
         savedRef, savedLabel,
+        // Replace/Meld consume the sources: a kept tag sends the
+        // saved file back to its queue; don't stay on retired input.
+        // Finish-without-saving (no savedRef) may stay.
+        stayIfKept: !savedRef,
       });
       if (result && typeof result === 'object') {
+        const kept = result.kept_tags || [];
         this.el.statusBar.textContent =
-          `🏷 cleared from queue${result.library_path
-            ? ` · Library: ${result.library_path}` : ''}` +
+          `🏷 finished${(result.resolved_tags || []).length
+            ? ` — resolved ${result.resolved_tags.join(', ')}` : ''}` +
+          `${kept.length ? ` · still queued for ${kept.join(', ')}`
+            + (result.kept_on ? ` on ${result.kept_on}` : '') : ''}` +
+          `${result.library_path ? ` · Library: ${result.library_path}` : ''}` +
           `${result.set ? ` · set: ${result.set.name}` : ''}`;
         this.loadQueue();
+      } else if (result === 'stayed') {
+        this.el.statusBar.textContent =
+          'still in queue — finish from the queue banner when ready';
       }
       this.queueBanner?.refresh();
       return result;

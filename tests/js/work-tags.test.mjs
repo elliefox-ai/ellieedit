@@ -235,6 +235,127 @@ test('Studio/FaceCycle: banner + completion only via maybeCompleteQueue', () => 
   assert.match(src('studio.js'), /queueCompleteAfterSave\(\s*\n?\s*\{ path: d\.final, root: 'library' \}/);
   assert.match(src('facecycle.js'), /route: 'facecycle'/);
   assert.match(src('facecycle.js'), /queueCompleteAfterSave\(savedRef, j\.saved_as\)/);
-  // carry prompt excludes the queue tag (no double prompt)
-  assert.match(src('studio.js'), /found = found\.filter\(t => t !== qctx\.tag\)/);
+  // carry prompt fully suppressed in queue mode: chips own all tags
+  assert.match(src('studio.js'), /Queue context owns ALL work tags/);
+  assert.doesNotMatch(src('studio.js'), /found = found\.filter/);
+});
+
+// ── queue finish panel (2026-12-17): resolve/keep + last saved ─────────
+
+import { defaultTagStates, toggleTagState, splitTagStates,
+         canPromoteQueue, finishSavedRef, rememberSavedRef,
+         persistTagStates, setQueueContext, getQueueContext }
+  from '../../frontend/js/modules/work-tags.js';
+
+test('defaultTagStates: resolve-all default, prior keep wins, current always present', () => {
+  assert.deepEqual(
+    defaultTagStates(['Fix Hands', 'FaceCycle'], 'Fix Hands'),
+    { 'Fix Hands': 'resolve', FaceCycle: 'resolve' });
+  assert.deepEqual(
+    defaultTagStates(['FaceCycle'], 'Fix Hands', { FaceCycle: 'keep' }),
+    { FaceCycle: 'keep', 'Fix Hands': 'resolve' });
+});
+
+test('toggle/split/canPromote: any keep gates promote', () => {
+  let states = defaultTagStates(['Fix Hands', 'FaceCycle'], 'Fix Hands');
+  assert.equal(canPromoteQueue(states), true);
+  states = toggleTagState(states, 'FaceCycle');
+  assert.deepEqual(splitTagStates(states),
+    { resolve: ['Fix Hands'], keep: ['FaceCycle'] });
+  assert.equal(canPromoteQueue(states), false);
+  states = toggleTagState(states, 'FaceCycle');
+  assert.equal(canPromoteQueue(states), true);
+});
+
+test('planQueueCompletion: explicit resolve/keep, states fallback, legacy fallback', () => {
+  const body = planQueueCompletion(CTX, { path: 's.png', root: 'gallery' },
+    { destination: 'clear', resolve_tags: [], keep_tags: ['Faces'] });
+  assert.deepEqual(body.resolve_tags, []);   // explicit [] = send back
+  assert.deepEqual(body.keep_tags, ['Faces']);
+  const withStates = { ...CTX, tagStates: { Faces: 'keep', Hands: 'resolve' } };
+  const b2 = planQueueCompletion(withStates, null, {});
+  assert.deepEqual(b2.resolve_tags, ['Hands']);
+  assert.deepEqual(b2.keep_tags, ['Faces']);
+  const b3 = planQueueCompletion(CTX, null, {});
+  assert.deepEqual(b3.resolve_tags, ['Faces']);
+  assert.deepEqual(b3.keep_tags, []);
+});
+
+test('finishSavedRef: just-saved > last-saved-in-context > original', () => {
+  const ctx = { ...CTX, lastSavedRef: { path: 'new.png', root: 'gallery', bank: null } };
+  assert.equal(finishSavedRef(ctx, { path: 'newer.png', root: 'gallery' }).path, 'newer.png');
+  // The wrong-file bug: Save New, Not yet, then finish — the NEW
+  // file is the subject, never the original a.png.
+  assert.equal(finishSavedRef(ctx, null).path, 'new.png');
+  assert.equal(finishSavedRef(CTX, null).path, 'a.png');
+  assert.equal(finishSavedRef(null, null), null);
+});
+
+test('rememberSavedRef/persistTagStates merge into stored context only', () => {
+  const m = new Map();
+  const storage = {
+    getItem: k => m.get(k) ?? null,
+    setItem: (k, v) => m.set(k, v),
+    removeItem: k => m.delete(k),
+  };
+  const ctx = { tag: 'Faces', route: 'studio', openedAt: 1,
+                items: [{ root: 'gallery', bank: null, path: 'a.png' }] };
+  setQueueContext(ctx, storage);
+  rememberSavedRef(ctx, { path: 'new.png', root: 'gallery' }, storage);
+  persistTagStates(ctx, { Faces: 'keep' }, storage);
+  const stored = getQueueContext(storage);
+  assert.equal(stored.lastSavedRef.path, 'new.png');
+  assert.deepEqual(stored.tagStates, { Faces: 'keep' });
+  // A different item's context is never clobbered/resurrected.
+  const other = { tag: 'Faces', route: 'studio', openedAt: 2,
+                  items: [{ root: 'gallery', bank: null, path: 'b.png' }] };
+  rememberSavedRef(other, { path: 'x.png', root: 'gallery' }, storage);
+  assert.equal(getQueueContext(storage).items[0].path, 'a.png');
+  assert.equal(getQueueContext(storage).lastSavedRef.path, 'new.png');
+});
+
+test('rename pin: no "Mark done" string remains in UI modules', () => {
+  for (const f of ['work-tags.js', 'studio.js', 'facecycle.js',
+                   'gallery.js', 'library.js']) {
+    assert.doesNotMatch(src(f), /mark done|markDone|onMarkDone/i, f);
+  }
+  assert.match(src('work-tags.js'), /Finish without saving/);
+});
+
+test('Studio takeover pins: panel replaces save bar + Save All hides/inert', () => {
+  const studio = src('studio.js');
+  assert.match(studio, /createQueueSavePanel\(\{/);
+  assert.match(studio, /data-id="queue-savepanel"/);
+  assert.match(studio, /\.st-railactions\.st-queue-mode > \.st-savebar/);
+  assert.match(studio, /\.st-railactions\.st-queue-mode > \.st-saveall-toggle \{ display: none; \}/);
+  assert.match(studio, /el\['save-all'\]\.checked && !queueActive/);
+  // Save to Library gate + overlay relabel
+  assert.match(studio, /Save to Library is off until every tag resolves/);
+  assert.match(studio, /Save over \+ finish/);
+  assert.match(studio, /Save to Library \+ finish/);
+  // mobile thumb reach
+  assert.match(studio, /\.st-railactions\.st-queue-mode \{ position: sticky; bottom: 0/);
+});
+
+test('panel + prompt pins: curated actions, chips, promote gate note', () => {
+  const wt = src('work-tags.js');
+  for (const label of ['Save over + finish', 'Save new + finish',
+                       'Save to Library + finish',
+                       'Finish without saving', 'Not yet',
+                       'Next in queue', 'Exit queue',
+                       'keep queued', 'current queue',
+                       'promote) is off until every tag resolves',
+                       'Destination acts on']) {
+    assert.ok(wt.includes(label), label);
+  }
+  assert.match(wt, /min-height:48px;flex:1 1 140px/);   // panel actions
+  assert.match(wt, /display:flex;gap:8px;flex-wrap:wrap/); // chips wrap
+});
+
+test('FaceCycle pins: banner chips + finish, Export never completes', () => {
+  const fc = src('facecycle.js');
+  assert.match(fc, /showChips: true/);
+  assert.match(fc, /onFinishWithoutSaving/);
+  const exportFn = fc.slice(fc.indexOf('exportComposite()'));
+  assert.doesNotMatch(exportFn.slice(0, 600), /queueComplete|maybeComplete/);
 });

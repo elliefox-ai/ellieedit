@@ -5,14 +5,23 @@
 // queue from the Gallery header drawer — every image carrying the tag,
 // across all folders/banks/roots, server-side. Opening a queue item in
 // Studio/FaceCycle carries queue context (banner + next-in-queue);
-// saving from that context clears the tag with a destination choice
-// (clear only / promote+tag / tag to set). Saving without queue
-// context has no queue effects. Names are human-entered only; new
-// names are created on the fly into the writable registry.
+// in Studio the save panel is taken over by the queue finish panel
+// (2026-12-17): ALL work tags on the item as resolve/keep chips
+// (default resolve-all, tap to keep queued), curated save+finish
+// actions, Finish without saving (writes nothing — the old name
+// implied a save). Finishing runs the chosen save first, then the
+// destination choice (clear only / promote+tag / tag to set) on the
+// saved file; any tag kept queued gates promote off (still needs
+// work = no Library final). The context remembers the last file
+// saved in it, so a deferred finish acts on that file, never back
+// on the original. Saving without queue context has no queue
+// effects. Names are human-entered only; new names are created on
+// the fly into the writable registry.
 //
 // Pure helpers (node-testable): filterKeys, collectLineageTags,
 // normalizeTagName, togglePlan, stickyPlan, queueContextApplies,
-// planQueueCompletion, nextQueueItem, itemKey.
+// planQueueCompletion, nextQueueItem, itemKey, defaultTagStates,
+// toggleTagState, splitTagStates, canPromoteQueue, finishSavedRef.
 
 export const FALLBACK_NAMES = ['FaceCycle', 'Needs Cleanup', 'Needs Regen', 'Fix Hands'];
 
@@ -112,6 +121,11 @@ export function queueContextApplies(ctx, probe = {}) {
 export function planQueueCompletion(ctx, savedRef, choice = {}) {
   if (!ctx || !ctx.tag || !Array.isArray(ctx.items) || !ctx.items.length) return null;
   const [source, ...rest] = ctx.items;
+  // Resolve/keep: explicit choice wins (an explicit [] resolves
+  // nothing — everything sent back); else the context's chip states;
+  // else legacy single-tag (resolve the queue tag only, siblings
+  // untouched).
+  const fromStates = ctx.tagStates ? splitTagStates(ctx.tagStates) : null;
   return {
     tag: ctx.tag,
     source: itemRef(source),
@@ -121,7 +135,60 @@ export function planQueueCompletion(ctx, savedRef, choice = {}) {
     promote_tag: choice.promote_tag || null,
     set_id: choice.set_id || null,
     set_name: choice.set_name || null,
+    resolve_tags: choice.resolve_tags !== undefined
+      ? [...choice.resolve_tags]
+      : (fromStates ? fromStates.resolve : [ctx.tag]),
+    keep_tags: choice.keep_tags !== undefined
+      ? [...choice.keep_tags]
+      : (fromStates ? fromStates.keep : []),
   };
+}
+
+// ── resolve/keep chip states (2026-12-17 queue panel) ───────────────────
+
+// Default: resolve ALL tags on the item (finishing means done with
+// the image; tap a chip to keep that queue for remaining work). A
+// prior explicit choice for a tag wins over the default. The current
+// queue tag is always present even if a stale read omitted it.
+export function defaultTagStates(tags, currentTag, prior = {}) {
+  const all = [...new Set([...(tags || []), currentTag].filter(Boolean))];
+  const states = {};
+  for (const t of all) {
+    states[t] = prior && prior[t] === 'keep' ? 'keep' : 'resolve';
+  }
+  return states;
+}
+
+export function toggleTagState(states, tag) {
+  const next = { ...(states || {}) };
+  next[tag] = next[tag] === 'keep' ? 'resolve' : 'keep';
+  return next;
+}
+
+export function splitTagStates(states) {
+  const resolve = [], keep = [];
+  for (const [tag, state] of Object.entries(states || {})) {
+    (state === 'keep' ? keep : resolve).push(tag);
+  }
+  return { resolve, keep };
+}
+
+// Still needs work (any tag kept queued) = no promote, anywhere:
+// destination prompt, Save-to-Library action, and the server all
+// enforce the same gate.
+export function canPromoteQueue(states) {
+  return splitTagStates(states).keep.length === 0;
+}
+
+// Which file a finish acts on: the just-saved file, else the last
+// file saved inside this queue context (a Save New deferred with
+// Not yet must not promote the ORIGINAL on the later finish — the
+// 2026-12-17 wrong-file bug), else the queue item itself.
+export function finishSavedRef(ctx, savedRef) {
+  if (savedRef && savedRef.path) return itemRef(savedRef);
+  if (ctx?.lastSavedRef?.path) return itemRef(ctx.lastSavedRef);
+  if (ctx?.items?.[0]?.path) return itemRef(ctx.items[0]);
+  return null;
 }
 
 // Pure: which listing keys survive an active-tag filter. A key survives
@@ -270,6 +337,57 @@ export function clearQueueContext(storage = store('session')) {
   setQueueContext(null, storage);
 }
 
+// Merge one field into the STORED context (chip toggles and saved-ref
+// remembers must never resurrect a cleared context or clobber a
+// newer one with a stale whole-object write). Applies only when the
+// stored context is the same queue item; the passed object is
+// mutated either way so the caller's copy stays current.
+function updateStoredContext(ctx, patch, storage = store('session')) {
+  if (!ctx) return ctx;
+  Object.assign(ctx, patch);
+  const stored = getQueueContext(storage);
+  if (stored && stored.tag === ctx.tag
+      && itemKey(stored.items[0]) === itemKey(ctx.items?.[0])) {
+    setQueueContext({ ...stored, ...patch }, storage);
+  }
+  return ctx;
+}
+
+// Remember the last file saved inside this context, across Not-yet
+// deferrals (session-persisted with the context). Updated on every
+// save in context; Finish without saving then acts on this file.
+export function rememberSavedRef(ctx, savedRef, storage = store('session')) {
+  if (!ctx || !savedRef?.path) return ctx;
+  return updateStoredContext(ctx, { lastSavedRef: itemRef(savedRef) }, storage);
+}
+
+export function persistTagStates(ctx, states, storage = store('session')) {
+  if (!ctx) return ctx;
+  return updateStoredContext(ctx, { tagStates: { ...states } }, storage);
+}
+
+// ALL work tags on the context item(s), unioned (FaceCycle family
+// batches carry several items). A failed read degrades to the
+// current queue tag only and says so (ok:false) — sibling tags are
+// then untouched by the finish, never silently resolved.
+export async function loadTagStates(ctx) {
+  if (!ctx) return { tags: [], states: {}, ok: false };
+  const found = [];
+  let ok = true;
+  const reads = await Promise.allSettled((ctx.items || []).map(it =>
+    fetchTagsOne(it.path, it.bank, it.root)));
+  for (const r of reads) {
+    if (r.status === 'fulfilled') {
+      for (const t of r.value) if (!found.includes(t)) found.push(t);
+    } else ok = false;
+  }
+  // Current queue first (highlighted chip), siblings in read order.
+  const tags = [ctx.tag, ...found.filter(t => t !== ctx.tag)];
+  const states = defaultTagStates(tags, ctx.tag, ctx.tagStates || {});
+  persistTagStates(ctx, states);
+  return { tags, states, ok };
+}
+
 // Open one queue item in Studio or FaceCycle, carrying queue context.
 // Studio: primary-gallery items open by path (lineage intact); other
 // roots/banks open path-less (the receiver bounds a working copy via
@@ -280,7 +398,10 @@ export function clearQueueContext(storage = store('session')) {
 export function openQueueItem(item, { tag, route }) {
   const ctx = { tag, route, items: [itemRef(item)],
                 name: item.name || item.path.split('/').pop(),
-                openedAt: Date.now() };
+                openedAt: Date.now(),
+                // Seed chips from the queue row's known tags
+                // (resolve-all default); the panel re-reads live.
+                tagStates: defaultTagStates(item.tags || [], tag) };
   setQueueContext(ctx);
   if (route === 'facecycle') {
     window.dispatchEvent(new CustomEvent('ellieedit:activate',
@@ -609,71 +730,141 @@ export function renderQueuePanel(host, { onChanged } = {}) {
   return { refresh };
 }
 
-// ── queue banner (Studio / FaceCycle) ───────────────────────────────────
+// ── queue banner + finish panel (Studio / FaceCycle) ────────────────────
 
-// "🏷 from Fix Hands queue · N left" + Next ▸ + ✕ exit. Renders only
-// while a context for this route applies to the probe; count is the
-// server queue count (includes the current item until it clears).
-export function createQueueBanner({ route, probe, report, onMarkDone } = {}) {
-  const el = document.createElement('div');
-  el.className = 'wt-queuebanner';
-  el.style.cssText = 'display:none;align-items:center;gap:10px;flex-wrap:wrap;' +
-    'background:#2a2438;border:1px solid #7a6aaa;border-radius:10px;' +
-    'padding:6px 12px;font-size:13px;color:#e8e0ff;';
-  const label = document.createElement('span');
+// Resolve/keep chips for ALL work tags on the item. Current queue
+// highlighted; ✓ resolve (clears at finish) vs ↩ keep queued (sent
+// back for remaining work). Tap toggles; state persists in the
+// context so every finish path (panel, banner, destination prompt,
+// FaceCycle Replace) reads the same choice. 44px targets, wraps.
+function renderTagChips(host, ctx, states, onChange) {
+  host.innerHTML = ''; if (Array.isArray(host.children)) host.children.length = 0;
+  host.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
+  for (const [tag, state] of Object.entries(states)) {
+    const keep = state === 'keep';
+    const current = tag === ctx.tag;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.queueTag = tag;
+    b.dataset.state = state;
+    b.setAttribute('aria-pressed', String(keep));
+    b.title = keep
+      ? `${tag}: kept queued — still needs work, sent back at finish. Tap to resolve instead.`
+      : `${tag}: resolved at finish — cleared from its queue. Tap to keep it queued.`;
+    b.textContent = `${keep ? '↩' : '✓'} ${tag} · ${keep ? 'keep queued' : 'resolve'}`
+      + (current ? ' (current queue)' : '');
+    b.style.cssText = 'min-height:44px;font-size:13px;cursor:pointer;'
+      + 'border-radius:999px;padding:8px 14px;'
+      + (keep
+        ? 'background:#3a2f1e;border:1px solid #c8a24a;color:#ffe2a8;'
+        : 'background:#24382a;border:1px solid #4a8a5e;color:#c8f0d4;')
+      + (current ? 'box-shadow:0 0 0 2px #9a7adf inset;font-weight:700;' : '');
+    b.addEventListener('click', () => {
+      const next = toggleTagState(states, tag);
+      persistTagStates(ctx, next);
+      renderTagChips(host, ctx, next, onChange);
+      if (onChange) onChange(next);
+    });
+    host.appendChild(b);
+  }
+}
+
+function queueNavButtons({ report, refresh }) {
   const nextBtn = document.createElement('button');
   nextBtn.type = 'button'; nextBtn.className = 'ee-btn';
   nextBtn.textContent = 'Next in queue ▸';
   nextBtn.style.cssText = 'min-height:44px;';
-  const doneBtn = document.createElement('button');
-  doneBtn.type = 'button'; doneBtn.className = 'ee-btn';
-  doneBtn.textContent = '✓ Mark done';
-  doneBtn.title = 'Finish this queue item without a save (destination prompt)';
-  doneBtn.style.cssText = 'min-height:44px;';
-  doneBtn.style.display = onMarkDone ? '' : 'none';
-  const exitBtn = document.createElement('button');
-  exitBtn.type = 'button'; exitBtn.className = 'ee-btn';
-  exitBtn.textContent = '✕ Exit queue';
-  exitBtn.title = 'Drop queue context — saves stop clearing the tag';
-  exitBtn.style.cssText = 'min-height:44px;';
-  el.appendChild(label); el.appendChild(doneBtn);
-  el.appendChild(nextBtn); el.appendChild(exitBtn);
-
-  async function refresh() {
-    const ctx = getQueueContext();
-    const p = typeof probe === 'function' ? probe() : (probe || {});
-    if (!queueContextApplies(ctx, { route, ...p })) {
-      el.style.display = 'none';
-      return null;
-    }
-    el.style.display = 'flex';
-    label.textContent = `🏷 from ${ctx.tag} queue`;
-    try {
-      const q = await fetchQueue(ctx.tag);
-      label.textContent = `🏷 from ${ctx.tag} queue · ${q.count} left`;
-    } catch { /* label without count beats no banner */ }
-    return ctx;
-  }
-  doneBtn.addEventListener('click', async () => {
-    if (!onMarkDone) return;
-    try { await onMarkDone(); } catch (err) {
-      if (report) report(`mark done failed: ${err.message}`, true);
-    }
-    refresh();
-  });
   nextBtn.addEventListener('click', async () => {
     const ctx = getQueueContext();
     if (!ctx) return;
     try {
       const next = await advanceQueue(ctx);
       if (!next && report) report(`${ctx.tag} queue drained 🎉`);
-      refresh();
+      if (refresh) refresh();
     } catch (err) { if (report) report(`next failed: ${err.message}`, true); }
   });
+  const exitBtn = document.createElement('button');
+  exitBtn.type = 'button'; exitBtn.className = 'ee-btn';
+  exitBtn.textContent = '✕ Exit queue';
+  exitBtn.title = 'Drop queue context — saves stop clearing queue tags';
+  exitBtn.style.cssText = 'min-height:44px;';
   exitBtn.addEventListener('click', () => {
     clearQueueContext();
     window.dispatchEvent(new CustomEvent('ellieedit:workqueue-context',
       { detail: { ctx: null } }));
+    if (refresh) refresh();
+  });
+  return { nextBtn, exitBtn };
+}
+
+// "🏷 from Fix Hands queue · N left" + Next ▸ + ✕ exit. FaceCycle
+// also gets the resolve/keep chips + Finish without saving here
+// (it has no save panel to take over); Studio's banner stays slim
+// because the rail save panel carries the finish actions — one
+// finish surface per route, never two competing ones. Renders only
+// while a context for this route applies to the probe.
+export function createQueueBanner({ route, probe, report,
+                                    onFinishWithoutSaving,
+                                    showChips = false } = {}) {
+  const el = document.createElement('div');
+  el.className = 'wt-queuebanner';
+  el.style.cssText = 'display:none;flex-direction:column;gap:8px;'
+    + 'background:#2a2438;border:1px solid #7a6aaa;border-radius:10px;'
+    + 'padding:8px 12px;font-size:13px;color:#e8e0ff;';
+  const topRow = document.createElement('div');
+  topRow.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;';
+  const label = document.createElement('span');
+  const finishBtn = document.createElement('button');
+  finishBtn.type = 'button'; finishBtn.className = 'ee-btn';
+  finishBtn.textContent = '✓ Finish without saving';
+  finishBtn.title = 'Write nothing; choose a destination for the '
+    + 'last-saved (or original) file and clear the resolved queue tags';
+  finishBtn.style.cssText = 'min-height:44px;';
+  finishBtn.style.display = onFinishWithoutSaving ? '' : 'none';
+  const chipsHost = document.createElement('div');
+  chipsHost.className = 'wt-queuechips';
+  chipsHost.style.display = showChips ? '' : 'none';
+  let chipKey = null;
+  const { nextBtn, exitBtn } = queueNavButtons({ report, refresh });
+  topRow.appendChild(label);   topRow.appendChild(finishBtn);   topRow.appendChild(nextBtn);   topRow.appendChild(exitBtn);
+  el.appendChild(topRow);   el.appendChild(chipsHost);
+
+  async function refresh() {
+    const ctx = getQueueContext();
+    const p = typeof probe === 'function' ? probe() : (probe || {});
+    if (!queueContextApplies(ctx, { route, ...p })) {
+      el.style.display = 'none';
+      chipKey = null;
+      return null;
+    }
+    el.style.display = 'flex';
+    label.textContent = `🏷 from ${ctx.tag} queue`;
+    if (showChips) {
+      const key = `${ctx.tag}|${ctx.items.map(itemKey).join(',')}`;
+      if (key !== chipKey) {
+        chipKey = key;
+        const { states, ok } = await loadTagStates(ctx);
+        // Context may have moved on while reading.
+        if (chipKey === key) {
+          renderTagChips(chipsHost, ctx, states, null);
+          if (!ok && report) {
+            report('could not read sibling work tags — only the '
+              + 'current queue tag will resolve', true);
+          }
+        }
+      }
+    }
+    try {
+      const q = await fetchQueue(ctx.tag);
+      label.textContent = `🏷 from ${ctx.tag} queue · ${q.count} left`;
+    } catch { /* label without count beats no banner */ }
+    return ctx;
+  }
+  finishBtn.addEventListener('click', async () => {
+    if (!onFinishWithoutSaving) return;
+    try { await onFinishWithoutSaving(); } catch (err) {
+      if (report) report(`finish failed: ${err.message}`, true);
+    }
     refresh();
   });
   window.addEventListener('ellieedit:workqueue-context', refresh);
@@ -681,12 +872,142 @@ export function createQueueBanner({ route, probe, report, onMarkDone } = {}) {
   return { el, refresh };
 }
 
+// Studio queue-mode save-panel takeover (2026-12-17): replaces the
+// rail Save over/new/Library bar + Save All toggle while queue
+// context applies (the caller hides those; non-queue Studio is
+// untouched). Only the wanted actions: save+finish (three kinds),
+// Finish without saving, Not yet / Next / Exit. Chips default
+// resolve-all; any keep disables Save to Library + finish with the
+// reason inline (promote gate — still needs work, no Library final).
+// onSave(kind) runs the existing Studio save, which completes the
+// queue after writing; canSave() mirrors the save bar's enablement.
+export function createQueueSavePanel({ probe, report, onSave,
+                                       onFinishWithoutSaving,
+                                       canSave } = {}) {
+  const el = document.createElement('div');
+  el.className = 'wt-queuesavepanel';
+  el.style.cssText = 'display:none;flex-direction:column;gap:8px;'
+    + 'background:#2a2438;border:1px solid #7a6aaa;border-radius:10px;'
+    + 'padding:10px 12px;font-size:13px;color:#e8e0ff;';
+  const title = document.createElement('div');
+  title.style.cssText = 'font-weight:700;font-size:13.5px;word-break:break-all;';
+  const hint = document.createElement('div');
+  hint.textContent = 'Tap a tag to keep it queued for remaining work; '
+    + 'resolved tags clear when you finish.';
+  hint.style.cssText = 'font-size:12px;color:#b8aee0;';
+  const chipsHost = document.createElement('div');
+  chipsHost.className = 'wt-queuechips';
+  const gateNote = document.createElement('div');
+  gateNote.className = 'wt-queuegate';
+  gateNote.style.cssText = 'font-size:12px;color:#ffe2a8;display:none;';
+  const actions = document.createElement('div');
+  actions.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
+  const mkAction = (label, titleText, fn) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'ee-btn'; b.textContent = label;
+    b.title = titleText;
+    b.style.cssText = 'min-height:48px;flex:1 1 140px;';
+    b.addEventListener('click', async () => {
+      try { await fn(); } catch (err) {
+        if (report) report(`finish failed: ${err.message}`, true);
+      }
+      refresh();
+    });
+    actions.appendChild(b);
+    return b;
+  };
+  const overBtn = mkAction('Save over + finish',
+    'Overwrite the original file, then choose its destination',
+    () => onSave('over'));
+  overBtn.dataset.queueSave = 'over';
+  const newBtn = mkAction('Save new + finish',
+    'Save as a new file, then choose its destination',
+    () => onSave('new'));
+  newBtn.dataset.queueSave = 'new';
+  const libraryBtn = mkAction('📚 Save to Library + finish',
+    'Save into the Library (promote), then finish the queue item',
+    () => onSave('library'));
+  libraryBtn.dataset.queueSave = 'library';
+  const finishBtn = mkAction('✓ Finish without saving',
+    'Write nothing; choose a destination for the last-saved '
+    + '(or original) file and clear the resolved queue tags',
+    () => onFinishWithoutSaving());
+  finishBtn.dataset.queueSave = 'finish';
+  const navRow = document.createElement('div');
+  navRow.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
+  const notYetBtn = document.createElement('button');
+  notYetBtn.type = 'button'; notYetBtn.className = 'ee-btn';
+  notYetBtn.textContent = 'Not yet';
+  notYetBtn.title = 'Stay on this item, still queued — nothing written, nothing cleared';
+  notYetBtn.style.cssText = 'min-height:44px;flex:1 1 100px;';
+  notYetBtn.addEventListener('click', () => {
+    if (report) report('still in queue — finish when ready');
+  });
+  let chipKey = null;
+  let states = {};
+  const { nextBtn, exitBtn } = queueNavButtons({ report, refresh });
+  nextBtn.style.flex = '1 1 100px';
+  exitBtn.style.flex = '1 1 100px';
+  navRow.appendChild(notYetBtn);   navRow.appendChild(nextBtn);   navRow.appendChild(exitBtn);
+  el.appendChild(title);   el.appendChild(hint);   el.appendChild(chipsHost);   el.appendChild(gateNote);   el.appendChild(actions);   el.appendChild(navRow);
+
+  function paint(ctx) {
+    const { keep } = splitTagStates(states);
+    const saveable = canSave ? !!canSave() : true;
+    overBtn.disabled = !saveable;
+    newBtn.disabled = !saveable;
+    libraryBtn.disabled = !saveable || keep.length > 0;
+    gateNote.style.display = keep.length ? '' : 'none';
+    gateNote.textContent = keep.length
+      ? `Still needs work: ${keep.join(', ')} kept queued — `
+        + 'Save to Library (promote) is off until every tag resolves.'
+      : '';
+    title.textContent = `🏷 Queue finish — ${ctx.name || ctx.items[0].path}`;
+  }
+
+  async function refresh() {
+    const ctx = getQueueContext();
+    const p = typeof probe === 'function' ? probe() : (probe || {});
+    if (!queueContextApplies(ctx, { route: 'studio', ...p })) {
+      el.style.display = 'none';
+      chipKey = null;
+      return null;
+    }
+    el.style.display = 'flex';
+    states = ctx.tagStates || defaultTagStates([], ctx.tag);
+    paint(ctx);
+    const key = `${ctx.tag}|${ctx.items.map(itemKey).join(',')}`;
+    if (key !== chipKey) {
+      chipKey = key;
+      const loaded = await loadTagStates(ctx);
+      if (chipKey !== key) return ctx;
+      states = loaded.states;
+      if (!loaded.ok && report) {
+        report('could not read sibling work tags — only the '
+          + 'current queue tag will resolve', true);
+      }
+    }
+    renderTagChips(chipsHost, ctx, states, next => {
+      states = next;
+      paint(ctx);
+    });
+    paint(ctx);
+    return ctx;
+  }
+  window.addEventListener('ellieedit:workqueue-context', refresh);
+  refresh();
+  return { el, refresh };
+}
+
 // ── save-completion prompt ──────────────────────────────────────────────
 
-// Destination choice at save time, from queue context only. Resolves
-// {destination, promote_tag, set_id, set_name, next} or null when the
-// operator picks "Not yet" (item stays queued). Last destination is
-// remembered and preselected.
+// Destination choice at finish time, from queue context only.
+// Resolves {destination, promote_tag, set_id, set_name, next,
+// resolve_tags, keep_tags} or null when the operator picks "Not yet"
+// (item stays queued; the saved file is already remembered in the
+// context). Chips reappear here as the final check; any tag kept
+// queued disables promote/set with the reason inline. Last
+// destination is remembered and preselected.
 export function askQueueCompletion(ctx, { savedLabel } = {}) {
   const lastDest = (() => {
     try { return store('local')?.getItem(DEST_KEY) || 'clear'; }
@@ -703,13 +1024,23 @@ export function askQueueCompletion(ctx, { savedLabel } = {}) {
       'border-radius:16px 16px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom));' +
       'width:min(100vw,560px);max-height:88dvh;overflow-y:auto;box-sizing:border-box;';
     const title = document.createElement('div');
-    title.textContent = `🏷 ${ctx.tag} queue — done with ${ctx.name || 'this image'}?`;
+    title.textContent = `🏷 ${ctx.tag} queue — finish ${ctx.name || 'this image'}?`;
     title.style.cssText = 'font-size:15px;font-weight:600;color:#e0e0f0;margin-bottom:4px;';
     const sub = document.createElement('div');
-    sub.textContent = (savedLabel ? `Saved ${savedLabel}. ` : '') +
-      `Choosing a destination clears it from the ${ctx.tag} queue.`;
+    const actsOn = savedLabel || finishSavedRef(ctx, null)?.path;
+    sub.textContent = (actsOn ? `Destination acts on ${actsOn}. ` : '') +
+      'Resolved tags clear; kept tags stay queued on that file.';
     sub.style.cssText = 'font-size:12px;color:#8a8aaa;margin-bottom:12px;';
-    sheet.append(title, sub);
+    sheet.appendChild(title);     sheet.appendChild(sub);
+    let states = ctx.tagStates || defaultTagStates([], ctx.tag);
+    const chipsHost = document.createElement('div');
+    chipsHost.className = 'wt-queuechips';
+    chipsHost.style.marginBottom = '12px';
+    sheet.appendChild(chipsHost);
+    const gateNote = document.createElement('div');
+    gateNote.className = 'wt-queuegate';
+    gateNote.style.cssText = 'font-size:12px;color:#ffe2a8;margin:0 0 12px;display:none;';
+    sheet.appendChild(gateNote);
 
     let destination = ['clear', 'promote', 'set'].includes(lastDest)
       ? lastDest : 'clear';
@@ -717,19 +1048,36 @@ export function askQueueCompletion(ctx, { savedLabel } = {}) {
     destRow.style.cssText = 'display:flex;flex-direction:column;gap:8px;';
     const destBtns = new Map();
     const paintDest = () => {
+      const { keep } = splitTagStates(states);
+      // Promote gate: still needs work = no Library final. A gated
+      // remembered/preselected destination falls back to clear-only.
+      if (keep.length && destination !== 'clear') destination = 'clear';
       for (const [key, b] of destBtns) {
         const on = key === destination;
+        const gated = keep.length > 0 && key !== 'clear';
+        b.disabled = gated;
         b.setAttribute('aria-pressed', String(on));
-        b.style.cssText = 'min-height:52px;font-size:14px;text-align:left;cursor:pointer;' +
+        b.style.cssText = 'min-height:52px;font-size:14px;text-align:left;' +
+          `cursor:${gated ? 'not-allowed' : 'pointer'};opacity:${gated ? '.45' : '1'};` +
           'border-radius:10px;padding:10px 14px;' + (on
             ? 'background:#5b4a8a;border:1px solid #9a7adf;color:#fff;'
             : 'background:#22223a;border:1px solid #4a4a6c;color:#e0e0f0;');
+      }
+      gateNote.style.display = keep.length ? '' : 'none';
+      gateNote.textContent = keep.length
+        ? `Still needs work: ${keep.join(', ')} kept queued — promote `
+          + 'is off until every tag resolves. Clear only sends it back '
+          + 'for the remaining work.'
+        : '';
+      if (nextLabel) {
+        nextLabel.textContent = `Open the next ${ctx.tag} queue item after this`
+          + (keep.includes(ctx.tag) ? ' (this one stays queued)' : '');
       }
       promoteRow.style.display = destination === 'clear' ? 'none' : 'flex';
       setRow.style.display = destination === 'set' ? 'flex' : 'none';
     };
     for (const [key, label] of [
-      ['clear', '✓ Clear only — leave the saved file where it is'],
+      ['clear', '✓ Clear resolved only — leave the file where it is'],
       ['promote', '⬆ Promote to Library + tag'],
       ['set', '🗂 Tag toward a set (promotes first if needed)'],
     ]) {
@@ -754,7 +1102,7 @@ export function askQueueCompletion(ctx, { savedLabel } = {}) {
     })();
     promoteInput.style.cssText = 'flex:1;min-height:48px;font-size:16px;background:#22223a;' +
       'color:#e0e0f0;border:1px solid #4a4a6c;border-radius:10px;padding:8px 12px;box-sizing:border-box;';
-    promoteRow.append(promoteLabel, promoteInput);
+    promoteRow.appendChild(promoteLabel);     promoteRow.appendChild(promoteInput);
     sheet.appendChild(promoteRow);
 
     const setRow = document.createElement('div');
@@ -777,7 +1125,7 @@ export function askQueueCompletion(ctx, { savedLabel } = {}) {
     setName.placeholder = 'or new set name…';
     setName.style.cssText = 'flex:1;min-height:48px;font-size:16px;background:#22223a;' +
       'color:#e0e0f0;border:1px solid #4a4a6c;border-radius:10px;padding:8px 12px;box-sizing:border-box;';
-    setRow.append(setSel, setName);
+    setRow.appendChild(setSel);     setRow.appendChild(setName);
     sheet.appendChild(setRow);
 
     const nextRow = document.createElement('label');
@@ -786,8 +1134,8 @@ export function askQueueCompletion(ctx, { savedLabel } = {}) {
     const nextBox = document.createElement('input');
     nextBox.type = 'checkbox'; nextBox.checked = true;
     nextBox.style.cssText = 'width:22px;height:22px;';
-    nextRow.append(nextBox,
-      document.createTextNode(`Open the next ${ctx.tag} queue item after this`));
+    const nextLabel = document.createElement('span');
+    nextRow.appendChild(nextBox);     nextRow.appendChild(nextLabel);
     sheet.appendChild(nextRow);
 
     const bar = document.createElement('div');
@@ -798,7 +1146,7 @@ export function askQueueCompletion(ctx, { savedLabel } = {}) {
     notYet.style.cssText = 'min-height:48px;';
     const done = document.createElement('button');
     done.type = 'button'; done.className = 'ee-btn primary';
-    done.textContent = 'Done';
+    done.textContent = 'Finish';
     done.style.cssText = 'min-height:48px;min-width:96px;';
     notYet.addEventListener('click', () => { overlay.remove(); resolve(null); });
     done.addEventListener('click', () => {
@@ -818,16 +1166,23 @@ export function askQueueCompletion(ctx, { savedLabel } = {}) {
         }
       } catch { /* remembered choice is best-effort */ }
       overlay.remove();
+      const { resolve: resolveTags, keep: keepTags } = splitTagStates(states);
       resolve({
         destination,
         promote_tag: promoteInput.value.trim() || null,
         set_id: setSel.value || null,
         set_name: setName.value.trim() || null,
         next: nextBox.checked,
+        resolve_tags: resolveTags,
+        keep_tags: keepTags,
       });
     });
-    bar.append(notYet, done);
+    bar.appendChild(notYet);     bar.appendChild(done);
     sheet.appendChild(bar);
+    renderTagChips(chipsHost, ctx, states, next => {
+      states = next;
+      paintDest();
+    });
     paintDest();
     overlay.appendChild(sheet);
     document.body.appendChild(overlay);
@@ -836,7 +1191,11 @@ export function askQueueCompletion(ctx, { savedLabel } = {}) {
 
 // Run a chosen completion: POST, then advance or drop the context.
 // Returns the server result; throws on failure (item stays queued,
-// context kept so the operator can retry from the banner/save).
+// context kept so the operator can retry from the panel/banner).
+// When the current queue tag is kept, the item remains in that
+// queue: advancing goes to the next DISTINCT item, and with nowhere
+// to advance (or next unchecked) the context is kept on this item
+// instead of being dropped — result.stayed says so.
 export async function executeQueueCompletion(ctx, savedRef, choice) {
   const body = planQueueCompletion(ctx, savedRef, choice);
   if (!body) return null;
@@ -845,9 +1204,25 @@ export async function executeQueueCompletion(ctx, savedRef, choice) {
     body: JSON.stringify(body) });
   if (!r.ok) throw new Error(((await r.json().catch(() => ({}))).detail) || `complete failed: ${r.status}`);
   const result = await r.json();
+  // stayIfKept=false (FaceCycle Replace/Meld): the working set is
+  // consumed by the save, so a kept current tag is sent back on the
+  // saved file and the context advances/clears instead of stranding
+  // the operator on retired sources.
+  const currentKept = choice.stayIfKept !== false
+    && (result.kept_tags || []).includes(ctx.tag);
+  const stay = () => {
+    setQueueContext(ctx);
+    window.dispatchEvent(new CustomEvent('ellieedit:workqueue-context',
+      { detail: { ctx } }));
+    result.stayed = true;
+  };
   if (choice.next) {
-    try { await advanceQueue(ctx); }
-    catch (err) { result.advance_error = err.message; }
+    try {
+      const next = await advanceQueue(ctx);
+      if (!next && currentKept) stay();
+    } catch (err) { result.advance_error = err.message; }
+  } else if (currentKept) {
+    stay();
   } else {
     clearQueueContext();
     window.dispatchEvent(new CustomEvent('ellieedit:workqueue-context',
@@ -873,17 +1248,32 @@ function rememberedCompletionChoice() {
   } catch { return null; }
 }
 
-// Save hook shared by Studio/FaceCycle: if (and only if) queue
-// context applies to this save, prompt for the destination and run
-// it. Returns 'none' (no context — zero queue effects), 'stayed'
-// (operator chose Not yet), or the completion result. W-2: a
+// Finish hook shared by Studio/FaceCycle: if (and only if) queue
+// context applies, run the destination choice and completion.
+// savedRef is the just-saved file, or null for Finish without
+// saving — then the context's last-saved file (else the original)
+// is the destination's subject, named in the prompt. A just-saved
+// file is remembered BEFORE the prompt, so Not yet defers the
+// finish, not the file. Returns 'none' (no context — zero queue
+// effects), 'stayed' (Not yet), or the completion result. W-2: a
 // remembered destination applies directly — no modal — once the
-// operator has completed one queue save by hand.
-export async function maybeCompleteQueue({ route, probe, savedRef, savedLabel }) {
+// operator has completed one queue finish by hand; any tag kept
+// queued always reopens the modal so the promote gate is seen.
+export async function maybeCompleteQueue({ route, probe, savedRef, savedLabel,
+                                           stayIfKept }) {
   const ctx = getQueueContext();
   if (!queueContextApplies(ctx, { route, ...(probe || {}) })) return 'none';
-  const remembered = rememberedCompletionChoice();
-  const choice = remembered || await askQueueCompletion(ctx, { savedLabel });
+  if (savedRef?.path) rememberSavedRef(ctx, savedRef);
+  const effectiveRef = finishSavedRef(ctx, savedRef);
+  const { states } = await loadTagStates(ctx);
+  const { resolve: resolveTags, keep: keepTags } = splitTagStates(states);
+  const remembered = keepTags.length ? null : rememberedCompletionChoice();
+  const choice = remembered || await askQueueCompletion(ctx, {
+    savedLabel: savedLabel || effectiveRef?.path,
+  });
   if (!choice) return 'stayed';
-  return executeQueueCompletion(ctx, savedRef, choice);
+  return executeQueueCompletion(ctx, effectiveRef, {
+    resolve_tags: resolveTags, keep_tags: keepTags, ...choice,
+    stayIfKept,
+  });
 }
