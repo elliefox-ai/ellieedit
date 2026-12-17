@@ -899,7 +899,13 @@ export class Gallery {
   // T / repeat button: apply last tag without the picker; sticky mode
   // advances to the next image (no wrap at the end of the listing).
   async applyLastTag() {
-    const item = this.items[this.viewIdx];
+    await this.applyTagToItem(this.items[this.viewIdx], { advance: getSticky() });
+  }
+
+  // W-3 (UX audit 2026-12-17): grid cell 🏷 shares the viewer's sticky
+  // plan — tap applies the last tag (1 tap instead of picker+2), a
+  // carried tag is a friendly no-op, no last tag opens the picker.
+  async applyTagToItem(item, { advance = false } = {}) {
     if (!item) return;
     const bank = item.bank && item.bank !== 'primary' ? item.bank : null;
     let current = this.wtByPath.get(keyOf(item));
@@ -908,7 +914,7 @@ export class Gallery {
       catch { current = []; }
     }
     const plan = stickyPlan({ lastTag: getLastTag(), current,
-                              sticky: getSticky() });
+                              sticky: advance });
     if (plan.action === 'none') { this.openWorkTagPicker(item); return; }
     try {
       if (plan.action === 'apply') {
@@ -1859,7 +1865,8 @@ export class Gallery {
     tagBtn.setAttribute('aria-label', `Work tags for ${item.name}`);
     tagBtn.addEventListener('click', e => {
       e.stopPropagation();
-      this.openWorkTagPicker(item);
+      // W-3: sticky — applies the last tag in one tap; picker when none.
+      this.applyTagToItem(item);
     });
     cell.append(img, check, name, ret, tagBtn);
     cell.addEventListener('click', (e) => {

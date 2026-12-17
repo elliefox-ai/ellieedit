@@ -770,7 +770,13 @@ class LibraryView {
   }
 
   async applyLastTag() {
-    const item = this.items[this.viewIdx];
+    await this.applyTagToItem(this.items[this.viewIdx], { advance: getSticky() });
+  }
+
+  // W-3 (UX audit 2026-12-17): grid cell 🏷 shares the viewer's sticky
+  // plan — one tap applies the last tag, carried is a friendly no-op,
+  // no last tag opens the picker.
+  async applyTagToItem(item, { advance = false } = {}) {
     if (!item) return;
     let current = this.wtByPath.get(item.path);
     if (!current) {
@@ -778,7 +784,7 @@ class LibraryView {
       catch { current = []; }
     }
     const plan = stickyPlan({ lastTag: getLastTag(), current,
-                              sticky: getSticky() });
+                              sticky: advance });
     if (plan.action === 'none') { this.openWorkTagPicker(item); return; }
     try {
       if (plan.action === 'apply') {
@@ -1224,7 +1230,8 @@ class LibraryView {
       'font-size:17px;cursor:pointer;z-index:2;';
     tagBtn.addEventListener('click', e => {
       e.stopPropagation();
-      this.openWorkTagPicker(item);
+      // W-3: sticky — applies the last tag in one tap; picker when none.
+      this.applyTagToItem(item);
     });
     cell.appendChild(tagBtn);
     if (this.selectMode) {

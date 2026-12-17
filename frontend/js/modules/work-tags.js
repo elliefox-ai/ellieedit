@@ -20,6 +20,7 @@ const LAST_TAG_KEY = 'ellieedit.worktag.last';
 const STICKY_KEY = 'ellieedit.worktag.sticky';
 const CTX_KEY = 'ellieedit.workqueue.ctx';
 const DEST_KEY = 'ellieedit.workqueue.destination';
+const DEST_REMEMBERED_KEY = 'ellieedit.workqueue.destinationRemembered';
 const PROMOTE_TAG_KEY = 'ellieedit.workqueue.promoteTag';
 
 function store(kind) {
@@ -500,15 +501,12 @@ export function renderQueuePanel(host, { onChanged } = {}) {
   wrap.append(head, chips, list);
   host.appendChild(wrap);
 
-  async function refresh() {
+  let queuesData = null;
+
+  function paintChips() {
     chips.replaceChildren();
-    let data;
-    try { data = await fetchQueues(); }
-    catch (err) {
-      list.textContent = `queues unavailable (${err.message})`;
-      return;
-    }
-    for (const q of data.queues) {
+    if (!queuesData) return;
+    for (const q of queuesData.queues) {
       const b = document.createElement('button');
       b.type = 'button';
       b.dataset.queue = q.tag;
@@ -518,13 +516,25 @@ export function renderQueuePanel(host, { onChanged } = {}) {
         'padding:8px 14px;' + (on
           ? 'background:#5b4a8a;border:1px solid #9a7adf;color:#fff;'
           : 'background:#22223a;border:1px solid #4a4a6c;color:#d4d4e0;');
-      b.addEventListener('click', () => { selected = q.tag; refresh(); });
+      // W-5 (UX audit 2026-12-17): chip taps repaint locally and refetch
+      // only the selected queue's items — never the whole queues list.
+      b.addEventListener('click', () => { selected = q.tag; paintChips(); renderItems(); });
       chips.appendChild(b);
     }
+  }
+
+  async function refresh() {
+    try { queuesData = await fetchQueues(); }
+    catch (err) {
+      chips.replaceChildren();
+      list.textContent = `queues unavailable (${err.message})`;
+      return;
+    }
+    paintChips();
     if (!selected) {
-      const first = data.queues.find(q => q.count > 0) || data.queues[0];
+      const first = queuesData.queues.find(q => q.count > 0) || queuesData.queues[0];
       selected = first ? first.tag : null;
-      if (selected) return refresh();
+      if (selected) paintChips();
     }
     await renderItems();
   }
@@ -798,6 +808,11 @@ export function askQueueCompletion(ctx, { savedLabel } = {}) {
       }
       try {
         store('local')?.setItem(DEST_KEY, destination);
+        // W-2 (UX audit 2026-12-17): once a destination has been chosen
+        // explicitly, future saves from queue context apply it directly
+        // (modal skipped) — 'set' still opens the modal, it needs a set
+        // picked by hand.
+        store('local')?.setItem(DEST_REMEMBERED_KEY, '1');
         if (promoteInput.value.trim()) {
           store('local')?.setItem(PROMOTE_TAG_KEY, promoteInput.value.trim());
         }
@@ -841,14 +856,34 @@ export async function executeQueueCompletion(ctx, savedRef, choice) {
   return result;
 }
 
+// W-2 (UX audit 2026-12-17): the remembered choice, when it can be
+// applied without hand-picking. 'set' needs a set chosen by hand, so it
+// never auto-applies; anything remembered applies with next=true (the
+// modal's own default). Returns null when nothing is remembered yet —
+// the operator has never completed a queue save — or the choice is
+// 'set'.
+function rememberedCompletionChoice() {
+  try {
+    if (store('local')?.getItem(DEST_REMEMBERED_KEY) !== '1') return null;
+    const dest = store('local')?.getItem(DEST_KEY) || 'clear';
+    if (dest === 'set') return null;
+    return { destination: dest,
+             promote_tag: store('local')?.getItem(PROMOTE_TAG_KEY) || null,
+             set_id: null, set_name: null, next: true };
+  } catch { return null; }
+}
+
 // Save hook shared by Studio/FaceCycle: if (and only if) queue
 // context applies to this save, prompt for the destination and run
 // it. Returns 'none' (no context — zero queue effects), 'stayed'
-// (operator chose Not yet), or the completion result.
+// (operator chose Not yet), or the completion result. W-2: a
+// remembered destination applies directly — no modal — once the
+// operator has completed one queue save by hand.
 export async function maybeCompleteQueue({ route, probe, savedRef, savedLabel }) {
   const ctx = getQueueContext();
   if (!queueContextApplies(ctx, { route, ...(probe || {}) })) return 'none';
-  const choice = await askQueueCompletion(ctx, { savedLabel });
+  const remembered = rememberedCompletionChoice();
+  const choice = remembered || await askQueueCompletion(ctx, { savedLabel });
   if (!choice) return 'stayed';
   return executeQueueCompletion(ctx, savedRef, choice);
 }

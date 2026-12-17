@@ -705,12 +705,14 @@ export class Review {
         });
         if (!r2.ok) throw new Error((await r2.json()).detail || r2.status);
         const j2 = await r2.json();
-        this.toast(`Saved ${j2.saved} (overwritten) — refresh Gallery to see it`);
+        this._notifyGalleryFileAdded(j2.saved);
+        this.toast(`Saved ${j2.saved} (overwritten)`);
       } else if (!r.ok) {
         throw new Error((await r.json()).detail || r.status);
       } else {
         const j = await r.json();
-        this.toast(`Saved ${j.saved} — refresh Gallery to see it`);
+        this._notifyGalleryFileAdded(j.saved);
+        this.toast(`Saved ${j.saved}`);
       }
       const savedName = name;
       const champ = this.ladder && this.ladder.champion;
@@ -720,6 +722,15 @@ export class Review {
     } catch (err) {
       this.toast('Save failed: ' + err.message, true);
     }
+  }
+
+  // W-4 (UX audit 2026-12-17): blend saves update the Gallery in place
+  // via the same event FaceCycle's replace flow uses (gallery.js listener
+  // at ellieedit:gallery-file-added → insertNewTop).
+  _notifyGalleryFileAdded(saved) {
+    if (!saved) return;
+    window.dispatchEvent(new CustomEvent('ellieedit:gallery-file-added',
+      { detail: { path: saved } }));
   }
 
   toast(msg, isErr) {
@@ -762,6 +773,18 @@ export class Review {
     // the ladder (selections, verdicts, results view) untouched.
     act('res-champ-working').addEventListener('click', () => this.useAsWorking(l => l.champion));
     act('res-runner-working').addEventListener('click', () => this.useAsWorking(l => l.runnerUp));
+    // W-1 (UX audit 2026-12-17): duel keys — 1/← keeps the champion,
+    // 2/→ keeps the challenger. Guarded: never fires while typing in an
+    // input/select, and only while the duel half is actually visible.
+    document.addEventListener('keydown', (e) => {
+      const t = e.target;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+      if (!this.ladder || this.ladder.done) return;
+      const duel = this.panel.querySelector('.rv-duel');
+      if (!duel || duel.classList.contains('hidden')) return;
+      if (e.key === '1' || e.key === 'ArrowLeft') { e.preventDefault(); this.pick('a'); }
+      else if (e.key === '2' || e.key === 'ArrowRight') { e.preventDefault(); this.pick('b'); }
+    });
     act('mode-compare').addEventListener('click', () => {
       if (this.ladder) { this.showPair(); return; }
       this.toast('Select images in Gallery, then Ladder N', true);
