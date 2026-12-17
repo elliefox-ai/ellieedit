@@ -3294,7 +3294,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
   // backend/routers/foxden.py — so Moss edit cannot run a mask through it.
   // Moss is listed disabled until Moss/Krea mask plumbing lands; then this
   // set grows and the picker just works.
-  const MASK_EDIT_WORKFLOWS = new Set(['klein-4b', 'klein']);   // klein-4b self-edits via denoise (2026-11-17 swap)
+  const MASK_EDIT_WORKFLOWS = new Set(['klein-4b', 'klein', 'klein_9b_v2']);   // klein-4b self-edits via denoise (2026-11-17 swap)
   let maskModel = 'klein-4b';   // selected edit workflow id
   const modelLabel = m => /^[0-9]/.test(m) ? m.toUpperCase() : m[0].toUpperCase() + m.slice(1);
   async function loadMaskModels() {
@@ -3322,6 +3322,8 @@ Uncheck any that are addressed; the save keeps the rest.`;
       if (!options.some(o => o.edit === id))
         options.unshift({ family: 'klein', model, edit: id, label });
     }
+    for (const o of options)
+      if (o.edit === 'klein_9b_v2') o.label = 'Klein 9B v2 (2 refs)';
     // Both sources failed: Klein 4B is the one mask path that exists.
     if (!options.length) options.push({ family: 'klein', model: '4b', edit: 'klein-4b', label: 'Klein 4B' });
     for (const o of options) {
@@ -3360,7 +3362,8 @@ Uncheck any that are addressed; the save keeps the rest.`;
       const body = { path: srcEntry.path, prompt: el.mprompt.value,
         mask_b64: maskUrl,
         denoise: parseFloat(el.mdenoise.value) || 0.45,
-        seed, random: useRandom };
+        seed, random: useRandom,
+        workflow: maskModel };
       const r = await fetch('/api/update/inpaint-async', { method: 'POST',
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       if (!r.ok) throw new Error(((await r.json().catch(() => ({}))).detail || r.status));

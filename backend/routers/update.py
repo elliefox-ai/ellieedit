@@ -694,6 +694,10 @@ class InpaintBody(BaseModel):
     denoise: float | None = None
     seed: int | None = None
     random: bool = True
+    # Mask engine selector (2026-12-17): 'klein-4b' (default) and legacy
+    # 'klein' route to comfy_inpaint_klein; 'klein_9b_v2' routes to the
+    # two-reference Klein 9B v2 graph (subject/style refs + mask fence).
+    workflow: str = "klein-4b"
 
 
 def _decode_mask(mask_b64: str) -> bytes:
@@ -787,9 +791,16 @@ def _execute_inpaint(body: InpaintBody) -> dict:
     seed = random.getrandbits(48) if (body.random or body.seed is None) else int(body.seed)
     denoise = clamp_inpaint_denoise(body.denoise)
     try:
-        png = _comfy.comfy_inpaint_klein(
-            base64.b64encode(src_png).decode(), mask_b64,
-            body.prompt or "", denoise=denoise, seed=seed)
+        if body.workflow == "klein_9b_v2":
+            png = _comfy.comfy_inpaint_klein_9b_v2(
+                base64.b64encode(src_png).decode(), mask_b64,
+                body.prompt or "", denoise=denoise, seed=seed)
+            wf_id = "klein_9b_v2"
+        else:   # 'klein-4b' (default) and legacy 'klein'
+            png = _comfy.comfy_inpaint_klein(
+                base64.b64encode(src_png).decode(), mask_b64,
+                body.prompt or "", denoise=denoise, seed=seed)
+            wf_id = "klein-4b"
     except Exception as e:
         log.error("[update inpaint] ERROR: %s", e)
         raise HTTPException(502, f"masked inpaint failed: {e}")
@@ -800,8 +811,11 @@ def _execute_inpaint(body: InpaintBody) -> dict:
         _record_embedded(
             _gallery_mod.GALLERY_ROOT / render_path, render_path, "update",
             prompt=body.prompt, workflow="masked-inpaint", seed=seed,
-            denoise=denoise, parent_image=body.path)
+            denoise=denoise, parent_image=body.path,
+            extra={"mask_engine": wf_id})
     return {"ok": True, "seed": seed, "denoise": denoise,
+            "workflow": wf_id,
+            "image": "data:image/png;base64," + base64.b64encode(png).decode(),
             "image": "data:image/png;base64," + base64.b64encode(png).decode(),
             "render_path": render_path,
             "recipe": "masked-inpaint", "masked": True}

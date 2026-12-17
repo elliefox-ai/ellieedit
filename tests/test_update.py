@@ -392,6 +392,31 @@ def test_inpaint_async_flow_bounded_write(roots, client, monkeypatch):
     assert (groot / res["render_path"]).is_file()
 
 
+def test_inpaint_workflow_routing(roots, client, monkeypatch):
+    """body.workflow picks the mask engine: klein_9b_v2 -> the two-reference
+    9B v2 graph, default/legacy -> comfy_inpaint_klein (backward compat)."""
+    groot, _lroot = roots
+    (groot / "src.png").write_bytes(_png_bytes())
+    seen = []
+    monkeypatch.setattr(update_mod._comfy, "comfy_inpaint_klein",
+                        lambda *a, **k: (seen.append("klein-4b"), _png_bytes())[1])
+    monkeypatch.setattr(update_mod._comfy, "comfy_inpaint_klein_9b_v2",
+                        lambda *a, **k: (seen.append("klein_9b_v2"), _png_bytes())[1])
+    for wf, expect in (("klein_9b_v2", "klein_9b_v2"), (None, "klein-4b"),
+                       ("klein", "klein-4b")):
+        seen.clear()
+        payload = {"path": "src.png", "prompt": "x", "mask_b64": _mask_b64(),
+                   "random": False, "seed": 1}
+        if wf is not None:
+            payload["workflow"] = wf
+        r = client.post("/api/update/inpaint-async", json=payload)
+        assert r.status_code == 200, r.text
+        job = _poll_job(client, r.json()["job_id"])
+        assert job["status"] == "done", job
+        assert seen == [expect]
+        assert job["result"]["workflow"] == expect
+
+
 def test_inpaint_empty_mask_rejected(roots, client, monkeypatch):
     groot, _lroot = roots
     (groot / "src.png").write_bytes(_png_bytes())

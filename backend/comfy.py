@@ -208,6 +208,98 @@ def build_klein_inpaint_workflow(image_b64, mask_b64, prompt, denoise=0.45, seed
     return wf
 
 
+# Klein 9B v2 masked inpaint — the two-reference graph (workflows/
+# klein_9b_v2.json, WORKFLOW_CAPS refs=2/always_reference) extended with the
+# same mask fence as KLEIN_INPAINT_GRAPH: LoadImageMask + SetLatentNoiseMask
+# between VAEEncode and the sampler, so the prompt obeys INSIDE the mask
+# while both references stay available for subject/style through the
+# ReferenceLatent chain (145←131←111) in every mode. The mask rides node
+# 122's ImageResizeKJv2 `mask` input so it is resampled with EXACTLY the
+# transform the working image gets (its `mask` output, index 3 on this
+# install — verified against /object_info) — mask and
+# latent can never disagree on geometry. Switches 139/149/150 are dropped:
+# inpaint always runs the input-image latent (139 on_true), never the empty
+# or resize latent. Outside-mask exactness stays composite_back's job
+# (host-side), same as the 4B path.
+KLEIN_9B_V2_INPAINT_GRAPH = {
+    "380": {"class_type": "UnetLoaderGGUF",
+            "inputs": {"unet_name": "_Flux\\flux-2-klein-9b-Q8_0.gguf"}},
+    "381": {"class_type": "CLIPLoaderGGUF",
+            "inputs": {"clip_name": "Qwen3-8B-Q8_0.gguf", "type": "flux2", "device": "default"}},
+    "382": {"class_type": "VAELoader",
+            "inputs": {"vae_name": "flux2-vae.safetensors"}},
+    "112": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["381", 0]}},
+    "111": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["112", 0]}},
+    "138": {"class_type": "INTConstant", "inputs": {"value": 1024}},
+    "103": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "euler_ancestral"}},
+    "34":  {"class_type": "LoadImage", "inputs": {"image": "ref1.png", "upload": "image"}},
+    "143": {"class_type": "LoadImage", "inputs": {"image": "ref2.png", "upload": "image"}},
+    "201": {"class_type": "LoadImageMask", "inputs": {"image": "mask.png", "channel": "red"}},
+    "122": {"class_type": "ImageResizeKJv2",
+            "inputs": {"width": ["138", 0], "height": ["138", 0], "upscale_method": "bicubic",
+                       "keep_proportion": "resize", "pad_color": "0, 0, 0",
+                       "crop_position": "center", "divisible_by": 2, "device": "cpu",
+                       "image": ["34", 0], "mask": ["201", 0]}},
+    "144": {"class_type": "ImageResizeKJv2",
+            "inputs": {"width": ["138", 0], "height": ["138", 0], "upscale_method": "bicubic",
+                       "keep_proportion": "resize", "pad_color": "0, 0, 0",
+                       "crop_position": "center", "divisible_by": 2, "device": "cpu",
+                       "image": ["143", 0]}},
+    "130": {"class_type": "VAEEncode", "inputs": {"pixels": ["122", 0], "vae": ["382", 0]}},
+    "203": {"class_type": "SetLatentNoiseMask",
+            "inputs": {"samples": ["130", 0], "mask": ["122", 3]}},
+    "146": {"class_type": "VAEEncode", "inputs": {"pixels": ["144", 0], "vae": ["382", 0]}},
+    "131": {"class_type": "ReferenceLatent", "inputs": {"conditioning": ["111", 0], "latent": ["130", 0]}},
+    "145": {"class_type": "ReferenceLatent", "inputs": {"conditioning": ["131", 0], "latent": ["146", 0]}},
+    "140": {"class_type": "KSampler",
+            "inputs": {"seed": 0, "steps": 6, "cfg": 1, "sampler_name": "euler_ancestral",
+                       "scheduler": "simple", "denoise": 0.45, "model": ["380", 0],
+                       "positive": ["145", 0], "negative": ["111", 0],
+                       "latent_image": ["203", 0]}},
+    "109": {"class_type": "VAEDecode", "inputs": {"samples": ["140", 0], "vae": ["382", 0]}},
+    "142": {"class_type": "SaveImage", "inputs": {"images": ["109", 0],
+            "filename_prefix": "ellieedit_tmp/klein9bv2_mask"}},
+}
+
+
+def build_klein_9b_v2_inpaint_workflow(image_b64, mask_b64, prompt, denoise=0.45, seed=0,
+                                       ref1_b64=None, ref2_b64=None):
+    """Deep-copy KLEIN_9B_V2_INPAINT_GRAPH and patch in one job's parameters.
+    References default to the working image (subject/style available even
+    when the caller ships no explicit refs); explicit ref1/ref2 override."""
+    img_png = base64.b64decode(image_b64)
+    mask_png = base64.b64decode(mask_b64)
+    ref1_png = base64.b64decode(ref1_b64) if ref1_b64 else img_png
+    ref2_png = base64.b64decode(ref2_b64) if ref2_b64 else img_png
+
+    img_name = _comfy_upload(img_png, f"k9m_img_{seed}.png")
+    mask_name = _comfy_upload(mask_png, f"k9m_mask_{seed}.png")
+    ref1_name = _comfy_upload(ref1_png, f"k9m_ref1_{seed}.png")
+    ref2_name = _comfy_upload(ref2_png, f"k9m_ref2_{seed}.png")
+
+    wf = copy.deepcopy(KLEIN_9B_V2_INPAINT_GRAPH)
+    wf["112"]["inputs"]["text"] = prompt
+    wf["140"]["inputs"]["seed"] = int(seed)
+    wf["140"]["inputs"]["denoise"] = float(denoise)
+    wf["34"]["inputs"]["image"] = ref1_name    # ref1 rides the resized working image
+    wf["143"]["inputs"]["image"] = ref2_name
+    wf["201"]["inputs"]["image"] = mask_name
+    return wf
+
+
+def comfy_inpaint_klein_9b_v2(image_b64, mask_b64, prompt, denoise=0.45, seed=0,
+                              timeout=600, ref1_b64=None, ref2_b64=None):
+    """Run one Klein 9B v2 masked inpaint: prompt in charge inside the mask,
+    both references carried through the ReferenceLatent chain, composite_back
+    restoring original pixels outside the mask exactly. Returns full-image
+    PNG bytes."""
+    wf = build_klein_9b_v2_inpaint_workflow(image_b64, mask_b64, prompt, denoise, seed,
+                                            ref1_b64, ref2_b64)
+    gen = _run_workflow(wf, seed, denoise, timeout, tag="inpaint:klein9bv2")
+    return composite_back(base64.b64decode(image_b64), gen,
+                          base64.b64decode(mask_b64))
+
+
 def composite_back(orig_png: bytes, gen_png: bytes, mask_png: bytes) -> bytes:
     """The composite-back step: generated pixels inside the mask (white),
     ORIGINAL pixels everywhere else — pixel-exact, not model-approximate.
