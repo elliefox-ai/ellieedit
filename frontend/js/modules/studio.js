@@ -27,7 +27,7 @@ import {
 } from './update-stack.js';
 import { importImageAsWorking, copyImageToClipboard } from './image-clipboard.js';
 import { normalizeState, presetState, debounce, cleanName, nextSeed, sizeFor, rebuildSelectPreserving, matchSize, nearestAspect } from './foxden-state.js';
-import { createPins } from './foxden-loras.js';
+import { createPins, clampMultiplier, effectiveStrength, formatStrength } from './foxden-loras.js';
 import { sliderPosToValue, valueToSliderPos } from './lora-slider-map.js';
 import { dist, pinchScale, clampPan, wheelScale } from './zoom-viewer.js';
 import { clampBatch, batchFromRockerDrag, BATCH_MAX } from './studio-pips.js';
@@ -102,6 +102,14 @@ function panelHTML() {
        checkbox flow; right-aligned in the striphead. */
     .st-striphead .st-saveall { margin-left: auto; min-height: 44px; font-size: 12px; }
     .st-loraui { display: flex; flex-direction: column; gap: 8px; }
+    .st-loramult { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+    .st-loramult label { font-size: 11px; color: #8a8aaa; white-space: nowrap; }
+    .st-loramult input[type="range"] { flex: 1; min-width: 0; min-height: 34px; }
+    .st-loramult input[type="number"] { width: 64px; background: #1d1d33; color: #e0e0f0;
+      border: 1px solid #4a4a6c; border-radius: 4px; padding: 6px; font-size: 12px; min-height: 34px; }
+    .st-loramult button { background: none; border: 1px solid #4a4a6c; color: #b39ae0; border-radius: 6px;
+      font-size: 12px; min-width: 38px; min-height: 34px; cursor: pointer; }
+    .st-loramult.on label { color: #e0b34d; }
     .st-lsec { border: 1px solid #2a2a44; border-radius: 8px; background: #12121f; overflow: hidden; }
     .st-lsec-h { display: flex; align-items: center; gap: 8px; padding: 9px 12px; cursor: pointer;
       font-size: 11px; letter-spacing: .1em; color: #8a8aaa; user-select: none; }
@@ -195,6 +203,10 @@ function panelHTML() {
     .st-savenote { font-size: 11px; color: #6c6c8e; margin-top: 8px; text-align: center; }
     .st-row2 { display: flex; gap: 8px; }
     .st-row2 > * { flex: 1; min-width: 0; }
+    .st-presetrow { display: flex; gap: 8px; align-items: stretch; }
+    .st-presetrow select { flex: 1; min-width: 0; }
+    .st-iconbtn { flex: 0 0 44px; width: 44px; min-height: 44px; font-size: 16px;
+      display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
     .st-hintline { font-size: 11px; color: #6c6c8e; margin-top: 4px; }
     .st-hintline b { color: #b39ae0; font-weight: 600; }
     /* Motley random preview (2026-11-28): one brief line by default —
@@ -533,12 +545,19 @@ function panelHTML() {
             </div>
             <!-- Presets ABOVE the LoRAs section (2026-12-09, S3 reorder) -->
             <label>Presets</label>
-            <select data-id="preset-pick"><option value="">Presets…</option></select>
-            <div class="st-row2" style="margin-top:6px">
-              <button data-id="preset-save" title="Save current form as a preset">💾 Save preset</button>
-              <button data-id="preset-del" title="Delete the selected preset">🗑 Delete</button>
+            <div class="st-presetrow">
+              <select data-id="preset-pick"><option value="">Presets…</option></select>
+              <button class="st-iconbtn" data-id="preset-save" title="Save preset — save current form as a preset" aria-label="Save preset">💾</button>
+              <button class="st-iconbtn" data-id="preset-refresh" title="Refresh presets — reload the preset list" aria-label="Refresh presets">⟳</button>
+              <button class="st-iconbtn" data-id="preset-del" title="Delete preset — delete the selected preset" aria-label="Delete preset">🗑</button>
             </div>
             <div class="st-lorahead"><label>LoRAs <span data-id="lcount"></span></label><button data-id="lorapop" title="Open the LoRA inspector — full names, paths and big sliders">⤢ Inspect</button></div>
+            <div class="st-loramult" data-id="loramultrow">
+              <label for="st-loramult" title="Overall LoRA strength multiplier — scales every listed strength together, ratios preserved. 1 = normal, 0.5 = half, 2 = double. Listed values are untouched.">Overall ×</label>
+              <input type="range" id="st-loramult" data-id="loramult" min="0" max="2" step="0.05" value="1" aria-label="Overall LoRA strength multiplier">
+              <input type="number" data-id="loramultnum" min="0" max="2" step="0.05" value="1" aria-label="Overall LoRA strength multiplier value">
+              <button data-id="loramultreset" title="Reset overall multiplier to 1.0 (normal)">↺</button>
+            </div>
             <div class="st-loraui" data-id="loraui"></div>
             <label style="margin-top:14px">Composition</label>
             <button data-id="reuse" style="width:100%" title="Apply the working image's generation settings to this form">↺ Load settings from working image</button>
@@ -671,8 +690,8 @@ export function mountStudio(panel, jobbar) {
     'vlquery', 'vlquery-wrap',
     'motley-mode', 'motley-genre', 'motley-count', 'motley-seed', 'motley-reroll', 'motley-preview',
     'aspects', 'size', 'sizeval', 'seed', 'lock', 'dice',
-    'denoise', 'dval', 'scalerow', 'seg-scale', 'pips', 'batchval', 'lcount', 'loraui', 'lorapop',
-    'preset-pick', 'preset-save', 'preset-del', 'reuse', 'save-all', 'saveall',
+    'denoise', 'dval', 'scalerow', 'seg-scale', 'pips', 'batchval', 'lcount', 'loraui', 'lorapop', 'loramultrow', 'loramult', 'loramultnum', 'loramultreset',
+    'preset-pick', 'preset-save', 'preset-refresh', 'preset-del', 'reuse', 'save-all', 'saveall',
     'mmodel', 'mprompt', 'mdenoise', 'mdenoise-val', 'mseed', 'mrandom',
     'mask', 'mask-paint', 'mask-erase', 'brush', 'mask-clear', 'mask-undo', 'mask-hide', 'mask-last',
     'mstatus',
@@ -707,6 +726,7 @@ export function mountStudio(panel, jobbar) {
   let allLoras = [];
   let wfDefs = [];            // config workflow entries ({id, available, edit})
   const pins = createPins();
+  let loraMult = 1;   // overall LoRA strength multiplier (2026-12-16)
   const cands = createCandidates();
   let restored = false;
   let previewUrl = null;       // candidate preview URL shown on the canvas
@@ -2089,7 +2109,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
         // (inputDims retained only for cache invalidation.)
         const body = {
           workflow: wfId, prompt: promptText, width, height,
-          loras: pins.payload(), suspended_loras: pins.suspendedPayload(),
+          loras: pins.payload(loraMult), suspended_loras: pins.suspendedPayload(),
           denoise, seed,
           // Scale toggle (caps scale_mode, 2026-12-03): always sent like
           // denoise — the backend acts on it only where the cap applies.
@@ -2443,7 +2463,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
         valueToSliderPos(startVal) + (e.clientX - startX) / LORA_DRAG_PX_PER_POS) * 20) / 20;
       pins.setStrength(name, v);
       const tag = row.querySelector('.str');
-      if (tag) tag.textContent = '×' + v.toFixed(2);
+      if (tag) tag.textContent = formatStrength(v, loraMult);
     });
     row.addEventListener('pointerup', () => disarm(true));
     row.addEventListener('pointercancel', () => disarm(false));
@@ -2465,7 +2485,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
     // The strength tag is the live readout for the hold-and-drag, on
     // active AND paused rows (suspended pins keep their strength).
     const tag = document.createElement('span');
-    tag.className = 'str'; tag.textContent = '×' + st.toFixed(2);
+    tag.className = 'str'; tag.textContent = formatStrength(st, loraMult);
     row.appendChild(tag);
     const tog = document.createElement('button');
     tog.textContent = parked ? '▶' : '⏸';
@@ -2496,14 +2516,30 @@ Uncheck any that are addressed; the save keeps the rest.`;
     return sec;
   }
 
+  // Overall multiplier control (2026-12-16): slider + numeric + reset,
+  // static in the panel (renderLoras rebuilds only the tray below it, so
+  // a drag is never destroyed). Changing it re-renders tray readouts
+  // (listed → effective) and schedules the _last save like other
+  // controls; presets carry it via collectState when ≠1.
+  function setLoraMult(v, repaint = true) {
+    loraMult = clampMultiplier(v);
+    if (el.loramult) el.loramult.value = String(loraMult);
+    if (el.loramultnum) el.loramultnum.value = loraMult.toFixed(2);
+    if (el.loramultrow) el.loramultrow.classList.toggle('on', loraMult !== 1);
+    if (repaint) { renderLoras(); scheduleSave(); }
+  }
+  el.loramult.addEventListener('input', () => setLoraMult(el.loramult.value));
+  el.loramultnum.addEventListener('change', () => setLoraMult(el.loramultnum.value));
+  el.loramultreset.addEventListener('click', () => setLoraMult(1));
+
   function renderLoras() {
     el.lcount.textContent = pins.count() ? `(${pins.count()} on)` : '';
     el.loraui.innerHTML = '';
     const act = [...pins.active], pau = [...pins.suspended];
 
     // weight warning
-    const heavy = [...act].filter(([, v]) => v > 0.8).length;
-    const total = act.reduce((a, [, v]) => a + v, 0);
+    const heavy = [...act].filter(([, v]) => effectiveStrength(v, loraMult) > 0.8).length;
+    const total = act.reduce((a, [, v]) => a + effectiveStrength(v, loraMult), 0);
     if (heavy >= 3 || total > 4) {
       const w = document.createElement('div');
       w.className = 'st-lwarn red';
@@ -2744,7 +2780,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
         sl.value = valueToSliderPos(val);
         sl.setAttribute('aria-label', `strength for ${baseName(n)}`);
         const tag = document.createElement('span');
-        tag.className = 'str'; tag.textContent = '×' + val.toFixed(2);
+        tag.className = 'str'; tag.textContent = formatStrength(val, loraMult);
         // Exact numeric entry (escape hatch for the compressed 2..5 region);
         // clamps to ±5 and moves the thumb to the mapped position.
         const num = document.createElement('input');
@@ -2755,7 +2791,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
         sl.addEventListener('input', () => {
           const v = sliderPosToValue(+sl.value);
           pins.setStrength(n, v);
-          tag.textContent = '×' + v.toFixed(2);
+          tag.textContent = formatStrength(v, loraMult);
           num.value = v.toFixed(2);
         });
         num.addEventListener('input', () => {
@@ -2764,8 +2800,11 @@ Uncheck any that are addressed; the save keeps the rest.`;
           const v = Math.min(5, Math.max(-5, raw));
           pins.setStrength(n, v);
           sl.value = valueToSliderPos(v);
-          tag.textContent = '×' + v.toFixed(2);
+          tag.textContent = formatStrength(v, loraMult);
         });
+        // Sync fix (2026-12-16): numeric entry had no change handler, so
+        // the panel tray readout stayed stale after typing a strength.
+        num.addEventListener('change', () => { renderLoras(); renderLoraOverlay(); });
         const ticks = document.createElement('div');
         ticks.className = 'st-lovticks';
         for (const tv of [-5, -2, -1, 0, 1, 2, 5]) {
@@ -2929,6 +2968,11 @@ Uncheck any that are addressed; the save keeps the rest.`;
       ...(customDims ? { width: customDims[0], height: customDims[1] } : {}),
       seed: el.seed.value === '' ? null : parseInt(el.seed.value),
       loras: pins.payload(), suspended_loras: pins.suspendedPayload(),
+      // Multiplier saved only when ≠1 (listed strengths + multiplier
+      // restore exactly; old presets/_last keep their shape). Provenance
+      // reuse carries effective strengths and no multiplier, so it can
+      // never double-apply.
+      ...(loraMult !== 1 ? { lora_multiplier: loraMult } : {}),
       denoise: parseFloat(el.denoise.value),
       model: wfModel, edit: wfEdit,
       // Scale toggle: remembered only where it applies (caps scale_mode), so
@@ -3015,6 +3059,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
     paintSize();
     el.seed.value = st.seed === null ? '' : st.seed;
     pins.restoreFrom(st.loras, st.suspended_loras);
+    setLoraMult(st.lora_multiplier ?? 1, false);
     renderLoras();
     setDenoise(st.denoise);
     setScale(st.scale_mode);   // absent in states saved before the Scale toggle -> default Rescale
@@ -3039,6 +3084,10 @@ Uncheck any that are addressed; the save keeps the rest.`;
   el['preset-pick'].addEventListener('change', () => {
     const p = savedPresets.find(x => x.name === el['preset-pick'].value);
     if (p) { applyState(p.state); say(`applied preset “${p.name}”`); }
+  });
+  el['preset-refresh'].addEventListener('click', async () => {
+    await loadPresets();
+    say('presets refreshed');
   });
   el['preset-save'].addEventListener('click', async () => {
     const name = cleanName(prompt('Preset name:', el['preset-pick'].value || ''));
@@ -3458,9 +3507,12 @@ Uncheck any that are addressed; the save keeps the rest.`;
     loraUI.ovSort = el.lovsort.value === 'date' ? 'date' : 'name';
     if (el.loraoverlay.classList.contains('open')) renderLoraOverlay();
   });
-  el.loraclose.addEventListener('click', () => el.loraoverlay.classList.remove('open'));
+  // Closing re-renders the tray (2026-12-16): covers numeric entry and
+  // mid-drag closes that never fired a change event.
+  const closeLoraOverlay = () => { el.loraoverlay.classList.remove('open'); renderLoras(); };
+  el.loraclose.addEventListener('click', closeLoraOverlay);
   el.loraoverlay.addEventListener('click', e => {
-    if (e.target === el.loraoverlay) el.loraoverlay.classList.remove('open');
+    if (e.target === el.loraoverlay) closeLoraOverlay();
   });
   // Generation history overlay (2026-11-27): same bottom-sheet
   // open/close as the LoRA inspector.

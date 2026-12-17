@@ -99,6 +99,13 @@ ${SIMILAR_CSS}
       background: #1d1d33; color: #e0e0f0; border: 1px solid #4a4a6c;
       border-radius: 4px; padding: 7px 8px; font-size: 12px; min-height: 34px; }
     .lib-filters input { flex: 1; min-width: 160px; }
+    /* Provenance drawer (2026-12-16): mirror Gallery G10 — default
+       closed on mobile AND desktop, grid keeps its space. */
+    .lib-provdrawer { border-top: 1px solid #2a2a44; background: #12121f; }
+    .lib-provdrawer[hidden] { display: none; }
+    .lib-filters .ee-btn.toggled { background: #5b4a8a; border-color: #7a6aaa; color: #fff; }
+    .lib-filters .prov-badge { background: #5b4a8a; color: #fff; font-size: 10px;
+      padding: 1px 6px; border-radius: 8px; font-weight: 700; margin-left: 4px; }
     .lib-dash { padding: 10px 16px; background: #1a1a2e; border-bottom: 1px solid #2a2a44;
       font-size: 12px; color: #b0b0d0; line-height: 1.6; }
     .lib-dash b { color: #e0e0f0; }
@@ -241,12 +248,16 @@ ${SIMILAR_CSS}
         <option value="tag">Tag A→Z</option>
       </select>
       <button class="ee-btn" id="lib-select">☐ Select</button>
+      <button class="ee-btn" id="lib-prov-toggle" title="Open or close the provenance search panel">🔎 Provenance search <span class="prov-badge" id="lib-prov-count" hidden></span></button>
       <button class="ee-btn" id="lib-refresh" title="Check the current listing for new/removed files — cheap: does nothing when nothing changed, in-place update otherwise">⟳ Refresh</button>
     </div>
     <!-- Issue #14 A2: provenance search/browse — global across gallery
          banks + the library; opening a result views it here when it is
-         a library file, else a new tab. -->
-    <div id="lib-provsearch"></div>
+         a library file, else a new tab. Drawer default CLOSED
+         (2026-12-16, mirrors Gallery G10) — images get the screen. -->
+    <div class="lib-provdrawer" id="lib-provdrawer" hidden>
+      <div id="lib-provsearch"></div>
+    </div>
     <div class="lib-setbar" id="lib-setbar">
       <select id="lib-set"><option value="">no set</option></select>
       <button class="ee-btn" id="lib-set-new">＋ New set</button>
@@ -320,6 +331,9 @@ class LibraryView {
       vPrompt: panel.querySelector('#libv-prompt'),
       vProv: panel.querySelector('#libv-prov'),
       provSearch: panel.querySelector('#lib-provsearch'),
+      provDrawer: panel.querySelector('#lib-provdrawer'),
+      provToggle: panel.querySelector('#lib-prov-toggle'),
+      provCount: panel.querySelector('#lib-prov-count'),
       vImg: panel.querySelector('#libv-img'),
       vNote: panel.querySelector('#libv-note'),
       vRetag: panel.querySelector('#libv-retag'),
@@ -366,6 +380,21 @@ class LibraryView {
       renderProvenanceSearch(this.el.provSearch, {
         onOpen: (r) => this.openProvenanceResult(r),
       });
+      const statusEl = this.el.provSearch.querySelector('.ee-provsearch .status');
+      if (statusEl && this.el.provCount) {
+        this._provObs = new MutationObserver(() => {
+          const m = statusEl.textContent.match(/^(\d+) result/);
+          if (m) { this.el.provCount.textContent = m[1]; this.el.provCount.hidden = false; }
+        });
+        this._provObs.observe(statusEl, { childList: true, characterData: true, subtree: true });
+      }
+      if (this.el.provToggle && this.el.provDrawer) {
+        this.el.provToggle.addEventListener('click', () => {
+          const open = this.el.provDrawer.hidden;
+          this.el.provDrawer.hidden = !open;
+          this.el.provToggle.classList.toggle('toggled', open);
+        });
+      }
     }
     this.tag = '';
     this.subject = '';

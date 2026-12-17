@@ -89,6 +89,12 @@ export function normalizeState(raw) {
   // Model/mode (studio wishlist §6a): the toggles a family was last used
   // with, so _last and presets restore them instead of resetting to the
   // first model / generate. Absent when never saved (old states).
+  // Overall LoRA multiplier (2026-12-16): optional pass-through, clamped
+  // 0..2; absent (old presets/_last, provenance reuse) means 1.0. Stored
+  // only when ≠1 by collectState, so old shapes round-trip unchanged.
+  if (num(r.lora_multiplier) !== null) {
+    out.lora_multiplier = Math.min(2, Math.max(0, num(r.lora_multiplier)));
+  }
   if (typeof r.model === 'string' && r.model) out.model = r.model;
   if (typeof r.edit === 'boolean') out.edit = r.edit;
   return out;
