@@ -24,6 +24,7 @@
 
 import { registerModule, registerReceiver } from '../shell.js';
 import { createMoreButton } from './ee-more.js';
+import { announceLibraryFiles } from './listing-sync.js';
 import { attachTagChips, recordTag } from '../components/tag-picker.js';
 import { studioState } from './studio-state.js';
 import { tuneImageData, tunesAreIdentity } from './filters-tunes.js';
@@ -593,6 +594,8 @@ class Filters {
       const usedTag = this.el.q('tag').value.trim();
       if (usedTag) { recordTag(usedTag); this.tagChips.refresh(); }
       this.setStatus(`Saved to Library: ${data.final}`);
+      announceLibraryFiles({ added: [{ path: data.final },
+        ...(data.original ? [{ path: data.original }] : [])] });
     } catch (e) {
       this.setStatus(e.message, true);
     }

@@ -17,7 +17,7 @@ import { askTag, loadTagMemory, recordTag, tagChips } from '../components/tag-pi
 import { studioState } from './studio-state.js';
 import { planMarkBatch, toggleMark, markRangeKeys } from './marking-batch.js';
 import { loadBookmarks, saveBookmarks, toggleBookmark, loadLastDir, saveLastDir } from '../components/folder-memory.js';
-import { crumbsFor, joinDir, isBrowsableDir } from './gallery-path.js';
+import { crumbsFor, joinDir, isBrowsableDir, validateFolderName, parentOf } from './gallery-path.js';
 import { bindViewerZoom } from './zoom-viewer.js';
 import { openSimilarOverlay, SIMILAR_CSS } from './similar-overlay.js';
 import { diffManifest, planManifestChange, pickSurvivor, scrollDeltaFor } from './gallery-scroll.js';
@@ -28,6 +28,8 @@ import { loadImageMetadata, renderPromptSection } from './image-metadata.js';
 import { loadProvenance, renderProvenanceSearch, renderProvenanceSection } from './provenance.js';
 import { fetchNames, fetchQueues, openTagPicker, renderQueuePanel, getLastTag, getSticky, setTags, stickyPlan, fetchTagsOne } from './work-tags.js';
 import { createMoreButton } from './ee-more.js';
+import { planGalleryInsert, announceGalleryFiles, announceLibraryFiles, nameOf }
+  from './listing-sync.js';
 
 function panelHTML() {
   return `
@@ -35,17 +37,25 @@ function panelHTML() {
 ${SIMILAR_CSS}
     .gal-viewer .ss-overlay { touch-action: auto; }
     .gal-viewer .ss-grid-cells { touch-action: pan-y; }
+    /* Two explicit header rows (2026-12-17): row 1 = identity/nav
+       (title, Queues, crumbs, bookmark icon+dropdown, bank, sort),
+       row 2 = actions, ALWAYS beginning with the refresh icon at a
+       stable left position regardless of row-1 length or crumbs.
+       Assumption flagged for Alexander: row contents are this split;
+       on mobile row 2 stays behind the Controls toggle (refresh is
+       still its first item) and bookmarks stay in row 1, reachable. */
     .gal-header {
-      padding: 10px 20px; background: #161628; border-bottom: 1px solid #2a2a44;
-      display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+      padding: 8px 20px; background: #161628; border-bottom: 1px solid #2a2a44;
+      display: flex; flex-direction: column; gap: 6px;
     }
+    .gal-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 36px; }
+    .gal-row2 .gal-refresh { flex: none; min-width: 44px; min-height: 36px; font-size: 16px; }
     .gal-header h1 { font-size: 17px; font-weight: 600; color: #e0e0f0; }
     .gal-header h1 .subtitle { color: #6c6c8e; font-weight: 400; font-size: 12px; margin-left: 8px; }
-    /* Mobile header collapse (2026-12-08): the controls wrapper is
-       display:contents on desktop, so the children stay direct flex
-       items of .gal-header and the desktop layout is byte-identical.
-       The toggle is hidden above 900px. */
-    .gal-ctl { display: contents; }
+    /* Mobile header collapse (2026-12-08, rows 2026-12-17): row 2
+       (.gal-ctl) is a real flex row on desktop and the collapsible
+       controls drawer on mobile. The toggle is hidden above 900px. */
+    .gal-ctl { display: flex; }
     [data-act="toggle-controls"] { display: none; }
     /* Breadcrumb folder navigation (2026-10-09e) */
     .gal-crumbs { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
@@ -56,23 +66,41 @@ ${SIMILAR_CSS}
     .gal-crumbs .crumb:hover { color: #e0e0f0; background: #22223a; }
     .gal-crumbs .crumb:last-child { color: #e0e0f0; font-weight: 600; }
     .gal-crumbs .csep { color: #4a4a6c; font-size: 12px; }
-    /* Folder bookmarks (2026-11-29): jump chips + a toggle for the
-       current folder, under the crumbs. */
-    .gal-bookmarks { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    /* Folder bookmarks (2026-11-29; icon+dropdown 2026-12-17): an
+       icon-only star toggles the current folder (outline ☆ = not
+       bookmarked, filled ★ = bookmarked); the adjacent caret opens
+       the bookmark list to navigate. No text on the toggle. */
+    .gal-bookmarks { position: relative; display: inline-flex; align-items: center; }
+    .gal-bookmarks .bmark-toggle, .gal-bookmarks .bmark-caret {
+      background: transparent; border: 1px solid #4a4a6c; color: #8a8aaa;
+      min-width: 36px; min-height: 36px; padding: 4px 6px; cursor: pointer;
+      font-size: 16px; line-height: 1;
+    }
+    .gal-bookmarks .bmark-toggle { border-radius: 4px 0 0 4px; border-right: none; }
+    .gal-bookmarks .bmark-caret { border-radius: 0 4px 4px 0; font-size: 12px; min-width: 28px; }
+    .gal-bookmarks .bmark-toggle:hover, .gal-bookmarks .bmark-caret:hover {
+      color: #e0e0f0; background: #22223a; }
+    .gal-bookmarks .bmark-toggle.on { color: #ffd479; border-color: #7a6aaa; }
+    .gal-bookmarks .bmark-toggle:disabled { opacity: 0.4; cursor: default; }
+    .gal-bookmarks .bmark-menu {
+      position: absolute; top: calc(100% + 4px); left: 0; z-index: 95;
+      min-width: 240px; max-width: min(340px, 86vw); max-height: 50vh; overflow-y: auto;
+      background: #1d1d33; border: 1px solid #4a4a6c; border-radius: 8px;
+      padding: 6px; display: flex; flex-direction: column; gap: 2px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+    }
+    .gal-bookmarks .bmark-menu[hidden] { display: none; }
     .gal-bookmarks .bmark {
-      background: transparent; border: 1px solid #4a4a6c; color: #8a8aaa; font-size: 12px;
-      padding: 4px 8px; min-height: 32px; cursor: pointer; border-radius: 4px;
+      display: flex; align-items: center; gap: 6px; text-align: left;
+      background: transparent; border: none; color: #c8c8e8; font-size: 13px;
+      padding: 8px 10px; min-height: 40px; cursor: pointer; border-radius: 4px;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
-    .gal-bookmarks .bmark:hover { color: #e0e0f0; background: #22223a; }
-    .gal-bookmarks .bmark.cur { color: #e0e0f0; border-color: #7a6aaa; font-weight: 600; }
-    .gal-bookmarks .bmark .bx { color: #6c6c8e; margin-left: 6px; }
+    .gal-bookmarks .bmark:hover { color: #fff; background: #22223a; }
+    .gal-bookmarks .bmark.cur { color: #ffd479; font-weight: 600; }
+    .gal-bookmarks .bmark .bx { color: #6c6c8e; margin-left: auto; padding: 2px 6px; }
     .gal-bookmarks .bmark .bx:hover { color: #e87a7a; }
-    .gal-bookmarks .bmark-toggle {
-      background: transparent; border: none; color: #8a8aaa; font-size: 12px;
-      padding: 6px 6px; min-height: 32px; cursor: pointer; border-radius: 4px;
-    }
-    .gal-bookmarks .bmark-toggle:hover { color: #e0e0f0; background: #22223a; }
-    .gal-bookmarks .bmark-toggle.on { color: #ffd479; }
+    .gal-bookmarks .bmark-empty { color: #8a8aaa; font-size: 12px; padding: 8px 10px; }
     .gal-header select {
       background: #22223a; color: #e0e0f0; border: 1px solid #4a4a6c;
       border-radius: 4px; padding: 4px 8px; font-size: 12px; max-width: 220px;
@@ -205,6 +233,15 @@ ${SIMILAR_CSS}
     .gal-movesheet-list .mvdir:hover { border-color: #7a7aff; color: #fff; }
     .gal-movesheet-list .mvdir:disabled { opacity: 0.5; cursor: default; }
     .gal-movesheet-list .mvdir .mvn { color: #8a8aaa; font-size: 11px; }
+    .gal-movecrumbs { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
+    .gal-movecrumbs .crumb { background: transparent; border: none; color: #8a8aaa;
+      font-size: 12px; padding: 6px; min-height: 36px; cursor: pointer; border-radius: 4px; }
+    .gal-movecrumbs .crumb:hover { color: #e0e0f0; background: #22223a; }
+    .gal-movecrumbs .crumb:last-child { color: #e0e0f0; font-weight: 600; }
+    .gal-movecrumbs .csep { color: #4a4a6c; font-size: 12px; }
+    .gal-movefoot { display: flex; gap: 8px; }
+    .gal-movefoot .ee-btn { flex: 1; min-height: 44px; }
+    .gal-movesheet-sub { color: #8a8aaa; font-size: 11px; }
     .gal-viewer {
       display: none; position: absolute; inset: 0; background: rgba(8,8,16,0.96);
       z-index: 50; flex-direction: column; touch-action: none;
@@ -269,6 +306,7 @@ ${SIMILAR_CSS}
       /* Tighten (2026-12-08b): the wrapped header rows read as loose
          bands on a phone; smaller gap + padding pulls them together. */
       .gal-header { gap: 4px; padding: 8px 12px; }
+      .gal-row { gap: 6px; }
       /* Folder strip (2026-12-08b): on mobile folder cells leave the
          image grid and live in a horizontal chip row above it — the
          tree index stays reachable without eating grid real estate.
@@ -302,16 +340,17 @@ ${SIMILAR_CSS}
       .gal-crumbs .crumb { flex-shrink: 0; max-width: 42vw; overflow: hidden;
         text-overflow: ellipsis; white-space: nowrap; }
       .gal-header select, .gal-header .ee-btn, .gal-crumbs .crumb,
-      .gal-bookmarks .bmark, .gal-bookmarks .bmark-toggle { min-height: 44px; }
+      .gal-bookmarks .bmark, .gal-bookmarks .bmark-toggle,
+      .gal-bookmarks .bmark-caret { min-height: 44px; min-width: 44px; }
       .gal-header select { font-size: 16px; }
     }
   </style>
   <div class="gal-header">
+    <div class="gal-row gal-row1">
     <h1>Gallery <span class="subtitle">— generated images</span></h1>
     <button class="ee-btn gal-btn" data-act="toggle-controls" title="Show or hide the gallery controls">☰ Controls</button>
     <button class="ee-btn gal-btn" data-act="toggle-queues" title="Work queues — every tagged image across all folders and banks; open one in Studio or FaceCycle">🏷 Queues <span class="prov-badge" data-id="queue-count" hidden></span></button>
     <div class="gal-crumbs" data-id="crumbs"></div>
-    <div class="gal-ctl">
     <div class="gal-bookmarks" data-id="bookmarks"></div>
     <select data-act="bank" title="Gallery bank — primary is the Comfy output folder; extra banks are read-only unless marked writable"></select>
     <select data-act="sort" title="Sort — server-side, applies to the whole folder listing and its paging">
@@ -320,13 +359,16 @@ ${SIMILAR_CSS}
       <option value="name">Name A→Z</option>
       <option value="name_desc">Name Z→A</option>
     </select>
-    <span class="gal-status" data-id="status"></span>
+    </div>
+    <div class="gal-row gal-row2 gal-ctl">
+    <button class="ee-btn gal-btn gal-refresh" data-act="refresh" title="Refresh — check the current folder for new/removed files (cheap: does nothing when nothing changed)" aria-label="Refresh">⟳</button>
+    <button class="ee-btn gal-btn" data-act="new-folder" title="Create a new folder in the current folder">📁＋ New folder</button>
     <div class="gal-viewseg">
       <button class="ee-btn gal-btn" data-act="view-all">All</button>
       <button class="ee-btn gal-btn toggled" data-act="view-active">Active</button>
       <button class="ee-btn gal-btn" data-act="view-pending">🗑 Deletion (<span data-id="pending-count">0</span>)</button>
     </div>
-    <button class="ee-btn gal-btn" data-act="refresh" title="Check the current folder for new/removed files — cheap: does nothing when nothing changed, in-place update otherwise">⟳ Refresh</button>
+    <span class="gal-status" data-id="status"></span>
     <button class="ee-btn gal-btn" data-act="toggle-provsearch" title="Open or close the provenance search panel">🔎 Provenance search <span class="prov-badge" data-id="prov-count" hidden></span></button>
     <button class="ee-btn gal-btn" data-act="dupe-review" title="Queue an incremental duplicate review of this folder — new files are checked against the existing dupe families, never a cold re-scan">🔍 Dupe review</button>
     <button class="ee-btn gal-btn" data-act="select-mode">☰ Select</button>
@@ -367,8 +409,13 @@ ${SIMILAR_CSS}
   <div class="gal-movesheet" data-id="move-sheet" hidden>
     <div class="gal-movesheet-card">
       <div class="gal-movesheet-title">Move N images to…</div>
+      <div class="gal-movecrumbs" data-id="move-crumbs"></div>
+      <div class="gal-movesheet-sub" data-id="move-sub"></div>
       <div class="gal-movesheet-list" data-id="move-dirs"></div>
-      <button class="ee-btn" data-act="move-cancel">Cancel</button>
+      <div class="gal-movefoot">
+        <button class="ee-btn" data-act="move-cancel">Cancel</button>
+        <button class="ee-btn primary" data-act="move-here">Move here</button>
+      </div>
     </div>
   </div>
   <div class="gal-viewer" data-id="viewer">
@@ -456,7 +503,11 @@ export class Gallery {
       pdDeleteAll: panel.querySelector('[data-act="pd-delete-all"]'),
       moveSheet: panel.querySelector('[data-id="move-sheet"]'),
       moveDirs: panel.querySelector('[data-id="move-dirs"]'),
+      moveCrumbs: panel.querySelector('[data-id="move-crumbs"]'),
+      moveSub: panel.querySelector('[data-id="move-sub"]'),
+      moveHere: panel.querySelector('[data-act="move-here"]'),
       moveTitle: panel.querySelector('.gal-movesheet-title'),
+      newFolderBtn: panel.querySelector('[data-act="new-folder"]'),
     };
     // Issue #14 A2 / G10 (2026-12-09): provenance search in a drawer,
     // default CLOSED on every breakpoint. Opening is explicit (the
@@ -488,6 +539,10 @@ export class Gallery {
     // folder paths in localStorage, bank-agnostic like the restore.
     this.dir = loadLastDir();
     this.bookmarks = loadBookmarks();
+    this._bmarkOpen = false;
+    this.writable = true;   // current bank writability, from the listing
+    this.moveBrowseDir = '';
+    this._moveGen = 0;
     this.bank = 'primary';
     this.sort = 'new';   // Chunk D: server-side sort (new|old|name|name_desc)
     this.banks = [];
@@ -501,6 +556,7 @@ export class Gallery {
     this.pdBytes = 0;
     this.championPath = null;      // last ladder champion, for Gallery highlight
     this.loading = false;
+    this.listingLoaded = false;  // a listing page has landed (listing-sync gate)
     this.gen = 0;                 // bumps on reload: in-flight loadMore results from an older view are dropped
     this.anchor = null;           // {path, off, top}: where the user is, tracked while the tab is visible
     this.anchorRaf = 0;
@@ -599,6 +655,19 @@ export class Gallery {
     act('to-puppet-multi').addEventListener('click', () => this.launchPuppetMulti());
     act('move-multi').addEventListener('click', () => this.openMoveSheet());
     act('move-cancel').addEventListener('click', () => { this.el.moveSheet.hidden = true; });
+    act('move-here').addEventListener('click', () => this.moveSelected(this.moveBrowseDir));
+    act('new-folder').addEventListener('click', () => this.createFolder());
+    // Bookmark dropdown closes on outside click / Escape.
+    document.addEventListener('click', (e) => {
+      if (this._bmarkOpen && !this.el.bookmarks.contains(e.target)) {
+        this._bmarkOpen = false; this.renderBookmarks();
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && this._bmarkOpen) {
+        this._bmarkOpen = false; this.renderBookmarks();
+      }
+    });
     act('promote-multi').addEventListener('click', () => this.promoteMulti());
     this.el.bankSel.addEventListener('change', () => this.setBank(this.el.bankSel.value));
     this.el.sortSel.addEventListener('change', () => {
@@ -631,6 +700,29 @@ export class Gallery {
     this.renderCrumbs();
     this.renderBookmarks();
     this.reload();
+  }
+
+  // New folder (2026-12-17): prompt, validate client-side (server
+  // re-validates + jails), create in the current folder, slide the
+  // folder card in place — no listing refetch.
+  async createFolder() {
+    if (!this.writable) { this.toast('This bank is read-only — cannot create folders', true); return; }
+    const raw = window.prompt(`New folder in ${this.dir || 'the bank root'}:`);
+    if (raw === null) return;
+    const v = validateFolderName(raw);
+    if (!v.ok) { this.toast(v.error, true); return; }
+    try {
+      const r = await fetch('/api/gallery/mkdir', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dir: this.dir, name: v.name, bank: this.bank }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.detail || r.status);
+      if (this.viewFilter !== 'pending') this.addFolderCell(v.name);
+      this.toast(`Created folder ${j.dir || v.name}`);
+    } catch (err) {
+      this.toast(`New folder failed: ${err.message}`, true);
+    }
   }
 
   // ---- in-gallery dupe review queue (v1.5) -------------------------------
@@ -719,10 +811,15 @@ export class Gallery {
       const d = e.detail || {};
       if (d.path) this.openProvenanceResult({ bank: d.bank || 'primary', path: d.path });
     });
-    // FaceCycle Replace saved a new file into the current folder: add it in place.
+    // Listing sync (2026-12-17): saves/promotes/replaces/moves from
+    // other modules slide into this listing in memory — loaded or
+    // not visible, no refetch. Legacy single-path event kept.
+    window.addEventListener('ellieedit:gallery-files-changed', e => {
+      this.applyGalleryFilesChanged(e.detail || {});
+    });
     window.addEventListener('ellieedit:gallery-file-added', e => {
       const p = e.detail?.path;
-      if (p && this.isVisible()) this.insertNewTop(p);
+      if (p) this.applyGalleryFilesChanged({ added: [{ path: p }] });
     });
     window.addEventListener('ellieedit:ladder-complete', e => {
       const ch = e.detail?.champion;
@@ -874,7 +971,7 @@ export class Gallery {
           { note: 'Bank' }, ...opts(bankSel),
           { note: 'Sort' }, ...opts(sortSel),
         ] });
-        const head = this.panel.querySelector('.gal-header');
+        const head = this.panel.querySelector('.gal-row1');
         if (head) head.appendChild(more.el);
         // Mobile triage (2026-12-17): the viewer bar keeps Promote, Data,
         // zoom, and close visible — the nine other actions tuck into a
@@ -1247,45 +1344,103 @@ export class Gallery {
       { detail: { urls: plan.urls, names: plan.names, provenance: plan.provenance } }));
   }
 
-  // ── G9 multi-select move (2026-12-09) ───────────────────────────────
-  // A plain folder-picker sheet over the current folder's world: the bank
-  // root, the ancestor chain of the open folder, and its visible subfolders.
-  // Each item moves within its own bank (POST /api/gallery/move), the
-  // server verifies every file at its destination, and the UI reports
-  // exactly which files moved and which didn't. Moved files leave the
-  // selection; failures stay selected.
-  moveDirChoices() {
-    const dirs = new Set(['']);
-    const parts = (this.dir || '').split('/').filter(Boolean);
-    for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join('/'));
-    for (const cell of this.el.grid.children) {
-      if (cell.dataset.folder) dirs.add(joinDir(this.dir, cell.dataset.folder));
-    }
-    dirs.delete(this.dir);   // moving into the open folder is a no-op
-    return [...dirs];
-  }
-
-  openMoveSheet() {
+  // ── G9 multi-select move (2026-12-09; navigable picker 2026-12-17) ──
+  // The old picker listed bank root + ancestors + visible subfolders as
+  // one-tap destinations, reading folder cells from the GRID only — on
+  // mobile the cells live in the folder strip, so it showed just
+  // "Bank root", and nowhere could you descend into a subfolder's
+  // subfolders. Now: browse the bank's folder tree (breadcrumb + up +
+  // enter subfolder, fetched per level via the dirs_only listing),
+  // then "Move here" commits. Each item moves within its own bank
+  // (POST /api/gallery/move); the server verifies every file at its
+  // destination and the UI reports exactly what moved.
+  async openMoveSheet() {
     const n = this.selected.size;
     if (!n) return;
     this.el.moveTitle.textContent = `Move ${n} image${n === 1 ? '' : 's'} to…`;
+    const banks = new Set([...this.selected.values()].map(i => i.bank || 'primary'));
+    this.el.moveSub.textContent = banks.size > 1
+      ? 'Mixed banks: each image moves to this folder in its own bank.'
+      : '';
+    this.el.moveSheet.hidden = false;
+    await this.browseMoveDir(this.dir);
+  }
+
+  async browseMoveDir(dir) {
+    const gen = ++this._moveGen;
+    this.moveBrowseDir = dir;
+    const n = this.selected.size;
+    const here = dir === this.dir;
+    this.el.moveHere.disabled = here;
+    this.el.moveHere.textContent = here ? 'Already here'
+      : `Move ${n} here${dir ? ` — ${dir}` : ' — bank root'}`;
+    // Breadcrumb: root + each ancestor, click to jump up.
+    const crumbs = this.el.moveCrumbs;
+    crumbs.innerHTML = '';
+    crumbsFor(dir).forEach((c, i) => {
+      if (i) {
+        const sep = document.createElement('span');
+        sep.className = 'csep'; sep.textContent = '›';
+        crumbs.appendChild(sep);
+      }
+      const b = document.createElement('button');
+      b.className = 'crumb';
+      b.textContent = c.dir ? c.name : '📁 Bank root';
+      b.title = c.dir || 'Bank root';
+      b.addEventListener('click', () => this.browseMoveDir(c.dir));
+      crumbs.appendChild(b);
+    });
     const list = this.el.moveDirs;
     list.innerHTML = '';
-    for (const d of this.moveDirChoices()) {
+    const loading = document.createElement('div');
+    loading.className = 'gal-movesheet-sub';
+    loading.textContent = 'Loading folders…';
+    list.appendChild(loading);
+    let subdirs = [];
+    try {
+      const p = new URLSearchParams({ dir, pending: 'active', bank: this.bank, dirs_only: '1' });
+      const r = await fetch('/api/gallery/list?' + p);
+      if (!r.ok) throw new Error(r.status);
+      subdirs = ((await r.json()).subdirs || []).filter(isBrowsableDir);
+    } catch (err) {
+      if (gen !== this._moveGen) return;
+      list.innerHTML = '';
+      const e = document.createElement('div');
+      e.className = 'gal-movesheet-sub';
+      e.textContent = `Could not list folders: ${err.message}`;
+      list.appendChild(e);
+      return;
+    }
+    if (gen !== this._moveGen) return;   // a newer browse superseded this
+    list.innerHTML = '';
+    if (dir) {
+      const up = document.createElement('button');
+      up.className = 'mvdir';
+      up.textContent = '⬆ Up one level';
+      up.addEventListener('click', () => this.browseMoveDir(parentOf(dir)));
+      list.appendChild(up);
+    }
+    for (const d of subdirs) {
       const b = document.createElement('button');
       b.className = 'mvdir';
-      b.textContent = d || '📁 Bank root';
-      b.title = d || 'Bank root';
-      b.addEventListener('click', () => this.moveSelected(d));
+      b.textContent = `📁 ${d} ›`;
+      b.title = `Open ${joinDir(dir, d)}`;
+      b.addEventListener('click', () => this.browseMoveDir(joinDir(dir, d)));
       list.appendChild(b);
     }
-    this.el.moveSheet.hidden = false;
+    if (!subdirs.length) {
+      const e = document.createElement('div');
+      e.className = 'gal-movesheet-sub';
+      e.textContent = 'No subfolders here.';
+      list.appendChild(e);
+    }
   }
 
   async moveSelected(destDir) {
     const items = [...this.selected.values()];
     if (!items.length) { this.el.moveSheet.hidden = true; return; }
     for (const b of this.el.moveDirs.children) b.disabled = true;
+    this.el.moveHere.disabled = true;
     this.el.moveTitle.textContent = `Moving ${items.length}…`;
     try {
       const r = await fetch('/api/gallery/move', {
@@ -1322,11 +1477,18 @@ export class Gallery {
       }
       this.updateStatus();
       this.updateMarkCount();
+      announceGalleryFiles({
+        added: (j.results || []).filter(r => r.ok && r.dest)
+          .map(r => ({ path: r.dest, bank: r.bank })),
+        removed: items.filter(i => movedKeys.has(keyOf(i)))
+          .map(i => ({ path: relOf(i), bank: i.bank || 'primary' })),
+      });
     } catch (err) {
       this.toast(`Move failed: ${err.message}`, true);
       this.el.moveSheet.hidden = true;
     } finally {
       for (const b of this.el.moveDirs.children) b.disabled = false;
+      this.el.moveHere.disabled = this.moveBrowseDir === this.dir;
     }
   }
 
@@ -1439,8 +1601,7 @@ export class Gallery {
       this.toast(`Promoted ${item.name} → ${tag}`);
       // The destination path lets the Library slide the new item
       // in at its list position instead of reloading the grid.
-      window.dispatchEvent(new CustomEvent('ellieedit:library-changed',
-        { detail: { path: j.path } }));
+      if (j.path) announceLibraryFiles({ added: [{ path: j.path }] });
       return 'moved';
     } catch (err) {
       this.toast(`Promote failed: ${err.message}`, true);
@@ -1625,33 +1786,62 @@ export class Gallery {
     });
   }
 
-  // Folder bookmarks + last folder (2026-11-29): a toggle for the
-  // current folder (not at root — the '/' crumb already is root) plus
-  // a jump chip per bookmark, each with a ✕ to remove it. The row stays
-  // empty at root with no bookmarks, so it adds no visual noise there.
+  // Folder bookmarks (2026-11-29; icon+dropdown 2026-12-17): the
+  // star is icon-only — ☆ outline when the current folder is not
+  // bookmarked, ★ filled when it is — and toggles it. The caret
+  // opens the dropdown listing bookmarks to navigate to (each with
+  // ✕ to remove). Always rendered, root included, so the affordance
+  // is discoverable; the star is disabled at root (the '/' crumb
+  // already is root) while the caret still navigates. Lives in
+  // header row 1, so it is reachable on mobile without the drawer.
   renderBookmarks() {
     const host = this.el.bookmarks;
     if (!host) return;
     host.innerHTML = '';
-    if (!this.bookmarks.length && !this.dir) return;
-    if (this.dir) {
-      const on = this.bookmarks.includes(this.dir);
-      const t = document.createElement('button');
-      t.className = 'bmark-toggle' + (on ? ' on' : '');
-      t.textContent = on ? '★ Bookmarked' : '☆ Bookmark this folder';
-      t.title = on ? 'Remove this folder from bookmarks' : 'Bookmark this folder';
-      t.addEventListener('click', () => {
-        this.bookmarks = toggleBookmark(this.bookmarks, this.dir);
-        saveBookmarks(this.bookmarks);
-        this.renderBookmarks();
-      });
-      host.appendChild(t);
+    const on = !!this.dir && this.bookmarks.includes(this.dir);
+    const t = document.createElement('button');
+    t.className = 'bmark-toggle' + (on ? ' on' : '');
+    t.textContent = on ? '★' : '☆';
+    t.setAttribute('aria-pressed', String(on));
+    t.setAttribute('aria-label', on ? 'Remove bookmark for this folder' : 'Bookmark this folder');
+    t.title = !this.dir ? 'Open a folder to bookmark it (root needs none)'
+      : on ? 'Remove this folder from bookmarks' : 'Bookmark this folder';
+    t.disabled = !this.dir;
+    t.addEventListener('click', () => {
+      this.bookmarks = toggleBookmark(this.bookmarks, this.dir);
+      saveBookmarks(this.bookmarks);
+      this.renderBookmarks();
+    });
+    const caret = document.createElement('button');
+    caret.className = 'bmark-caret';
+    caret.textContent = '▾';
+    caret.setAttribute('aria-haspopup', 'menu');
+    caret.setAttribute('aria-expanded', String(this._bmarkOpen));
+    caret.setAttribute('aria-label', 'Bookmarked folders');
+    caret.title = 'Bookmarked folders';
+    caret.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._bmarkOpen = !this._bmarkOpen;
+      this.renderBookmarks();
+    });
+    host.append(t, caret);
+    const menu = document.createElement('div');
+    menu.className = 'bmark-menu';
+    menu.setAttribute('role', 'menu');
+    menu.hidden = !this._bmarkOpen;
+    if (!this.bookmarks.length) {
+      const e = document.createElement('div');
+      e.className = 'bmark-empty';
+      e.textContent = 'No bookmarks yet — ☆ bookmarks the current folder.';
+      menu.appendChild(e);
     }
     for (const d of this.bookmarks) {
       const b = document.createElement('button');
       b.className = 'bmark' + (d === this.dir ? ' cur' : '');
+      b.setAttribute('role', 'menuitem');
       b.title = d;
-      b.textContent = d;
+      const label = document.createElement('span');
+      label.textContent = `★ ${d}`;
       const x = document.createElement('span');
       x.className = 'bx'; x.textContent = '✕'; x.title = 'Remove bookmark';
       x.addEventListener('click', (e) => {
@@ -1660,10 +1850,15 @@ export class Gallery {
         saveBookmarks(this.bookmarks);
         this.renderBookmarks();
       });
-      b.appendChild(x);
-      b.addEventListener('click', () => { this.setDir(d); });
-      host.appendChild(b);
+      b.append(label, x);
+      b.addEventListener('click', () => {
+        this._bmarkOpen = false;
+        this.setDir(d);
+        this.renderBookmarks();
+      });
+      menu.appendChild(b);
     }
+    host.appendChild(menu);
   }
 
   setDir(dir) {
@@ -1754,6 +1949,15 @@ export class Gallery {
       if (!r.ok) throw new Error(r.status);
       const data = await r.json();
       if (gen !== this.gen) return;   // view was reloaded while this page was in flight
+      if (typeof data.writable === 'boolean') {
+        this.writable = data.writable;
+        if (this.el.newFolderBtn) {
+          this.el.newFolderBtn.disabled = !data.writable;
+          this.el.newFolderBtn.title = data.writable
+            ? 'Create a new folder in the current folder'
+            : 'This bank is read-only — cannot create folders';
+        }
+      }
       const start = this.items.length;
       // v1.5 normalization: rel + bank + cross-bank identity on every item.
       for (const it of data.items) {
@@ -1762,7 +1966,13 @@ export class Gallery {
         it.manifest_key = it.manifest_key || it.path;
         it.writable = it.writable !== false;
       }
+      // Dedupe on append (listing-sync backstop): an in-memory insert
+      // shifts offset/mtime paging, so a later page can re-offer an
+      // item already shown — never show it twice.
+      const knownKeys = new Set(this.items.map(i => keyOf(i)));
+      data.items = data.items.filter(i => !knownKeys.has(keyOf(i)));
       this.items.push(...data.items);
+      this.listingLoaded = true;
       this.cursor = data.next_cursor;
       // Folder cards render FIRST on the first page of a browse level
       // (2026-11-29): a page holds up to 100 images, and building every
@@ -1993,21 +2203,78 @@ export class Gallery {
     return cell;
   }
 
-  // ── Manual gallery updates (2026-10-16g) — no full reload ──
-  // FaceCycle Replace just saved a new file server-side; slide it in at the
-  // top of the Active grid without refetching the listing. Folder cells stay
-  // above images, matching loadMore's first-page layout.
+  // ── Listing sync (2026-12-17) — manual in-memory updates ──
+  // Added files that belong in the current folder/bank/view slide in
+  // at their sort position; updated files refresh their thumb in
+  // place; removed files leave. Anything else (other folder, beyond
+  // loaded pages, listing never loaded) is skipped honestly — it
+  // appears on navigation/scroll/Refresh. No refetch, no duplicates
+  // (planner update-action + loadMore dedupe).
+  applyGalleryFilesChanged(detail = {}) {
+    if (!this.listingLoaded) return;
+    let changed = false;
+    for (const entry of detail.removed || []) {
+      const bank = entry.bank || 'primary';
+      const idx = this.items.findIndex(i =>
+        i.path === entry.path && (i.bank || 'primary') === bank);
+      if (idx < 0) continue;
+      const [gone] = this.items.splice(idx, 1);
+      this.cellForKey(keyOf(gone))?.remove();
+      this.selected.delete(keyOf(gone));
+      changed = true;
+    }
+    const upsert = (entry) => {
+      const plan = planGalleryInsert({
+        items: this.items, dir: this.dir, bank: this.bank, sort: this.sort,
+        viewFilter: this.viewFilter, cursor: this.cursor, entry });
+      if (plan.action === 'skip') return;
+      if (plan.action === 'update') {
+        const item = this.items[plan.index];
+        if (entry.mtime) item.mtime = entry.mtime;
+        if (entry.width) item.width = entry.width;
+        if (entry.height) item.height = entry.height;
+        const img = this.gridImgFor(item);
+        if (img) {
+          const bust = `${this.thumbUrl(item)}&t=${Date.now()}`;
+          if (img.dataset.src) img.dataset.src = bust; else img.src = bust;
+        }
+        changed = true;
+        return;
+      }
+      const item = {
+        path: entry.path, rel: entry.path,
+        name: entry.name || nameOf(entry.path),
+        bank: entry.bank || 'primary',
+        bank_label: entry.bank_label,
+        manifest_key: (entry.bank && entry.bank !== 'primary')
+          ? `bank:${entry.bank}:${entry.path}` : entry.path,
+        writable: true, pending: false,
+        mtime: entry.mtime || Math.floor(Date.now() / 1000),
+        width: entry.width, height: entry.height,
+      };
+      this.items.splice(plan.index, 0, item);
+      const cell = this.addCell(item, plan.index);
+      // Position among image cells (folder cells stay above images):
+      // before the image cell now following it, else at the end.
+      const next = this.items[plan.index + 1];
+      const anchor = next ? this.cellForKey(keyOf(next)) : null;
+      if (anchor) this.el.grid.insertBefore(cell, anchor);
+      else this.el.grid.appendChild(cell);
+      changed = true;
+    };
+    for (const entry of detail.added || []) upsert(entry);
+    for (const entry of detail.updated || []) upsert(entry);
+    if (changed) {
+      this.updateStatus();
+      this.applyBadges();
+      this.updateActionBars();
+      this.updateMarkCount();
+    }
+  }
+
+  // Back-compat wrapper (FaceCycle Replace era callers/tests).
   insertNewTop(path) {
-    if (this.viewFilter !== 'active') return;   // other views refresh on activation
-    if (this.items.some(i => i.path === path)) return;
-    const item = { path, rel: path, name: path.split('/').pop(),
-                   bank: 'primary', manifest_key: path, writable: true };
-    this.items.unshift(item);
-    const cell = this.addCell(item, 0);
-    const firstImage = [...this.el.grid.children].find(c => !c.classList.contains('folder'));
-    this.el.grid.insertBefore(cell, firstImage || null);
-    this.updateStatus();
-    this.applyBadges();
+    this.applyGalleryFilesChanged({ added: [{ path }] });
   }
 
   // Cheap refresh: fetch ONE page of the current listing and compare paths.

@@ -32,3 +32,20 @@ export function joinDir(dir, name) {
 export function isBrowsableDir(name) {
   return !!name && !name.startsWith('.') && name !== 'ellieedit_tmp';
 }
+
+// New-folder name validation (2026-12-17), mirrored server-side in
+// POST /api/gallery/mkdir: ONE path segment — no separators, no
+// traversal, no leading dot (dot-dirs are hidden from listings, so
+// creating one would make an invisible folder), no reserved tmp dir.
+// Returns {ok:true, name} (trimmed) or {ok:false, error}.
+export function validateFolderName(raw) {
+  const name = String(raw ?? '').trim();
+  if (!name) return { ok: false, error: 'Folder name is empty' };
+  if (name.length > 255) return { ok: false, error: 'Folder name is too long (255 max)' };
+  if (/[/\\]/.test(name)) return { ok: false, error: 'Folder name cannot contain / or \\' };
+  if (name === '.' || name === '..') return { ok: false, error: 'Folder name cannot be . or ..' };
+  if (name.startsWith('.')) return { ok: false, error: 'Folder names cannot start with a dot (hidden from listings)' };
+  if (name === 'ellieedit_tmp') return { ok: false, error: 'ellieedit_tmp is reserved' };
+  if (/[\u0000-\u001f\u007f]/.test(name)) return { ok: false, error: 'Folder name contains control characters' };
+  return { ok: true, name };
+}

@@ -155,3 +155,22 @@ gather/gallery member.
   body. The reviewer audits the numbers and spot-runs changed-file
   tests rather than re-running everything; a full independent re-run
   happens only for ledger/engine PRs or when the numbers disagree.
+
+## Gallery/Library listing-sync + mkdir (2026-12-17)
+
+- `POST /api/gallery/mkdir {dir, name, bank}` creates ONE folder:
+  single-segment name (no separators/traversal/leading dot/reserved
+  `ellieedit_tmp`), writable bank, jailed parent, 409 if anything
+  exists there. `POST /api/gallery/move` accepts `dest_dir: ""`
+  (bank root — previously always rejected).
+- Listing-sync: after save/promote/replace/move, producers announce
+  `ellieedit:gallery-files-changed` / `ellieedit:library-changed`
+  with `{added, updated, removed}` entries (`{path, bank?}`; library
+  detail also carries legacy `path`). Gallery/Library apply them to
+  the in-memory listing only when loaded and the file belongs in the
+  current view (folder/bank/filter/sort position — planners in
+  `frontend/js/modules/listing-sync.js`); otherwise the file appears
+  on navigation/scroll/Refresh. Page appends dedupe by identity, so
+  an in-memory insert can never double-show. New producers must
+  announce through `announceGalleryFiles`/`announceLibraryFiles`,
+  not ad-hoc events.

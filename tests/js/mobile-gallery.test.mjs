@@ -48,13 +48,13 @@ test('finding 1b: grid floor under 900px', () => {
 });
 
 test('finding 2: header controls collapse behind a toggle on mobile', () => {
+  // 2026-12-17 two-row header: row 2 (.gal-ctl) is a real flex row on
+  // desktop, the collapsible drawer on mobile; toggle hidden on desktop.
   assert.match(gallery, /data-act="toggle-controls"/);
-  assert.match(gallery, /<div class="gal-ctl">/);
+  assert.match(gallery, /<div class="gal-row gal-row2 gal-ctl">/);
   assert.match(gallery, /classList\.toggle\('show-ctl'\)/);
-  // Desktop-untouched: the wrapper is display:contents OUTSIDE any query,
-  // and the toggle is hidden OUTSIDE any query.
   assert.match(desktop('js/modules/gallery.js'),
-    /\.gal-ctl \{ display: contents; \}/);
+    /\.gal-ctl \{ display: flex; \}/);
   assert.match(desktop('js/modules/gallery.js'),
     /\[data-act="toggle-controls"\] \{ display: none; \}/);
   assert.match(mobile('js/modules/gallery.js'),
@@ -73,7 +73,8 @@ test('finding 3: breadcrumb single-line, swipeable, ellipsis under 900px', () =>
 test('finding 4: 44px touch targets under 900px, 16px inputs', () => {
   const m = mobile('js/modules/gallery.js');
   assert.match(m, /\.gal-header select, \.gal-header \.ee-btn, \.gal-crumbs \.crumb,/);
-  assert.match(m, /min-height: 44px; \}/);
+  // 2026-12-17: bookmark icon+caret join the 44px rule (min-width too).
+  assert.match(m, /\.gal-bookmarks \.bmark-caret \{ min-height: 44px; min-width: 44px; \}/);
   assert.match(m, /\.gal-header select \{ font-size: 16px; \}/);
   assert.match(mobile('index.html'), /\.tab \{ min-height: 44px; \}/);
   const p = mobile('js/modules/provenance.js');
@@ -102,12 +103,13 @@ test('finding 9: safe-area insets under 900px', () => {
   assert.match(m, /padding-bottom: calc\(3px \+ env\(safe-area-inset-bottom\)\);/);
 });
 
-test('finding 10 (2026-12-08b): bookmarks live in the controls drawer; desktop keeps display:contents', () => {
-  // Bookmarks div nested inside .gal-ctl: on desktop display:contents keeps
-  // it a direct flex item in the same visual position; on mobile it hides
-  // with the drawer.
-  assert.match(gallery, /<div class="gal-ctl">\s*\n\s*<div class="gal-bookmarks" data-id="bookmarks"><\/div>/);
-  assert.doesNotMatch(gallery, /<div class="gal-bookmarks" data-id="bookmarks"><\/div>\s*\n\s*<div class="gal-ctl">/);
+test('finding 10 (2026-12-17): bookmarks live in header row 1, mobile-reachable', () => {
+  // Supersedes 2026-12-08b (bookmarks in the controls drawer): the
+  // icon+dropdown sits in row 1 beside the crumbs, outside .gal-ctl,
+  // so it is reachable on mobile without opening the drawer.
+  const row1 = gallery.slice(gallery.indexOf('gal-row gal-row1'),
+                             gallery.indexOf('gal-row gal-row2'));
+  assert.match(row1, /<div class="gal-bookmarks" data-id="bookmarks"><\/div>/);
 });
 
 test('finding 11 (2026-12-08b): folder strip under 900px; cells move out of the grid', () => {

@@ -16,6 +16,7 @@ import { createMoreButton } from './ee-more.js';
 import { isTypingTarget } from '../key-guards.js';
 import { askTag, recordTags } from '../components/tag-picker.js';
 import { buildListParams, countLine, sortParam } from './library-core.js';
+import { planLibraryInsert, nameOf } from './listing-sync.js';
 import { libraryDetails } from './viewer-details.js';
 import { bindViewerZoom } from './zoom-viewer.js';
 import { openSimilarOverlay, SIMILAR_CSS } from './similar-overlay.js';
@@ -503,7 +504,11 @@ class LibraryView {
     // is filtered out / beyond the first page), in place.
     window.addEventListener('ellieedit:library-changed', e => {
       this.loadPending();
-      if (e.detail?.path) this.insertLibraryItem(e.detail.path);
+      const d = e.detail || {};
+      const added = d.added?.length ? d.added
+        : (d.path ? [{ path: d.path }] : []);
+      this.applyLibraryFilesChanged({ added, updated: d.updated || [],
+                                      removed: d.removed || [] });
     });
     this.bindViewer();
   }
@@ -612,6 +617,66 @@ class LibraryView {
     }
   }
 
+  // Listing sync (2026-12-17): added/updated/removed applied to the
+  // in-memory listing. Entries carrying name/mtime insert manually
+  // with NO fetch; path-only entries (promote) fall back to the
+  // first-page fetch below, once for the batch. Filtered-out /
+  // set-view / beyond-loaded entries skip honestly.
+  applyLibraryFilesChanged({ added = [], updated = [], removed = [] } = {}) {
+    let changed = false;
+    for (const entry of removed) {
+      const idx = this.items.findIndex(i => i.path === entry.path);
+      if (idx < 0) continue;
+      this.items.splice(idx, 1);
+      [...this.el.grid.children]
+        .find(c => c.dataset.path === entry.path)?.remove();
+      this.selected.delete(entry.path);
+      this.total = Math.max(0, this.total - 1);
+      changed = true;
+    }
+    const manual = [];
+    const fetchPaths = [];
+    for (const entry of [...added, ...updated]) {
+      if (entry.name || entry.mtime
+          || this.items.some(i => i.path === entry.path)) manual.push(entry);
+      else fetchPaths.push(entry.path);
+    }
+    for (const entry of manual) {
+      if (!this.items.length && !this._listingLoaded) continue;
+      const plan = planLibraryInsert({
+        items: this.items, sort: this.sort, cursor: this.cursor,
+        tag: this.tag, subject: this.subject, shot: this.shot, q: this.q,
+        setViewMode: this.setViewMode, entry });
+      if (plan.action === 'skip') continue;
+      if (plan.action === 'update') {
+        const item = this.items[plan.index];
+        if (entry.mtime) item.mtime = entry.mtime;
+        const cell = [...this.el.grid.children]
+          .find(c => c.dataset.path === item.path);
+        const img = cell?.querySelector('img');
+        if (img) {
+          const bust = `/api/library/thumb?path=${encodeURIComponent(item.path)}&t=${Date.now()}`;
+          if (img.dataset.src) img.dataset.src = bust; else img.src = bust;
+        }
+        changed = true;
+        continue;
+      }
+      const item = { path: entry.path, name: entry.name || nameOf(entry.path),
+                     mtime: entry.mtime || Math.floor(Date.now() / 1000),
+                     tags: entry.tags || [], meta: entry.meta || {} };
+      this.items.splice(plan.index, 0, item);
+      const cell = this.addCell(item, plan.index);
+      if (cell) this.el.grid.insertBefore(cell, this.el.grid.children[plan.index] || null);
+      this.total += 1;
+      changed = true;
+    }
+    if (changed) {
+      this.shown = this.el.grid.children.length;
+      this.el.status.textContent = countLine(this.shown, this.total, this.tag);
+    }
+    if (fetchPaths.length) this.insertLibraryItems(fetchPaths);
+  }
+
   // Slide one newly promoted item in at its list position, in
   // place — no reload, no scroll move, no thumbnail burst (the
   // cell's thumb is assigned by the IntersectionObserver when
@@ -621,9 +686,11 @@ class LibraryView {
   // is not on the first page of the current filtered listing
   // (filtered out, or beyond page one — it appears on scroll
   // or Refresh, and totals/tags are still updated in place).
-  async insertLibraryItem(path) {
-    if (this.setViewMode || !this.items.length) return;
-    if (this.items.some(i => i.path === path)) return;
+  async insertLibraryItem(path) { return this.insertLibraryItems([path]); }
+
+  async insertLibraryItems(paths) {
+    const want = paths.filter(p => !this.items.some(i => i.path === p));
+    if (this.setViewMode || !this.items.length || !want.length) return;
     let d;
     try {
       const qs = buildListParams({ tag: this.tag, cursor: 0,
@@ -633,25 +700,28 @@ class LibraryView {
     this.total = d.total;
     this.renderTags(d.tags, d.total_all ?? d.total);
     const fresh = d.items || [];
-    const idx = fresh.findIndex(i => i.path === path);
-    if (idx === -1) {
-      this.el.status.textContent = countLine(this.shown, d.total, this.tag);
-      return;
+    let inserted = false;
+    for (const path of want) {
+      if (this.items.some(i => i.path === path)) continue;
+      const idx = fresh.findIndex(i => i.path === path);
+      if (idx === -1) continue;   // filtered out / beyond page one
+      const item = fresh[idx];
+      // Insertion point: the first current cell that sits after
+      // the new item in list order (fresh index > idx, or not on
+      // the fresh first page at all, hence after it).
+      let insertAt = this.items.length;
+      for (let i = 0; i < this.items.length; i++) {
+        const fi = fresh.findIndex(f => f.path === this.items[i].path);
+        if (fi === -1 || fi > idx) { insertAt = i; break; }
+      }
+      this.items.splice(insertAt, 0, item);
+      const cell = this.addCell(item, insertAt);
+      if (cell) this.el.grid.insertBefore(cell, this.el.grid.children[insertAt] || null);
+      inserted = true;
     }
-    const item = fresh[idx];
-    // Insertion point: the first current cell that sits after
-    // the new item in list order (fresh index > idx, or not on
-    // the fresh first page at all, hence after it).
-    let insertAt = this.items.length;
-    for (let i = 0; i < this.items.length; i++) {
-      const fi = fresh.findIndex(f => f.path === this.items[i].path);
-      if (fi === -1 || fi > idx) { insertAt = i; break; }
-    }
-    this.items.splice(insertAt, 0, item);
-    const cell = this.addCell(item, insertAt);
-    if (cell) this.el.grid.insertBefore(cell, this.el.grid.children[insertAt] || null);
     this.shown = this.el.grid.children.length;
     this.el.status.textContent = countLine(this.shown, d.total, this.tag);
+    return inserted;
   }
 
   async load() {
@@ -671,7 +741,12 @@ class LibraryView {
         this.renderTags(d.tags, d.total_all ?? d.total);
         this.renderMetaFilters(d.meta_vocab);
       }
+      this._listingLoaded = true;
       for (const item of d.items) {
+        // Dedupe on append (listing-sync backstop): an in-memory
+        // insert shifts the offset cursor, so a later page can
+        // re-offer an item already shown — never show it twice.
+        if (this.items.some(i => i.path === item.path)) continue;
         this.items.push(item);
         this.addCell(item, this.items.length - 1);
       }

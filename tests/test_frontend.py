@@ -888,13 +888,17 @@ def test_foxden_reorg_order():
 
 
 def test_facecycle_status_hud_pill():
-    """2026-10-29 HUD pill: the status band takes no row — it is
-    absolutely positioned over the canvas bottom, never blocks
-    canvas clicks, and fades when nothing actionable changed,
+    """2026-10-29 HUD pill, docked 2026-12-17: the status pill used
+    to float absolute over the canvas bottom (info hover covering
+    the working area); it now sits in-flow in the Media row under
+    the canvas, and still fades when nothing actionable changed,
     while preview/generating/fallback/mask/failure stay loud."""
     src = (HERE.parent / "frontend" / "js" / "modules" / "facecycle.js").read_text()
     css = src[src.index("function panelHTML"):src.index("export class FaceCycle")]
-    assert "position: absolute" in css and "pointer-events: none" in css
+    status_css = css[css.index(".fc-status {"):css.index(".fc-status.fc-dim")]
+    assert "position: absolute" not in status_css
+    assert "bottom: 64px" not in status_css
+    assert "flex: 1" in status_css
     assert ".fc-status.fc-dim" in css
     assert "fadeStatusPill" in src
     assert "Preview:" in src[src.index("fadeStatusPill() {"):]
@@ -1054,7 +1058,9 @@ def test_library_keep_alive_no_reload_on_tab_activation():
     assert "this.openViewer(this.items.findIndex(i => i.path === item.path))" in src
     assert "return cell;" in src
     gal = (HERE.parent / "frontend" / "js" / "modules" / "gallery.js").read_text()
-    assert "detail: { path: j.path }" in gal
+    # 2026-12-17 listing-sync: promote announces via the helper
+    # (legacy detail.path is set inside announceLibraryFiles).
+    assert "announceLibraryFiles({ added: [{ path: j.path }] })" in gal
     assert "const j = await r.json().catch(() => ({}));" in gal
 
 
@@ -1193,7 +1199,8 @@ def test_chunk_d_gallery_library_sort_controls():
     assert "GALLERY_SORTS" in gpy and "LIBRARY_SORTS" in lpy
     assert "def sort_files" in gpy and "def sort_rows" in lpy
     # every Library list fetch passes the sort through the helper
-    assert lib.count("sort: this.sort") == 3
+    # 3 list fetches + 1 listing-sync planner call (2026-12-17).
+    assert lib.count("sort: this.sort") == 4
     # Library perf: cache headers now match gallery, next-page thumbs warm
     assert '"Cache-Control": "public, max-age=86400"' in lpy
     assert "_gallery_mod.warm_thumbs" in lpy
@@ -1830,8 +1837,11 @@ def test_stage4_batch_and_candidate_pins():
     html = studio[studio.index('<input type="checkbox" data-id="save-all"'):]
     at = html.index("<input")
     input_tag = html[at:html.index(">", at) + 1]
-    assert input_tag == '<input type="checkbox" data-id="save-all" style="width:auto">', input_tag
-    assert "save all outputs to gallery" in studio
+    # 2026-12-17: Save All is a full-width toggle under the save
+    # buttons (no style attr, no explainer text; default still off).
+    assert input_tag == '<input type="checkbox" data-id="save-all">', input_tag
+    assert "Save all outputs to Gallery" in studio
+    assert "st-saveall-toggle" in studio
 
 
 def test_stage4_canvas_preview_pins():
@@ -1913,7 +1923,8 @@ def test_stage4_mask_and_provenance_pins():
     assert "🎭 Run mask edit" in studio   # the parent button's mask label
     assert "el.runbtn.disabled = true;" in mask_run
     assert "el.runbtn.disabled = false;" in mask_run
-    assert "Run from the button below" in studio
+    # Explainer pared 2026-12-17: no run-from-below hintline.
+    assert "Run from the button below" not in studio
     assert "if (verb === 'mask') runMask();" in studio
     assert "else if (verb === 'generate') generate();" in studio
     # model picker: schema-driven, edit-role models only, Klein 4B enabled
@@ -2474,12 +2485,14 @@ def test_gallery_folder_bookmarks_last_folder():
     # the row: toggle for the current folder (never at root), jump chips
     # with a remove ✕ each; a jump goes through setDir
     assert "renderBookmarks() {" in gal
-    assert "if (!this.bookmarks.length && !this.dir) return;" in gal
-    assert "if (this.dir) {" in gal
-    assert "'☆ Bookmark this folder'" in gal and "'★ Bookmarked'" in gal
+    # 2026-12-17 icon+dropdown: always rendered (discoverable),
+    # star disabled at root, caret navigates.
+    assert "bmark-caret" in gal and "t.disabled = !this.dir;" in gal
+    # icon-only star: outline/filled by bookmarked state, no text
+    assert "t.textContent = on ? '★' : '☆';" in gal
     assert "toggleBookmark(this.bookmarks, this.dir)" in gal
     assert "saveBookmarks(this.bookmarks);" in gal
-    assert "b.addEventListener('click', () => { this.setDir(d); });" in gal
+    assert "this.setDir(d);" in gal
     assert "e.stopPropagation();" in gal
     # bank switch resets to root and remembers that, so a reload after a
     # switch lands at root rather than a folder from the other bank

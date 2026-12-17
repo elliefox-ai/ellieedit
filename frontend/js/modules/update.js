@@ -5,6 +5,7 @@
 // Library via the save-family machinery. No delete here by design.
 import { registerModule } from '../shell.js';
 import { createMoreButton } from './ee-more.js';
+import { announceGalleryFiles, announceLibraryFiles } from './listing-sync.js';
 import { createSendMenu } from '../components/send-menu.js';
 import { attachTagChips, recordTag } from '../components/tag-picker.js';
 import {
@@ -673,6 +674,7 @@ class UpdateView {
       const data = await r.json();
       this.toggleSaveDialog(false);
       this.el.status.textContent = `saved back — overwrote ${data.overwritten} (${data.bytes} bytes)`;
+      announceGalleryFiles({ updated: [{ path: data.overwritten }] });
     } catch (err) {
       this.el.status.textContent = 'save-back failed: ' + err.message;
     }
@@ -691,6 +693,7 @@ class UpdateView {
       const data = await r.json();
       this.toggleSaveDialog(false);
       this.el.status.textContent = `saved as new version — ${data.new_path}`;
+      announceGalleryFiles({ added: [{ path: data.new_path }] });
     } catch (err) {
       this.el.status.textContent = 'save-as-new failed: ' + err.message;
     }
@@ -719,6 +722,8 @@ class UpdateView {
       this.toggleSaveDialog(false);
       this.el.status.textContent =
         `saved — final ${data.final} · original ${data.original} (family ${data.family_id})`;
+      announceLibraryFiles({ added: [{ path: data.final },
+        ...(data.original ? [{ path: data.original }] : [])] });
     } catch (err) {
       this.el.status.textContent = 'save failed: ' + err.message;
     }

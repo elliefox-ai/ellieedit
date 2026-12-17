@@ -13,6 +13,7 @@ import { ChampionLadder } from '../champion-ladder.js';
 import { showDoneBar } from './ee-done.js';
 import { bindPanZoom, mirrorView, ZOOM_MIN } from './pan-zoom.js';
 import { studioState } from './studio-state.js';
+import { announceGalleryFiles } from './listing-sync.js';
 
 function panelHTML() {
   return `
@@ -730,8 +731,7 @@ export class Review {
   // at ellieedit:gallery-file-added → insertNewTop).
   _notifyGalleryFileAdded(saved) {
     if (!saved) return;
-    window.dispatchEvent(new CustomEvent('ellieedit:gallery-file-added',
-      { detail: { path: saved } }));
+    announceGalleryFiles({ added: [{ path: saved }] });
   }
 
   toast(msg, isErr) {
