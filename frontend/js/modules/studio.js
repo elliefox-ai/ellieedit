@@ -2781,6 +2781,11 @@ Uncheck any that are addressed; the save keeps the rest.`;
         // Result/Input used to stay locked until Pin).
         refMode = 'result'; splitOn = false; cmpPct = 100;
         showResult();
+        // Re-render so header buttons track the landing preview
+        // (2026-12-17: ⬇ push-canvas stayed greyed after a run — its
+        // disabled state is written only in renderCandidates, which
+        // ran before previewed was set, and showResult never re-renders).
+        renderCandidates();
       }
       // No auto-promote (decision §7.2/§10): outputs become the working
       // image only on explicit candidate selection — otherwise edit chains

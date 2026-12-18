@@ -7,7 +7,7 @@
 
 // Bump on every deploy — shown in the job bar so a stale-cache client is
 // instantly visible.
-const BUILD = '2026-12-16t';
+const BUILD = '2026-12-16u';
 
 import { planSend } from './send-to.js';
 import { studioState } from './modules/studio-state.js';
