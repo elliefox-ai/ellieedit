@@ -79,11 +79,25 @@ byte-stable contracts:
   queue completion (`/api/worktags/queue/complete`) runs its
   destination (promote/set) BEFORE clearing the tag, so a destination
   failure leaves the item queued.
-- Queue finish panel (2026-12-17): in queue mode Studio's rail save
-  bar + Save All toggle are replaced by the queue finish panel
-  (Save over/new/Library + finish, Finish without saving — writes
-  nothing, never "Mark done" — Not yet/Next/Exit); FaceCycle's
-  banner carries the same chips + finish (no takeover there).
+- Queue finish panel (2026-12-17; header consolidation same day):
+  Studio has NO banner row and NO rail save stack. The Candidates
+  header row carries queue info (🏷 tag queue · N left) + Next/Exit
+  + a Save ▾ dropdown (Save over/new/Library + finish, Finish
+  without saving — writes nothing, never "Mark done" — Not yet,
+  destination defaults; menu opens upward, last-used primary
+  first); the rail keeps only the resolve/keep chips glance.
+  Non-queue, the same header slot is a normal Save ▾ dropdown
+  (over/new/Library; hidden in queue mode) and ⬇ pushes the viewed
+  candidate to the working image (fullscreen overlay keeps its
+  own ⬇). Save All toggle hides/inert in queue mode. FaceCycle's
+  banner carries the same chips + finish (no candidates header
+  there).
+  INTERIM (2026-12-17, Alexander): tag-chip display needs
+  adjustment and takes too much space — chips hidden everywhere
+  (Studio rail glance renders nothing, FaceCycle banner slim,
+  prompt chipless; `TAG_CHIPS_HIDDEN` in work-tags.js) and
+  finishing resolves ALL tags, no keeps, promote/Library ungated.
+  Backend resolve/keep API unchanged for the display's return.
   ALL work tags on the item are resolve/keep chips, default
   resolve-all, tap to keep; chip state + `lastSavedRef` live in the
   session queue context, so Save New → Not yet → finish acts on the
@@ -101,17 +115,14 @@ byte-stable contracts:
   kept — the modal reopens so the gate is seen. Compact layout
   (2026-12-17 screenshot): chips wrap/shrink/ellipsis inside their
   host (never overflow the rail; full tag+state in the title,
-  current queue = compact "current" marker), banner is one line
-  (label ellipsizes, Next/Exit). Panel is three layers: GLANCE
-  always (queue name+count, chips, ONE primary finish = last-used
-  remembered, split chevron), ACT one tap (other finishes +
-  Not yet), DETAIL drawer (destination defaults on the prompt's
-  remembered-destination storage — set still picked in the prompt
-  — plus Next/Exit); every layer announces the next. Keyboard
-  1/2/3/4 finishes + N next, never while typing. Generation
-  auto-collapses to glance, landed candidate expands act, no-land
-  restores prior layers. Desktop targets 36–44px; Studio and
-  FaceCycle 900px queries restore ≥44px for banner/panel/chips.
+  current queue = compact "current" marker), header queue label
+  ellipsizes. Destination defaults live in the Save dropdown on
+  the prompt's remembered-destination storage (set still picked
+  in the prompt). Keyboard 1/2/3/4 finishes + N next, never while
+  typing. Generation closes the dropdown; a landed candidate
+  leaves it closed. Desktop targets 36–44px; Studio and FaceCycle
+  900px queries restore ≥44px for header/panel/chips (Studio
+  header row wraps on phone, queue piece full-width second row).
 
 Rules: append-only (never rewrite), one write per batch, fid-sorted, every
 new signal must be folded into `_verdicts`/`_family_state` AND
@@ -213,16 +224,16 @@ gather/gallery member.
 - ≤900px Studio is two modes, one toggle (bottom mode bar,
   🎛 Controls / 🖼 Canvas, ≥44px, visible in both): **canvas**
   (default) is the loop — verb tabs, Workflow select (+ model/mode
-  and prompt-source segments), pinned Generate + compact save row
-  (Save over/new/Library; queue finish panel takes the same spot in
-  queue mode, takeover semantics unchanged), image full-bleed,
-  slim candidate strip (tap previews, ⬇ promotes), prompt in the
-  overlay drawer, Mask brush kit / Provenance panel per verb;
-  **controls** is the full menu scrollable as one column (LoRAs +
-  multiplier, size, seed, denoise, presets, full Mask settings,
-  Provenance, History via the mode bar) with Generate + full save
-  panel incl. Save All toggle pinned under it. Queue banner shows
-  in both modes.
+  and prompt-source segments), pinned Generate, image full-bleed,
+  candidates header (Save ▾ dropdown, ⬇ push, queue info in queue
+  mode), prompt in the overlay drawer, Mask brush kit /
+  Provenance panel per verb; **controls** is the full menu
+  scrollable as one column (LoRAs + multiplier, size, seed,
+  denoise, presets, full Mask settings, Provenance, History via
+  the mode bar) with Generate + chips glance + Save All toggle
+  pinned under it, and the candidates header row kept under the
+  menu (canvas + slots hidden) so Save/queue stay reachable.
+  Queue header piece shows in both modes.
 - It is a class switch (`.st-mode-canvas` / `.st-mode-controls` on
   `.st-root`) over the SAME mounted DOM: no reparenting, no
   remount — mount-once wiring and all state (canvas, candidates,
@@ -230,14 +241,15 @@ gather/gallery member.
   structurally. Canvas-mode panel trimming is `display:none` on
   verb-panel children only. Do not "fix" it by moving nodes.
 - Candidates drawer (2026-12-17, all widths): the candidate strip
-  is a drawer — header (toggle+count, latest mini thumbs while
-  collapsed, Save all) always visible, slot row expands below.
-  Explicit toggle remembered (`ellieedit.studio.candidatesDrawer`);
-  no remembered choice = slim when empty, finished run expands;
-  remembered closed stays closed (count/minis carry the news).
-  Mini-thumb tap previews only, same handler as slot taps; ⬇
-  promotes. One strip DOM, state shared across canvas/controls;
-  immersive keeps its separate overlay drawer.
+  is a drawer — header (toggle+count, minis, queue info/nav,
+  ⬇ push, Save ▾, Save all) always visible, slot row expands
+  below. Explicit toggle remembered
+  (`ellieedit.studio.candidatesDrawer`); no remembered choice =
+  collapsed, and a finished run never auto-expands it (header
+  consolidation — count/minis carry the news). Mini-thumb tap
+  previews only, same handler as slot taps; header ⬇ promotes.
+  One strip DOM, state shared across canvas/controls; immersive
+  keeps its separate overlay drawer.
 - Canvas layout budget (2026-12-17 phone screenshot): stage
   first (`order:1`, flex, `min-height:0`), rail after it capped
   `44dvh` with body/actions scrolling internally, workflow +
@@ -252,3 +264,25 @@ gather/gallery member.
   fitting in controls mode (stage hidden; refit on toggle back) —
   the 26vh form-first cap is retired. Immersive composes with both
   modes (controls stage-hiding is `:not(.st-immersive)`-guarded).
+
+## Studio session resume + queue previews (2026-12-17)
+
+- Last-session snapshot: ONE server slot (`data/foxden/session.json`,
+  `GET/PUT/DELETE /api/foxden/session`, atomic replace, 256KB bound) —
+  the last snapshot only, never a history of snapshots. Shape owned by
+  `frontend/js/modules/studio-session.js` (pure): working image, stack
+  entries+parents+idx/sourceIdx, candidates, queue context incl. chip
+  states, collectState settings. Blob URLs never persist.
+- Autosave debounced + change-hash + 4s tick + beforeunload keepalive.
+  It stays PAUSED until the restore check answers and while the resume
+  banner is up — a fresh page must never overwrite the snapshot it is
+  about to offer. Banner only when the snapshot differs from fresh
+  (history/candidates/queue/other image). Resume rebuilds stack,
+  candidates, queue context, settings; vanished temp refs degrade
+  marked-missing in History (entries kept, View disabled, candidates
+  dropped) — history lives exactly as long as its temp reference.
+  Finish/exit/clear update the slot to remaining state; no working
+  image deletes it. Discard deletes it.
+- Queue drawer: square-card grid (aspect-ratio 1 thumbs, name + all
+  tags on card), not tiny rows. In-progress item (live context or
+  snapshot queue) pins first with a badge; clears on finish/exit.

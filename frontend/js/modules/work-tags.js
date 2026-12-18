@@ -23,6 +23,16 @@
 // planQueueCompletion, nextQueueItem, itemKey, defaultTagStates,
 // toggleTagState, splitTagStates, canPromoteQueue, finishSavedRef.
 
+import { inProgressKey } from './studio-session.js';
+
+// INTERIM (Alexander, 2026-12-17): the resolve/keep tag-chip
+// display needs adjustment and takes too much space, so chips are
+// hidden everywhere (Studio rail, FaceCycle banner, destination
+// prompt) and finishing resolves ALL tags on the item — no keeps,
+// so promote/Library are never gated. Backend resolve/keep API is
+// unchanged; flip this to false when the display returns.
+export const TAG_CHIPS_HIDDEN = true;
+
 export const FALLBACK_NAMES = ['FaceCycle', 'Needs Cleanup', 'Needs Regen', 'Fix Hands'];
 
 const LAST_TAG_KEY = 'ellieedit.worktag.last';
@@ -33,11 +43,15 @@ const DEST_REMEMBERED_KEY = 'ellieedit.workqueue.destinationRemembered';
 const PROMOTE_TAG_KEY = 'ellieedit.workqueue.promoteTag';
 const LAST_FINISH_KEY = 'ellieedit.workqueue.lastFinish';
 
-// Queue finishes in keyboard order (1/2/3/4). The glance layer's
-// primary button is the last-used one; the act layer holds the rest.
+// Queue finishes in keyboard order (1/2/3/4). The header Save
+// dropdown lists them all, last-used (primary) first.
 export const QUEUE_FINISHES = ['over', 'new', 'library', 'finish'];
 export function lastFinishKind(stored) {
   return QUEUE_FINISHES.includes(stored) ? stored : 'over';
+}
+export function finishOrder(last) {
+  const primary = lastFinishKind(last);
+  return [primary, ...QUEUE_FINISHES.filter(k => k !== primary)];
 }
 export function queueFinishForKey(key) {
   const i = ['1', '2', '3', '4'].indexOf(key);
@@ -146,6 +160,12 @@ export function planQueueCompletion(ctx, savedRef, choice = {}) {
   // else legacy single-tag (resolve the queue tag only, siblings
   // untouched).
   const fromStates = ctx.tagStates ? splitTagStates(ctx.tagStates) : null;
+  // Interim hidden chips: every known tag resolves, whatever any
+  // prior chip state or explicit keep said.
+  const allResolve = TAG_CHIPS_HIDDEN ? [...new Set([
+    ctx.tag, ...Object.keys(ctx.tagStates || {}),
+    ...(choice.resolve_tags || []), ...(choice.keep_tags || []),
+  ].filter(Boolean))] : null;
   return {
     tag: ctx.tag,
     source: itemRef(source),
@@ -155,12 +175,12 @@ export function planQueueCompletion(ctx, savedRef, choice = {}) {
     promote_tag: choice.promote_tag || null,
     set_id: choice.set_id || null,
     set_name: choice.set_name || null,
-    resolve_tags: choice.resolve_tags !== undefined
+    resolve_tags: allResolve || (choice.resolve_tags !== undefined
       ? [...choice.resolve_tags]
-      : (fromStates ? fromStates.resolve : [ctx.tag]),
-    keep_tags: choice.keep_tags !== undefined
+      : (fromStates ? fromStates.resolve : [ctx.tag])),
+    keep_tags: TAG_CHIPS_HIDDEN ? [] : (choice.keep_tags !== undefined
       ? [...choice.keep_tags]
-      : (fromStates ? fromStates.keep : []),
+      : (fromStates ? fromStates.keep : [])),
   };
 }
 
@@ -174,7 +194,8 @@ export function defaultTagStates(tags, currentTag, prior = {}) {
   const all = [...new Set([...(tags || []), currentTag].filter(Boolean))];
   const states = {};
   for (const t of all) {
-    states[t] = prior && prior[t] === 'keep' ? 'keep' : 'resolve';
+    states[t] = !TAG_CHIPS_HIDDEN && prior && prior[t] === 'keep'
+      ? 'keep' : 'resolve';
   }
   return states;
 }
@@ -340,6 +361,10 @@ export async function clearQueueItem(tag, item) {
 // ── queue context ───────────────────────────────────────────────────────
 
 export function setQueueContext(ctx, storage = store('session')) {
+  if (ctx && TAG_CHIPS_HIDDEN && ctx.tagStates) {
+    ctx = { ...ctx, tagStates: defaultTagStates(
+      Object.keys(ctx.tagStates), ctx.tag) };
+  }
   try {
     if (ctx) storage?.setItem(CTX_KEY, JSON.stringify(ctx));
     else storage?.removeItem(CTX_KEY);
@@ -349,7 +374,11 @@ export function setQueueContext(ctx, storage = store('session')) {
 export function getQueueContext(storage = store('session')) {
   try {
     const raw = storage?.getItem(CTX_KEY);
-    const ctx = raw ? JSON.parse(raw) : null;
+    let ctx = raw ? JSON.parse(raw) : null;
+    if (ctx && TAG_CHIPS_HIDDEN && ctx.tagStates) {
+      ctx = { ...ctx, tagStates: defaultTagStates(
+        Object.keys(ctx.tagStates), ctx.tag) };
+    }
     return (ctx && ctx.tag && Array.isArray(ctx.items)) ? ctx : null;
   } catch { return null; }
 }
@@ -638,7 +667,11 @@ export function renderQueuePanel(host, { onChanged } = {}) {
   const chips = document.createElement('div');
   chips.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
   const list = document.createElement('div');
-  list.style.cssText = 'display:flex;flex-direction:column;gap:8px;';
+  // Square cards (2026-12-17): larger previews in a grid — tiny thumbs
+  // in long rows made a 515-deep queue unscannable.
+  list.className = 'wt-queuegrid';
+  list.style.cssText = 'display:grid;gap:10px;'
+    + 'grid-template-columns:repeat(auto-fill,minmax(150px,1fr));';
   wrap.append(head, chips, list);
   host.appendChild(wrap);
 
@@ -705,27 +738,31 @@ export function renderQueuePanel(host, { onChanged } = {}) {
         row.appendChild(im);
       }
       const meta = document.createElement('div');
-      meta.style.cssText = 'flex:1;min-width:160px;';
+      meta.style.cssText = 'min-width:0;';
       const nm = document.createElement('div');
       nm.textContent = item.name + (item.exists ? '' : ' · missing file');
       nm.style.cssText = 'font-size:13px;color:#e0e0f0;word-break:break-all;';
       const where = document.createElement('div');
       const rootLabel = item.root === 'gallery'
         ? (item.bank_label || 'Gallery') : item.root;
-      where.textContent = `${rootLabel} · ${item.path}` +
-        (item.tags.length > 1 ? ` · also: ${item.tags.filter(t => t !== selected).join(', ')}` : '');
+      where.textContent = `${rootLabel} · ${item.path}`;
+      const tagLine = document.createElement('div');
+      tagLine.textContent = item.tags.map(t => `🏷 ${t}`).join('  ');
+      tagLine.style.cssText = 'font-size:11px;color:#b8a8e0;word-break:break-all;';
       where.style.cssText = 'font-size:11px;color:#8a8aaa;word-break:break-all;';
-      meta.append(nm, where);
+      meta.append(nm, where, tagLine);
       row.appendChild(meta);
       const mkBtn = (label, titleText, fn, disabled) => {
         const b = document.createElement('button');
         b.type = 'button'; b.className = 'ee-btn'; b.textContent = label;
         b.title = titleText; b.disabled = !!disabled;
-        b.style.cssText = 'min-height:48px;min-width:48px;';
+        b.style.cssText = 'min-height:48px;min-width:48px;flex:1;';
         b.addEventListener('click', fn);
         return b;
       };
-      row.append(
+      const acts = document.createElement('div');
+      acts.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin-top:auto;';
+      acts.append(
         mkBtn('🎨 Studio', 'Open in Studio with queue context',
           () => openQueueItem(item, { tag: selected, route: 'studio' }),
           !item.exists),
@@ -741,6 +778,7 @@ export function renderQueuePanel(host, { onChanged } = {}) {
             } catch (err) { alert(`clear failed: ${err.message}`); }
           }),
       );
+      row.appendChild(acts);
       list.appendChild(row);
     }
   }
@@ -843,11 +881,12 @@ function queueNavButtons({ report, refresh }) {
 }
 
 // "🏷 from Fix Hands queue · N left" + Next ▸ + ✕ exit. FaceCycle
-// also gets the resolve/keep chips + Finish without saving here
-// (it has no save panel to take over); Studio's banner stays slim
-// because the rail save panel carries the finish actions — one
-// finish surface per route, never two competing ones. Renders only
-// while a context for this route applies to the probe.
+// only (2026-12-17 header consolidation): Studio's queue info/nav
+// rides the Candidates header and its finishes the header Save
+// dropdown, so Studio mounts no banner row at all. FaceCycle has
+// no candidates header, so its banner carries chips + Finish
+// without saving — one finish surface per route, never two
+// competing ones. Renders only while a context applies.
 export function createQueueBanner({ route, probe, report,
                                     onFinishWithoutSaving,
                                     showChips = false } = {}) {
@@ -875,7 +914,8 @@ export function createQueueBanner({ route, probe, report,
   finishBtn.style.display = onFinishWithoutSaving ? '' : 'none';
   const chipsHost = document.createElement('div');
   chipsHost.className = 'wt-queuechips';
-  chipsHost.style.display = showChips ? '' : 'none';
+  // Interim: chips hidden even where the host asked for them.
+  chipsHost.style.display = (showChips && !TAG_CHIPS_HIDDEN) ? '' : 'none';
   let chipKey = null;
   const { nextBtn, exitBtn } = queueNavButtons({ report, refresh });
   topRow.appendChild(label);   topRow.appendChild(finishBtn);   topRow.appendChild(nextBtn);   topRow.appendChild(exitBtn);
@@ -891,7 +931,7 @@ export function createQueueBanner({ route, probe, report,
     }
     el.style.display = 'flex';
     label.textContent = `🏷 from ${ctx.tag} queue`;
-    if (showChips) {
+    if (showChips && !TAG_CHIPS_HIDDEN) {
       const key = `${ctx.tag}|${ctx.items.map(itemKey).join(',')}`;
       if (key !== chipKey) {
         chipKey = key;
@@ -924,21 +964,20 @@ export function createQueueBanner({ route, probe, report,
   return { el, refresh };
 }
 
-// Studio queue-mode save-panel takeover (2026-12-17), three layers:
-//   GLANCE (always): queue name + count, resolve/keep chips inline,
-//     ONE primary finish = the last-used finish (remembered), split
-//     chevron announcing the other finishes.
-//   ACT (one tap on the chevron): the other finishes as compact
-//     rows + Not yet. Keyboard 1/2/3/4 = finishes, N = next
-//     (never while typing in a field).
-//   DETAIL (handle announces current destination): destination
-//     defaults (the same remembered-destination storage the finish
-//     prompt uses — moved earlier, no new semantics; set tagging
-//     still picks its set in the prompt) + queue Next/Exit.
+// Studio queue-mode consolidation (2026-12-17 annotated screenshot):
+// the banner row and the rail finish stack are gone. Two pieces:
+//   el       — the rail glance: resolve/keep chips + gate note only.
+//   headerEl — rides the Candidates header row: queue info
+//              (🏷 tag queue · N left), Next/Exit, and the Save ▾
+//              dropdown holding every finish (key-numbered,
+//              last-used primary first), Not yet, and the
+//              destination defaults. The menu opens upward from
+//              the header so it never clips under the strip.
 // Semantics unchanged: chips default resolve-all, any keep gates
-// Library/promote, finish acts on the saved/last-saved file.
-// While a generation runs the panel auto-collapses to glance;
-// a landed candidate expands the act layer (setGenerating).
+// Library/promote, finish acts on the saved/last-saved file,
+// keyboard 1/2/3/4 + N. While a generation runs the dropdown
+// closes (setGenerating); a landed candidate leaves it closed —
+// the header count/minis carry the news.
 export function createQueueSavePanel({ probe, report, onSave,
                                        onFinishWithoutSaving,
                                        canSave } = {}) {
@@ -948,9 +987,9 @@ export function createQueueSavePanel({ probe, report, onSave,
     + 'background:#2a2438;border:1px solid #7a6aaa;border-radius:10px;'
     + 'padding:8px 10px;font-size:13px;color:#e8e0ff;'
     + 'min-width:0;box-sizing:border-box;';
-  const title = document.createElement('div');
-  title.style.cssText = 'font-weight:700;font-size:12.5px;min-width:0;'
-    + 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+  // Interim hidden chips: no hint, no chips, no gate note — the
+  // rail glance renders nothing and takes no space. (Elements kept
+  // unappended so the display's return is a small change.)
   const hint = document.createElement('div');
   hint.textContent = 'Tap a tag to keep it queued; ✓ clears at finish.';
   hint.style.cssText = 'font-size:11.5px;color:#b8aee0;';
@@ -959,6 +998,22 @@ export function createQueueSavePanel({ probe, report, onSave,
   const gateNote = document.createElement('div');
   gateNote.className = 'wt-queuegate';
   gateNote.style.cssText = 'font-size:11.5px;color:#ffe2a8;display:none;';
+  if (!TAG_CHIPS_HIDDEN) {
+    el.appendChild(hint); el.appendChild(chipsHost);
+    el.appendChild(gateNote);
+  }
+
+  // ── header piece: queue info + nav + Save dropdown ──
+  const headerEl = document.createElement('span');
+  headerEl.className = 'wt-queuehead';
+  headerEl.style.cssText = 'display:none;align-items:center;gap:6px;'
+    + 'flex:1 1 auto;min-width:0;';
+  const headLabel = document.createElement('span');
+  headLabel.className = 'wt-queuehead-label';
+  headLabel.style.cssText = 'flex:1;min-width:0;overflow:hidden;'
+    + 'text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;'
+    + 'color:#e8e0ff;';
+  headerEl.appendChild(headLabel);
 
   // ── finishes ──
   let lastFinish = lastFinishKind((() => {
@@ -981,6 +1036,7 @@ export function createQueueSavePanel({ probe, report, onSave,
       () => onFinishWithoutSaving()],
   };
   async function runFinish(kind) {
+    closeMenu();
     lastFinish = kind;
     try { store('local')?.setItem(LAST_FINISH_KEY, kind); } catch { /* best-effort */ }
     try { await FINISH_DEFS[kind][2](); } catch (err) {
@@ -988,31 +1044,51 @@ export function createQueueSavePanel({ probe, report, onSave,
     }
     refresh();
   }
-  // Glance split button: primary (last-used) + chevron to act layer.
-  const glanceRow = document.createElement('div');
-  glanceRow.className = 'wt-queueglance';
-  glanceRow.style.cssText = 'display:flex;gap:6px;';
-  const primaryBtn = document.createElement('button');
-  primaryBtn.type = 'button'; primaryBtn.className = 'ee-btn primary';
-  primaryBtn.dataset.queuePrimary = '';
-  primaryBtn.style.cssText = 'flex:1;min-width:0;min-height:44px;'
-    + 'padding:6px 8px;font-size:13px;line-height:1.15;';
-  primaryBtn.addEventListener('click', () => runFinish(lastFinish));
-  let actOpen = false;
-  const chevronBtn = document.createElement('button');
-  chevronBtn.type = 'button'; chevronBtn.className = 'ee-btn';
-  chevronBtn.dataset.queueChevron = '';
-  chevronBtn.style.cssText = 'flex:none;min-height:44px;padding:6px 10px;'
-    + 'font-size:12.5px;white-space:nowrap;';
-  chevronBtn.addEventListener('click', () => {
-    actOpen = !actOpen; paintLayers();
-  });
-  glanceRow.appendChild(primaryBtn); glanceRow.appendChild(chevronBtn);
 
-  // Act layer: the other finishes, compact rows, key-numbered.
-  const actLayer = document.createElement('div');
-  actLayer.className = 'wt-queueact';
-  actLayer.style.cssText = 'display:none;flex-direction:column;gap:6px;';
+  // Save ▾ dropdown: upward-opening menu, primary finish first.
+  const dropWrap = document.createElement('span');
+  dropWrap.className = 'wt-queuesavedrop';
+  dropWrap.style.cssText = 'position:relative;flex:none;';
+  const saveBtn = document.createElement('button');
+  saveBtn.type = 'button'; saveBtn.className = 'ee-btn primary';
+  saveBtn.dataset.queueSaveToggle = '';
+  saveBtn.textContent = 'Save ▾';
+  saveBtn.style.cssText = 'min-height:36px;padding:4px 12px;'
+    + 'font-size:12.5px;white-space:nowrap;';
+  saveBtn.ariaExpanded = 'false';
+  saveBtn.ariaHaspopup = 'menu';
+  const menu = document.createElement('div');
+  menu.className = 'wt-queuesavemenu';
+  menu.setAttribute('role', 'menu');
+  menu.style.cssText = 'display:none;position:absolute;right:0;'
+    + 'bottom:calc(100% + 6px);z-index:60;flex-direction:column;gap:6px;'
+    + 'min-width:280px;max-width:min(340px,92vw);max-height:70dvh;'
+    + 'overflow-y:auto;background:#2a2438;border:1px solid #7a6aaa;'
+    + 'border-radius:10px;padding:8px;box-shadow:0 8px 30px rgba(0,0,0,.6);'
+    + 'box-sizing:border-box;';
+  let menuOpen = false;
+  function closeMenu() {
+    if (!menuOpen) return;
+    menuOpen = false;
+    menu.style.display = 'none';
+    saveBtn.ariaExpanded = 'false';
+    document.removeEventListener('pointerdown', onOutside, true);
+    document.removeEventListener('keydown', onMenuKey, true);
+  }
+  function onOutside(e) {
+    if (!dropWrap.contains(e.target)) closeMenu();
+  }
+  function onMenuKey(e) { if (e.key === 'Escape') closeMenu(); }
+  saveBtn.addEventListener('click', () => {
+    if (menuOpen) { closeMenu(); return; }
+    menuOpen = true;
+    menu.style.display = 'flex';
+    saveBtn.ariaExpanded = 'true';
+    document.addEventListener('pointerdown', onOutside, true);
+    document.addEventListener('keydown', onMenuKey, true);
+  });
+  dropWrap.appendChild(saveBtn); dropWrap.appendChild(menu);
+
   const actionBtns = {};
   QUEUE_FINISHES.forEach((kind, i) => {
     const [label, titleText] = FINISH_DEFS[kind];
@@ -1021,42 +1097,35 @@ export function createQueueSavePanel({ probe, report, onSave,
     b.textContent = `${i + 1} · ${label}`;
     b.title = titleText;
     b.dataset.queueSave = kind;
-    b.style.cssText = 'min-height:40px;min-width:0;padding:6px 8px;'
-      + 'font-size:12.5px;line-height:1.15;text-align:left;';
+    b.setAttribute('role', 'menuitem');
+    b.style.cssText = 'min-height:44px;min-width:0;padding:6px 8px;'
+      + 'font-size:12.5px;line-height:1.15;text-align:left;flex:none;';
     b.addEventListener('click', () => runFinish(kind));
     actionBtns[kind] = b;
-    actLayer.appendChild(b);
   });
   const notYetBtn = document.createElement('button');
   notYetBtn.type = 'button'; notYetBtn.className = 'ee-btn';
   notYetBtn.textContent = 'Not yet — stay queued';
   notYetBtn.title = 'Stay on this item, still queued — nothing written, nothing cleared';
-  notYetBtn.style.cssText = 'min-height:36px;padding:4px 8px;'
-    + 'font-size:12.5px;text-align:left;';
+  notYetBtn.style.cssText = 'min-height:44px;padding:4px 8px;'
+    + 'font-size:12.5px;text-align:left;flex:none;';
   notYetBtn.addEventListener('click', () => {
+    closeMenu();
     if (report) report('still in queue — finish when ready');
   });
-  actLayer.appendChild(notYetBtn);
 
-  // Detail drawer: destination defaults + queue management. Same
-  // storage/semantics as the finish prompt (W-2 remembered
-  // destination); 'set' still picks its set in the prompt.
-  let detailOpen = false;
-  const detailHandle = document.createElement('button');
-  detailHandle.type = 'button'; detailHandle.className = 'ee-btn';
-  detailHandle.dataset.queueDetail = '';
-  detailHandle.style.cssText = 'min-height:36px;padding:4px 8px;'
-    + 'font-size:12px;text-align:left;min-width:0;overflow:hidden;'
-    + 'text-overflow:ellipsis;white-space:nowrap;';
-  detailHandle.addEventListener('click', () => {
-    detailOpen = !detailOpen; paintLayers();
-  });
+  // Destination defaults inside the dropdown: same storage/semantics
+  // as the finish prompt (W-2 remembered destination); 'set' still
+  // picks its set in the prompt.
   const detailLayer = document.createElement('div');
   detailLayer.className = 'wt-queuedetail';
-  detailLayer.style.cssText = 'display:none;flex-direction:column;gap:6px;';
+  detailLayer.style.cssText = 'display:flex;flex-direction:column;gap:6px;'
+    + 'border-top:1px solid #4a3a6a;padding-top:8px;flex:none;';
   const destLabel = document.createElement('div');
-  destLabel.textContent = 'Destination at finish (applies without asking; '
-    + 'kept tags always reopen the prompt):';
+  destLabel.textContent = TAG_CHIPS_HIDDEN
+    ? 'Destination at finish (applies without asking):'
+    : 'Destination at finish (applies without asking; '
+      + 'kept tags always reopen the prompt):';
   destLabel.style.cssText = 'font-size:11.5px;color:#b8aee0;';
   detailLayer.appendChild(destLabel);
   const destRow = document.createElement('div');
@@ -1072,7 +1141,7 @@ export function createQueueSavePanel({ probe, report, onSave,
     const b = document.createElement('button');
     b.type = 'button'; b.className = 'ee-btn'; b.textContent = label;
     b.dataset.queueDest = key;
-    b.style.cssText = 'min-height:36px;padding:4px 10px;font-size:12px;';
+    b.style.cssText = 'min-height:44px;padding:4px 10px;font-size:12px;';
     b.addEventListener('click', () => {
       try {
         if (key === 'ask') {
@@ -1092,21 +1161,13 @@ export function createQueueSavePanel({ probe, report, onSave,
   setNote.textContent = 'Set tagging picks its set in the finish prompt.';
   setNote.style.cssText = 'font-size:11.5px;color:#b8aee0;';
   detailLayer.appendChild(setNote);
+
   let chipKey = null;
   let states = {};
   let queueCount = null;
   const { nextBtn, exitBtn } = queueNavButtons({ report, refresh });
-  nextBtn.style.flex = '1 1 0'; nextBtn.style.minWidth = '0';
-  exitBtn.style.flex = '1 1 0'; exitBtn.style.minWidth = '0';
-  const navRow = document.createElement('div');
-  navRow.style.cssText = 'display:flex;gap:6px;flex-wrap:nowrap;';
-  navRow.appendChild(nextBtn); navRow.appendChild(exitBtn);
-  detailLayer.appendChild(navRow);
-
-  el.appendChild(title); el.appendChild(hint); el.appendChild(chipsHost);
-  el.appendChild(gateNote); el.appendChild(glanceRow);
-  el.appendChild(actLayer); el.appendChild(detailHandle);
-  el.appendChild(detailLayer);
+  headerEl.appendChild(nextBtn); headerEl.appendChild(exitBtn);
+  headerEl.appendChild(dropWrap);
 
   function destSummary() {
     try {
@@ -1119,17 +1180,15 @@ export function createQueueSavePanel({ probe, report, onSave,
     } catch { return 'ask each time'; }
   }
   function paintLayers() {
-    actLayer.style.display = actOpen ? 'flex' : 'none';
-    detailLayer.style.display = detailOpen ? 'flex' : 'none';
-    chevronBtn.textContent = actOpen ? '▴ Fewer' : '▾ More finishes';
-    chevronBtn.title = actOpen
-      ? 'Hide the other finishes'
-      : 'Show the other finishes (keys 1–4) and Not yet';
-    chevronBtn.ariaExpanded = String(actOpen);
-    detailHandle.textContent =
-      `Destination: ${destSummary()} · queue ${detailOpen ? '▴' : '▸'}`;
-    detailHandle.title = 'Destination defaults and queue Next/Exit';
-    detailHandle.ariaExpanded = String(detailOpen);
+    // Dropdown order: last-used primary first, then keyboard order;
+    // Not yet + destination detail always trail.
+    for (const kind of finishOrder(lastFinish)) {
+      menu.appendChild(actionBtns[kind]);
+    }
+    menu.appendChild(notYetBtn);
+    menu.appendChild(detailLayer);
+    saveBtn.title = `Save / finish — last-used first: `
+      + `${FINISH_DEFS[lastFinish][0]} · destination: ${destSummary()}`;
     const remembered = (() => {
       try { return store('local')?.getItem(DEST_REMEMBERED_KEY) === '1'; }
       catch { return false; }
@@ -1144,13 +1203,6 @@ export function createQueueSavePanel({ probe, report, onSave,
       b.style.background = on ? '#5b4a8a' : '';
       b.style.color = on ? '#fff' : '';
     }
-    // Act layer holds the OTHER finishes; primary lives in glance.
-    for (const kind of QUEUE_FINISHES) {
-      actionBtns[kind].style.display = kind === lastFinish ? 'none' : '';
-    }
-    primaryBtn.textContent = FINISH_DEFS[lastFinish][0];
-    primaryBtn.title = `Last-used finish — ${FINISH_DEFS[lastFinish][1]}`;
-    primaryBtn.dataset.queueSave = lastFinish;
   }
 
   function paint(ctx) {
@@ -1159,48 +1211,35 @@ export function createQueueSavePanel({ probe, report, onSave,
     for (const kind of QUEUE_FINISHES) {
       actionBtns[kind].disabled = kind === 'finish' ? false
         : !saveable || (kind === 'library' && keep.length > 0);
+      actionBtns[kind].style.fontWeight =
+        kind === lastFinish ? '700' : '';
     }
-    primaryBtn.disabled = lastFinish === 'finish' ? false
-      : !saveable || (lastFinish === 'library' && keep.length > 0);
     gateNote.style.display = keep.length ? '' : 'none';
     gateNote.textContent = keep.length
       ? `Kept: ${keep.join(', ')} — Library/promote off until all resolve.`
       : '';
-    title.textContent = `🏷 ${ctx.tag} queue`
+    headLabel.textContent = `🏷 ${ctx.tag} queue`
       + (queueCount != null ? ` · ${queueCount} left` : '')
       + ` — ${ctx.name || ctx.items[0].path}`;
-    title.title = title.textContent;
+    headLabel.title = headLabel.textContent;
     paintLayers();
   }
 
-  // Generation auto-collapse: glance while running; a landed
-  // candidate expands the act layer; a run with nothing landed
-  // restores the operator's prior layer state.
-  let preRunLayers = null;
+  // Generation: the dropdown closes while a run is in flight so it
+  // never covers the landing candidate; it stays closed after.
   function setGenerating(running, landed) {
-    if (running) {
-      preRunLayers = { actOpen, detailOpen };
-      actOpen = false; detailOpen = false;
-    } else if (landed) {
-      actOpen = true;
-      preRunLayers = null;
-    } else if (preRunLayers) {
-      ({ actOpen, detailOpen } = preRunLayers);
-      preRunLayers = null;
-    }
-    paintLayers();
+    if (running) closeMenu();
   }
 
   // Keyboard finishes (desktop): 1/2/3/4, N next. Panel visible =
   // queue context applies; typing fields and modified keys exempt.
   window.addEventListener('keydown', e => {
-    if (el.style.display === 'none') return;
+    if (headerEl.style.display === 'none') return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (queueKeyTyping(e.target)) return;
     const kind = queueFinishForKey(e.key);
     if (kind) {
-      if (actionBtns[kind].disabled && kind !== lastFinish) return;
-      if (kind === lastFinish && primaryBtn.disabled) return;
+      if (actionBtns[kind].disabled) return;
       e.preventDefault();
       runFinish(kind);
     } else if (e.key === 'n' || e.key === 'N') {
@@ -1214,11 +1253,14 @@ export function createQueueSavePanel({ probe, report, onSave,
     const p = typeof probe === 'function' ? probe() : (probe || {});
     if (!queueContextApplies(ctx, { route: 'studio', ...p })) {
       el.style.display = 'none';
+      headerEl.style.display = 'none';
+      closeMenu();
       chipKey = null;
       queueCount = null;
       return null;
     }
-    el.style.display = 'flex';
+    el.style.display = TAG_CHIPS_HIDDEN ? 'none' : 'flex';
+    headerEl.style.display = 'flex';
     states = ctx.tagStates || defaultTagStates([], ctx.tag);
     paint(ctx);
     const key = `${ctx.tag}|${ctx.items.map(itemKey).join(',')}`;
@@ -1226,7 +1268,7 @@ export function createQueueSavePanel({ probe, report, onSave,
       chipKey = key;
       fetchQueue(ctx.tag).then(q => {
         if (chipKey === key) { queueCount = q.count; paint(ctx); }
-      }).catch(() => { /* glance without count beats no glance */ });
+      }).catch(() => { /* header without count beats no header */ });
       const loaded = await loadTagStates(ctx);
       if (chipKey !== key) return ctx;
       states = loaded.states;
@@ -1235,16 +1277,18 @@ export function createQueueSavePanel({ probe, report, onSave,
           + 'current queue tag will resolve', true);
       }
     }
-    renderTagChips(chipsHost, ctx, states, next => {
-      states = next;
-      paint(ctx);
-    });
+    if (!TAG_CHIPS_HIDDEN) {
+      renderTagChips(chipsHost, ctx, states, next => {
+        states = next;
+        paint(ctx);
+      });
+    }
     paint(ctx);
     return ctx;
   }
   window.addEventListener('ellieedit:workqueue-context', refresh);
   refresh();
-  return { el, refresh, setGenerating };
+  return { el, headerEl, refresh, setGenerating };
 }
 
 // ── save-completion prompt ──────────────────────────────────────────────
@@ -1277,14 +1321,16 @@ export function askQueueCompletion(ctx, { savedLabel } = {}) {
     const sub = document.createElement('div');
     const actsOn = savedLabel || finishSavedRef(ctx, null)?.path;
     sub.textContent = (actsOn ? `Destination acts on ${actsOn}. ` : '') +
-      'Resolved tags clear; kept tags stay queued on that file.';
+      (TAG_CHIPS_HIDDEN
+        ? 'All queue tags on this item clear at finish.'
+        : 'Resolved tags clear; kept tags stay queued on that file.');
     sub.style.cssText = 'font-size:12px;color:#8a8aaa;margin-bottom:12px;';
     sheet.appendChild(title);     sheet.appendChild(sub);
-    let states = ctx.tagStates || defaultTagStates([], ctx.tag);
+    let states = defaultTagStates(Object.keys(ctx.tagStates || {}), ctx.tag, ctx.tagStates || {});
     const chipsHost = document.createElement('div');
     chipsHost.className = 'wt-queuechips';
     chipsHost.style.marginBottom = '12px';
-    sheet.appendChild(chipsHost);
+    if (!TAG_CHIPS_HIDDEN) sheet.appendChild(chipsHost);
     const gateNote = document.createElement('div');
     gateNote.className = 'wt-queuegate';
     gateNote.style.cssText = 'font-size:12px;color:#ffe2a8;margin:0 0 12px;display:none;';
@@ -1427,10 +1473,12 @@ export function askQueueCompletion(ctx, { savedLabel } = {}) {
     });
     bar.appendChild(notYet);     bar.appendChild(done);
     sheet.appendChild(bar);
-    renderTagChips(chipsHost, ctx, states, next => {
-      states = next;
-      paintDest();
-    });
+    if (!TAG_CHIPS_HIDDEN) {
+      renderTagChips(chipsHost, ctx, states, next => {
+        states = next;
+        paintDest();
+      });
+    }
     paintDest();
     overlay.appendChild(sheet);
     document.body.appendChild(overlay);

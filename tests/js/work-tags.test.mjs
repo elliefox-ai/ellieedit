@@ -229,8 +229,11 @@ test('sticky T + picker keys in both viewers', () => {
   }
 });
 
-test('Studio/FaceCycle: banner + completion only via maybeCompleteQueue', () => {
-  assert.match(src('studio.js'), /createQueueBanner\(\{\s*\n?\s*route: 'studio'/);
+test('Studio/FaceCycle: header/banner + completion only via maybeCompleteQueue', () => {
+  // Studio: header consolidation, no banner. FaceCycle: banner.
+  assert.doesNotMatch(src('studio.js'), /createQueueBanner/);
+  assert.match(src('studio.js'), /createQueueSavePanel\(\{/);
+  assert.match(src('facecycle.js'), /createQueueBanner\(\{/);
   assert.match(src('studio.js'), /queueCompleteAfterSave\(\s*\n?\s*\{ path: d\.overwritten, root: 'gallery' \}/);
   assert.match(src('studio.js'), /queueCompleteAfterSave\(\s*\n?\s*\{ path: d\.final, root: 'library' \}/);
   assert.match(src('facecycle.js'), /route: 'facecycle'/);
@@ -247,13 +250,15 @@ import { defaultTagStates, toggleTagState, splitTagStates,
          persistTagStates, setQueueContext, getQueueContext }
   from '../../frontend/js/modules/work-tags.js';
 
-test('defaultTagStates: resolve-all default, prior keep wins, current always present', () => {
+test('defaultTagStates: interim hidden chips — prior keep ignored, all resolve', () => {
   assert.deepEqual(
     defaultTagStates(['Fix Hands', 'FaceCycle'], 'Fix Hands'),
     { 'Fix Hands': 'resolve', FaceCycle: 'resolve' });
+  // Interim (2026-12-17): chips hidden, finish resolves all —
+  // a prior keep no longer wins until the display returns.
   assert.deepEqual(
     defaultTagStates(['FaceCycle'], 'Fix Hands', { FaceCycle: 'keep' }),
-    { FaceCycle: 'keep', 'Fix Hands': 'resolve' });
+    { FaceCycle: 'resolve', 'Fix Hands': 'resolve' });
 });
 
 test('toggle/split/canPromote: any keep gates promote', () => {
@@ -268,14 +273,17 @@ test('toggle/split/canPromote: any keep gates promote', () => {
 });
 
 test('planQueueCompletion: explicit resolve/keep, states fallback, legacy fallback', () => {
+  // Interim hidden chips: explicit keeps / prior chip keeps are
+  // overridden — every known tag resolves, keep_tags empty, so
+  // promote/Library can never gate.
   const body = planQueueCompletion(CTX, { path: 's.png', root: 'gallery' },
-    { destination: 'clear', resolve_tags: [], keep_tags: ['Faces'] });
-  assert.deepEqual(body.resolve_tags, []);   // explicit [] = send back
-  assert.deepEqual(body.keep_tags, ['Faces']);
+    { destination: 'promote', resolve_tags: [], keep_tags: ['Faces'] });
+  assert.deepEqual(body.resolve_tags, ['Faces']);
+  assert.deepEqual(body.keep_tags, []);
   const withStates = { ...CTX, tagStates: { Faces: 'keep', Hands: 'resolve' } };
   const b2 = planQueueCompletion(withStates, null, {});
-  assert.deepEqual(b2.resolve_tags, ['Hands']);
-  assert.deepEqual(b2.keep_tags, ['Faces']);
+  assert.deepEqual([...b2.resolve_tags].sort(), ['Faces', 'Hands']);
+  assert.deepEqual(b2.keep_tags, []);
   const b3 = planQueueCompletion(CTX, null, {});
   assert.deepEqual(b3.resolve_tags, ['Faces']);
   assert.deepEqual(b3.keep_tags, []);
@@ -305,7 +313,8 @@ test('rememberSavedRef/persistTagStates merge into stored context only', () => {
   persistTagStates(ctx, { Faces: 'keep' }, storage);
   const stored = getQueueContext(storage);
   assert.equal(stored.lastSavedRef.path, 'new.png');
-  assert.deepEqual(stored.tagStates, { Faces: 'keep' });
+  // Interim hidden chips: stored keeps normalize to resolve.
+  assert.deepEqual(stored.tagStates, { Faces: 'resolve' });
   // A different item's context is never clobbered/resurrected.
   const other = { tag: 'Faces', route: 'studio', openedAt: 2,
                   items: [{ root: 'gallery', bank: null, path: 'b.png' }] };
@@ -322,11 +331,23 @@ test('rename pin: no "Mark done" string remains in UI modules', () => {
   assert.match(src('work-tags.js'), /Finish without saving/);
 });
 
-test('Studio takeover pins: panel replaces save bar + Save All hides/inert', () => {
+test('Studio header pins: queue header piece + Save All hides/inert', () => {
   const studio = src('studio.js');
   assert.match(studio, /createQueueSavePanel\(\{/);
   assert.match(studio, /data-id="queue-savepanel"/);
-  assert.match(studio, /\.st-railactions\.st-queue-mode > \.st-savebar/);
+  assert.ok(!studio.includes('data-id="queue-banner"'), 'no banner row');
+  assert.ok(!studio.includes('<div class="row st-savebar">'), 'no rail savebar');
+  assert.match(studio, /data-id="queue-head"/);
+  assert.match(studio, /queueSavePanel\.headerEl/);
+  assert.match(studio, /\.st-root\.st-queue-mode \.st-savedrop \{ display: none; \}/);
+  assert.match(studio, /data-id="push-canvas"/);
+  assert.match(studio, /data-id="save-toggle"/);
+  // Header row order: candidates toggle, queue info, ⬇, Save, Save all.
+  const order = ['data-id="cand-toggle"', 'data-id="queue-head"',
+    'data-id="push-canvas"', 'data-id="save-toggle"', 'data-id="saveall"']
+    .map(x => studio.indexOf(x));
+  assert.ok(order.every((v, i) => v > 0 && (i === 0 || v > order[i - 1])),
+    `header order ${order}`);
   assert.match(studio, /\.st-railactions\.st-queue-mode > \.st-saveall-toggle \{ display: none; \}/);
   assert.match(studio, /el\['save-all'\]\.checked && !queueActive/);
   // Save to Library gate + overlay relabel
@@ -358,12 +379,12 @@ test('panel + prompt pins: curated actions, chips, promote gate note', () => {
   assert.match(wt, /text-overflow:ellipsis;white-space:nowrap/);
   assert.match(wt, /marker\.textContent = 'current'/); // compact marker
   assert.doesNotMatch(wt, /\(current queue\)' : ''/);   // no parenthetical chip
-  // Slim banner: one line, label ellipsizes, compact nav labels.
-  assert.match(wt, /flex-wrap:nowrap;min-width:0/);
+  // Header piece: label ellipsizes, compact nav labels.
+  assert.match(wt, /wt-queuehead-label/);
   assert.match(wt, /nextBtn\.textContent = 'Next ▸'/);
   assert.match(wt, /exitBtn\.textContent = '✕ Exit'/);
   // Phone restores 44px targets in both host modules.
-  assert.match(src('studio.js'), /\.wt-queuesavepanel button,\s*\.wt-queuebanner button \{ min-height: 44px; \}/);
+  assert.match(src('studio.js'), /\.wt-queuehead button,/);
   assert.match(src('facecycle.js'), /\.wt-queuebanner button \{ min-height: 44px; \}/);
   // Pared explainer: one short line.
   assert.ok(wt.includes('Tap a tag to keep it queued; ✓ clears at finish.'));
@@ -371,15 +392,27 @@ test('panel + prompt pins: curated actions, chips, promote gate note', () => {
 
 test('FaceCycle pins: banner chips + finish, Export never completes', () => {
   const fc = src('facecycle.js');
-  assert.match(fc, /showChips: true/);
+  assert.match(fc, /showChips: false/);  // interim hidden chips
   assert.match(fc, /onFinishWithoutSaving/);
   const exportFn = fc.slice(fc.indexOf('exportComposite()'));
   assert.doesNotMatch(exportFn.slice(0, 600), /queueComplete|maybeComplete/);
 });
 
-// ── three-layer queue panel (2026-12-17): glance/act/detail ────────────
+test('interim hidden chips pins: flag on, hosts unappended, prompt chipless', () => {
+  const wt = src('work-tags.js');
+  assert.match(wt, /export const TAG_CHIPS_HIDDEN = true;/);
+  assert.match(wt, /if \(!TAG_CHIPS_HIDDEN\) \{\s*el\.appendChild\(hint\)/);
+  assert.match(wt, /el\.style\.display = TAG_CHIPS_HIDDEN \? 'none' : 'flex'/);
+  assert.match(wt, /if \(!TAG_CHIPS_HIDDEN\) sheet\.appendChild\(chipsHost\)/);
+  assert.match(wt, /All queue tags on this item clear at finish\./);
+  // Keyboard finishes key off the header piece now the rail
+  // glance renders nothing.
+  assert.match(wt, /if \(headerEl\.style\.display === 'none'\) return;/);
+});
 
-import { QUEUE_FINISHES, lastFinishKind, queueFinishForKey,
+// ── header Save dropdown (2026-12-17 consolidation) ─────────────────
+
+import { QUEUE_FINISHES, lastFinishKind, finishOrder, queueFinishForKey,
          queueKeyTyping } from '../../frontend/js/modules/work-tags.js';
 
 test('lastFinishKind: remembered finish wins, junk/absent = Save over', () => {
@@ -409,34 +442,31 @@ test('queueKeyTyping: fields own their keys', () => {
   assert.equal(queueKeyTyping(null), false);
 });
 
-test('three-layer pins: glance primary+chevron, act others, detail dest', () => {
+test('finishOrder: last-used primary first, rest in keyboard order', () => {
+  assert.deepEqual(finishOrder('over'), ['over', 'new', 'library', 'finish']);
+  assert.deepEqual(finishOrder('library'), ['library', 'over', 'new', 'finish']);
+  assert.deepEqual(finishOrder('junk'), ['over', 'new', 'library', 'finish']);
+});
+
+test('header dropdown pins: Save menu, destination inside, gating', () => {
   const wt = src('work-tags.js');
   const studio = src('studio.js');
-  // Glance: queue name + count, primary = last-used, split chevron.
-  assert.match(wt, /wt-queueglance/);
-  assert.match(wt, /queueCount.*left/);
-  assert.match(wt, /Last-used finish/);
+  assert.match(wt, /wt-queuehead/);
+  assert.match(wt, /wt-queuesavemenu/);
+  assert.match(wt, /saveBtn\.textContent = 'Save ▾'/);
+  assert.match(wt, /bottom:calc\(100% \+ 6px\)/);
+  assert.match(wt, /for \(const kind of finishOrder\(lastFinish\)\)/);
   assert.match(wt, /ellieedit\.workqueue\.lastFinish/);
-  assert.match(wt, /▾ More finishes/);
-  // Act: other finishes only (primary hidden there), Not yet row.
-  assert.match(wt, /wt-queueact/);
-  assert.match(wt, /kind === lastFinish \? 'none' : ''/);
   assert.match(wt, /Not yet — stay queued/);
-  // Detail: destination defaults on the prompt's own storage keys,
-  // set tagging stays in the prompt, Next/Exit queue management.
   assert.match(wt, /wt-queuedetail/);
-  assert.match(wt, /Destination: \$\{destSummary\(\)\}/);
+  assert.match(wt, /destination: \$\{destSummary\(\)\}/);
   assert.match(wt, /Ask each time/);
   assert.match(wt, /Set tagging picks its set in the finish prompt/);
-  // Keyboard: guarded, modified keys exempt, N next.
   assert.match(wt, /queueKeyTyping\(e\.target\)/);
   assert.match(wt, /e\.ctrlKey \|\| e\.metaKey \|\| e\.altKey/);
-  // Auto-collapse while generating, expand on landed candidate.
   assert.match(wt, /function setGenerating\(running, landed\)/);
+  assert.match(wt, /if \(running\) closeMenu\(\);/);
   assert.match(studio, /queueSavePanel\.setGenerating\(true\)/);
-  assert.match(studio, /setGenerating\(false, collected\.length > 0\)/);
-  assert.match(studio, /setGenerating\(false, maskLanded\)/);
-  // Gating unchanged: library primary/row disabled while a tag kept.
   assert.match(wt, /kind === 'library' && keep\.length > 0/);
-  assert.match(wt, /lastFinish === 'library' && keep\.length > 0/);
+  assert.match(studio, /appendChild\(queueSavePanel\.headerEl\)/);
 });

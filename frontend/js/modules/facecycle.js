@@ -447,8 +447,9 @@ export class FaceCycle {
     pq('[data-act="queue-refresh"]').addEventListener('click', () => this.loadQueue());
     this.loadQueue();          // badge count is live even while the drawer stays closed
     // Work queues (2026-12-16; finish panel 2026-12-17): banner
-    // while a queue-opened image is loaded, with resolve/keep chips
-    // for ALL work tags on it + Finish without saving; completion
+    // while a queue-opened image is loaded + Finish without saving
+    // (resolve/keep chips hidden interim, 2026-12-17 — finish
+    // resolves all tags); completion
     // prompt on Replace-sources / Meld save-back / finish. Export
     // (download) never clears. No save-panel takeover here — the
     // banner is FaceCycle's finish surface.
@@ -456,7 +457,7 @@ export class FaceCycle {
       route: 'facecycle',
       probe: () => ({ paths: this.state.images.map(im => im.srcPath).filter(Boolean) }),
       report: (msg, isErr) => { this.el.statusBar.textContent = msg; },
-      showChips: true,
+      showChips: false,  // interim hidden chips
       onFinishWithoutSaving: async () => {
         // null savedRef: destination acts on the last file saved in
         // this context, else the original — named in the prompt.

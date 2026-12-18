@@ -40,13 +40,12 @@ export function pathFromViewUrl(url) {
   }
 }
 
-// Candidates drawer default (2026-12-17): an explicit remembered
-// choice ('open'/'closed' in localStorage) always wins; with no
-// remembered choice the drawer is expanded only when candidates
-// exist (a run just landed) and slim otherwise — empty slots earn
-// no stage height. Pure so node tests pin the rule.
+// Candidates drawer default (2026-12-17 header consolidation):
+// an explicit remembered choice ('open'/'closed' in localStorage)
+// always wins; with no remembered choice the drawer stays
+// collapsed — the header row is the loop surface and count/minis
+// carry the news, so slots earn no stage height unasked. Pure so
+// node tests pin the rule. (count kept for call-site shape.)
 export function candDrawerOpen(stored, count) {
-  if (stored === 'open') return true;
-  if (stored === 'closed') return false;
-  return count > 0;
+  return stored === 'open';
 }
