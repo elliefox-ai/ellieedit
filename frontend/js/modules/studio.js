@@ -4106,6 +4106,10 @@ Uncheck any that are addressed; the save keeps the rest.`;
       // resets the selector and lands on img-b.
       refMode = 'result'; splitOn = false; cmpPct = 100;
       showResult();
+      // Re-render so header buttons track the landing preview (2026-12-18:
+      // same race the generate path had — renderCandidates ran before
+      // previewed was set, so ⬇ push-canvas landed greyed after a mask run).
+      renderCandidates();
       // render_path is null when the store failed: the candidate still
       // previews from its data URL, but ⬇ and saving stay unavailable —
       // say so plainly instead of pointing at a ⬇ that isn't there.
