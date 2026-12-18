@@ -796,6 +796,16 @@ def _execute_inpaint(body: InpaintBody) -> dict:
                 base64.b64encode(src_png).decode(), mask_b64,
                 body.prompt or "", denoise=denoise, seed=seed)
             wf_id = "klein_9b_v2"
+        elif body.workflow == "krea2-ref":
+            # Krea2 repaint engine (2026-12-18): the FaceCycle Repaint
+            # default (comfy_repaint / build_repaint_workflow), now wired
+            # as a Studio mask engine so the Mask picker can enable the
+            # schema's krea2 turbo edit model. Denoise passes through;
+            # 0.45 default reads higher on Krea — FaceCycle ships 0.5.
+            png = _comfy.comfy_repaint(
+                base64.b64encode(src_png).decode(), mask_b64,
+                body.prompt or "", denoise=denoise, seed=seed)
+            wf_id = "krea2-ref"
         else:   # 'klein-4b' (default) and legacy 'klein'
             png = _comfy.comfy_inpaint_klein(
                 base64.b64encode(src_png).decode(), mask_b64,

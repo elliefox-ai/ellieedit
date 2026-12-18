@@ -3824,15 +3824,13 @@ Uncheck any that are addressed; the save keeps the rest.`;
   // not a preset dropdown: the verb picks the variant (mask-inpaint), the
   // user picks the model.
   //
-  // Enabled set — which edit workflows have a Studio mask path. Today that
-  // is Klein 4B ONLY: the only masked-inpaint execution in the backend is
-  // Update POST /api/update/inpaint-async → comfy_inpaint_klein in
-  // backend/comfy.py (Klein-only), and foxden POST /api/foxden/generate
-  // (GenerateBody) has NO mask field at all — zero mask references in
-  // backend/routers/foxden.py — so Moss edit cannot run a mask through it.
-  // Moss is listed disabled until Moss/Krea mask plumbing lands; then this
-  // set grows and the picker just works.
-  const MASK_EDIT_WORKFLOWS = new Set(['klein-4b', 'klein', 'klein_9b_v2']);   // klein-4b self-edits via denoise (2026-11-17 swap)
+  // Enabled set — which edit workflows have a Studio mask path. Klein
+  // family routes to comfy_inpaint_klein / klein_9b_v2 (the composite-back
+  // engines); 'krea2-ref' routes to comfy_repaint — the FaceCycle Krea2
+  // repaint engine, wired into update.py inpaint (2026-12-18). 'moss-edit'
+  // stays listed-disabled: foxden/generate has no mask field and no Moss
+  // masked workflow exists yet.
+  const MASK_EDIT_WORKFLOWS = new Set(['klein-4b', 'klein', 'klein_9b_v2', 'krea2-ref']);   // klein-4b self-edits via denoise (2026-11-17 swap)
   let maskModel = 'klein-4b';   // selected edit workflow id
   const modelLabel = m => /^[0-9]/.test(m) ? m.toUpperCase() : m[0].toUpperCase() + m.slice(1);
   async function loadMaskModels() {
