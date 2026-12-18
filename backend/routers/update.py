@@ -698,6 +698,12 @@ class InpaintBody(BaseModel):
     # 'klein' route to comfy_inpaint_klein; 'klein_9b_v2' routes to the
     # two-reference Klein 9B v2 graph (subject/style refs + mask fence).
     workflow: str = "klein-4b"
+    # Detail crop (2026-12-18, port of FaceCycle's Detail Crop): run the
+    # engine on a bbox+ring crop of the mask enlarged 1.5× (longest side
+    # clamped to 2048) instead of the full frame — more latent pixels
+    # under the mask, finer detail. Result composites back at the exact
+    # crop rect.
+    detail_crop: bool = False
 
 
 def _decode_mask(mask_b64: str) -> bytes:
@@ -782,12 +788,78 @@ def _store_update_render(png: bytes) -> str | None:
         return None
 
 
+def _detail_crop(src_png: bytes, mask_png: bytes):
+    """FaceCycle Detail Crop math, server-side. Crop to the mask's white
+    bbox plus a 32% context ring, enlarge so the longest crop side is
+    min(2048, 1.5× native) (even dims), return (crop_png, crop_mask_png,
+    rect). rect is None when the mask is empty or the crop wouldn't
+    enlarge — caller falls back to native."""
+    import io
+    src = Image.open(io.BytesIO(src_png)).convert("RGB")
+    mask = Image.open(io.BytesIO(mask_png)).convert("L")
+    bbox = mask.point(lambda p: 255 if p > 32 else 0).getbbox()
+    if not bbox:
+        return src_png, mask_png, None
+    x0, y0, x1, y1 = bbox
+    w, h = x1 - x0, y1 - y0
+    pad = round(0.32 * max(w, h))
+    cx0, cy0 = max(0, x0 - pad), max(0, y0 - pad)
+    cx1, cy1 = min(src.width, x1 + pad), min(src.height, y1 + pad)
+    cw, ch = cx1 - cx0, cy1 - cy0
+    target = min(2048, round(max(cw, ch) * 1.5))
+    scale = target / max(cw, ch)
+    if scale <= 1.01:
+        return src_png, mask_png, None
+    even = lambda n: max(2, int(n // 2) * 2)
+    cw2, ch2 = even(cw * scale), even(ch * scale)
+    buf = io.BytesIO()
+    src.crop((cx0, cy0, cx1, cy1)).resize((cw2, ch2), Image.LANCZOS).save(buf, "PNG")
+    crop_png = buf.getvalue()
+    buf = io.BytesIO()
+    mask.crop((cx0, cy0, cx1, cy1)).resize((cw2, ch2), Image.LANCZOS).save(buf, "PNG")
+    return crop_png, buf.getvalue(), (cx0, cy0, cx1, cy1)
+
+
+def _paste_back(render_png: bytes, full_png: bytes, rect, mask_png: bytes) -> bytes:
+    """Composite a detail-crop render back into the full image at rect,
+    through the (slightly feathered) mask so the Krea full-frame
+    regeneration keeps clean seams; for the Klein engines the paste is
+    pixel-identical outside the mask because the engine already restored
+    the original crop pixels there."""
+    import io
+    full = Image.open(io.BytesIO(full_png)).convert("RGB")
+    crop = Image.open(io.BytesIO(render_png)).convert("RGB").resize(
+        (rect[2] - rect[0], rect[3] - rect[1]), Image.LANCZOS)
+    m = Image.open(io.BytesIO(mask_png)).convert("L").crop(rect).filter(
+        ImageFilter.GaussianBlur(2))
+    full.paste(crop, (rect[0], rect[1]), m)
+    buf = io.BytesIO()
+    full.save(buf, "PNG")
+    return buf.getvalue()
+
+
 def _execute_inpaint(body: InpaintBody) -> dict:
     src = resolve_source(body.path)
     # EXIF orientation applied once, upstream of mask sizing (which
     # also transposes) and the Comfy upload, so all three agree.
     src_png = _oriented_png(src.read_bytes())
     mask_b64 = _normalize_mask(_decode_mask(body.mask_b64), src_png)
+    # Detail crop (FaceCycle port): crop to mask bbox + 32% ring, enlarge
+    # 1.5×, run the engine on the crop, paste back at the exact rect.
+    # Fails soft to native when the mask is empty or the crop wouldn't
+    # grow (already ≥ target). rect stays None on the native path.
+    crop_rect = None
+    mask_png = base64.b64decode(mask_b64.split(",")[-1])
+    full_png = src_png   # native frame kept for paste-back
+    if body.detail_crop:
+        try:
+            crop_png, crop_mask_png, crop_rect = _detail_crop(src_png, mask_png)
+            if crop_rect:
+                src_png = crop_png
+                mask_b64 = base64.b64encode(crop_mask_png).decode()
+        except Exception as e:
+            log.warning("[update inpaint] detail crop skipped: %s", e)
+            crop_rect = None
     seed = random.getrandbits(48) if (body.random or body.seed is None) else int(body.seed)
     denoise = clamp_inpaint_denoise(body.denoise)
     try:
@@ -814,6 +886,12 @@ def _execute_inpaint(body: InpaintBody) -> dict:
     except Exception as e:
         log.error("[update inpaint] ERROR: %s", e)
         raise HTTPException(502, f"masked inpaint failed: {e}")
+    if crop_rect:
+        try:
+            png = _paste_back(png, full_png, crop_rect, mask_png)
+        except Exception as e:
+            log.error("[update inpaint] paste-back failed: %s", e)
+            raise HTTPException(502, f"detail-crop paste-back failed: {e}")
     render_path = _store_update_render(png)
     # Issue #14 A2: recipe record for the inpaint render — embedded in
     # the stored render first, logged with the final bytes' sha256.
@@ -822,7 +900,7 @@ def _execute_inpaint(body: InpaintBody) -> dict:
             _gallery_mod.GALLERY_ROOT / render_path, render_path, "update",
             prompt=body.prompt, workflow="masked-inpaint", seed=seed,
             denoise=denoise, parent_image=body.path,
-            extra={"mask_engine": wf_id})
+            extra={"mask_engine": wf_id, "detail_crop": bool(crop_rect)})
     return {"ok": True, "seed": seed, "denoise": denoise,
             "workflow": wf_id,
             "image": "data:image/png;base64," + base64.b64encode(png).decode(),

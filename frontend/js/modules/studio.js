@@ -840,6 +840,7 @@ function panelHTML() {
               <div><label>Seed</label><input type="number" data-id="mseed" value="0"></div>
               <div style="display:flex;align-items:end;flex-wrap:wrap;min-width:0"><label style="margin:0 0 8px"><input type="checkbox" data-id="mrandom" checked style="width:auto"> random</label></div>
             </div>
+            <div style="display:flex;align-items:end;flex-wrap:wrap;min-width:0"><label style="margin:0 0 8px" title="FaceCycle Detail Crop: run the engine on a mask-focused crop enlarged 1.5× (clamped to 2048 long side) — more detail inside the mask; result composites back at the exact spot. Off = native resolution."><input type="checkbox" data-id="mdetail" checked style="width:auto"> Detail crop</label></div>
             <span class="st-hintline">⬇ beside the source thumbnail promotes a result to the next mask edit's source.</span>
             <span class="st-hintline" data-id="mstatus"></span>
           </div>
@@ -937,7 +938,7 @@ export function mountStudio(panel, jobbar) {
     'aspects', 'size', 'sizeval', 'seed', 'lock', 'dice',
     'denoise', 'dval', 'scalerow', 'seg-scale', 'pips', 'batchval', 'lcount', 'loraui', 'lorapop', 'loramultrow', 'loramult', 'loramultnum', 'loramultreset',
     'preset-pick', 'preset-save', 'preset-refresh', 'preset-del', 'reuse', 'save-all', 'save-all-state', 'saveall',
-    'mmodel', 'mprompt', 'mdenoise', 'mdenoise-val', 'mseed', 'mrandom',
+    'mmodel', 'mprompt', 'mdenoise', 'mdenoise-val', 'mseed', 'mrandom', 'mdetail',
     'mask', 'mask-paint', 'mask-erase', 'brush', 'mask-clear', 'mask-undo', 'mask-hide', 'mask-last',
     'mstatus',
     'provtable', 'parentchain', 'runbtn', 'edgetab', 'genfab', 'fabring', 'fabinner',
@@ -3901,6 +3902,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
         mask_b64: maskUrl,
         denoise: parseFloat(el.mdenoise.value) || 0.45,
         seed, random: useRandom,
+        detail_crop: !!(el['mdetail'] && el['mdetail'].checked),
         workflow: maskModel };
       const r = await fetch('/api/update/inpaint-async', { method: 'POST',
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
