@@ -1763,12 +1763,12 @@ def test_stage4_six_fixes_pins():
     assert "group.className = 'st-srcgroup'" in studio
     assert "group.appendChild(dn)" in studio
     assert "group.appendChild(src)" in studio
-    assert "tap ⬇ beside the source to use it" in studio
+    assert "tap ⬇ in the Candidates header to use it" in studio  # header consolidation
     # 2 — Save-all button in the striphead: static markup, wired once at
     # mount to the same saveAllOutputs endpoint; disabled while no
     # candidate has a path; the checkbox flow is untouched
     assert 'data-id="saveall"' in studio
-    assert ".st-striphead .st-saveall { margin-left: auto;" in studio
+    assert ".st-striphead .st-saveall { min-height: 36px;" in studio  # header row, spacer owns the push
     assert "el.saveall.addEventListener('click'" in studio
     assert "await saveAllOutputs(paths)" in studio
     assert "el.saveall.disabled = !list.some(c => c.path);" in studio
@@ -1965,8 +1965,8 @@ def test_stage4_mask_and_provenance_pins():
     assert "body.parent_image = inputParent" in studio
     # prepareInput no longer bails on denoise>=1 — edit graphs always inject (2026-11-13)
     assert "denoise gating lives in generate()" in studio
-    # explicit advance to source (multi-stage work): the ⬇ beside the source
-    # thumbnail promotes the viewed candidate — pushRender first (history
+    # explicit advance to source (multi-stage work): header ⬇ (overlay
+    # keeps its own beside-source ⬇) promotes the viewed candidate — pushRender first (history
     # survives), run source moves with it (setViewedAsBase), mask resets for
     # the new source. Never automatic: the mask run itself still does no
     # stack write. The Mask panel's duplicate "Use as source" button is gone
@@ -1974,7 +1974,7 @@ def test_stage4_mask_and_provenance_pins():
     assert 'data-id="madvance"' not in studio
     assert "madvance" not in studio
     assert "st-src-promote" in studio
-    assert "beside the source thumbnail" in studio
+    assert "data-id=\"push-canvas\"" in studio
     assert "function promoteCandidate" in studio
     assert "promoteCandidate(previewed)" in studio
     assert "setViewedAsBase(stack)" in studio

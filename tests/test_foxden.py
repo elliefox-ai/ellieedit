@@ -746,6 +746,22 @@ def test_auto_remember_survives_a_fresh_client(client, env):
     assert d["last"] == STATE and [p["name"] for p in d["presets"]] == ["p"]
 
 
+def test_session_snapshot_single_slot_replace_and_clear(client, env):
+    assert client.get("/api/foxden/session").json() == {"snapshot": None}
+    snap = {"version": 1, "stack": {"entries": [{"path": "a.png"}]}}
+    assert client.put("/api/foxden/session", json={"state": snap}).json() == {"ok": True}
+    assert TestClient(app).get("/api/foxden/session").json()["snapshot"] == snap
+    snap2 = {"version": 1, "stack": {"entries": [{"path": "b.png"}]}}
+    client.put("/api/foxden/session", json={"state": snap2})   # replace, never append
+    assert client.get("/api/foxden/session").json()["snapshot"] == snap2
+    assert (env / "data" / "session.json").is_file()
+    assert client.delete("/api/foxden/session").json() == {"ok": True}
+    assert client.get("/api/foxden/session").json() == {"snapshot": None}
+    assert client.delete("/api/foxden/session").json() == {"ok": True}   # idempotent
+    big = {"blob": "x" * (300 * 1024)}
+    assert client.put("/api/foxden/session", json={"state": big}).status_code == 413
+
+
 def test_corrupt_presets_file_is_set_aside_not_fatal(client, env):
     (env / "data").mkdir(exist_ok=True)
     (env / "data" / "presets.json").write_text("{not json")

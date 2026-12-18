@@ -1736,3 +1736,55 @@ def last_save(body: LastBody):
         d["last"] = body.state
         _save_presets(d)
     return {"ok": True}
+
+
+# ------------------------------------------------------------ session resume
+# Last-session snapshot (2026-12-17): ONE slot, replace semantics — the
+# operator asked for the last snapshot, not every snapshot. Server-side
+# at data/foxden/session.json beside presets.json so it survives browser
+# refresh/inactivity and follows across devices. The frontend owns the
+# shape (studio-session.js); the server only bounds and stores it.
+# History entries reference temp files: existence is the frontend's
+# check on resume (vanished refs degrade marked-missing, never fatal).
+
+SESSION_FILE = "session.json"
+SESSION_MAX_BYTES = 256 * 1024
+_session_lock = threading.Lock()
+
+
+def _session_path() -> Path:
+    return data_dir() / SESSION_FILE
+
+
+@router.get("/session")
+def session_get():
+    try:
+        raw = json.loads(_session_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"snapshot": None}
+    except (OSError, ValueError):
+        return {"snapshot": None}   # damaged slot = no snapshot, never fatal
+    return {"snapshot": raw if isinstance(raw, dict) else None}
+
+
+@router.put("/session")
+def session_put(body: LastBody):
+    if len(json.dumps(body.state, ensure_ascii=False).encode("utf-8")) > SESSION_MAX_BYTES:
+        raise HTTPException(413, "session snapshot too large")
+    with _session_lock:
+        p = _session_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(body.state, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, p)          # atomic replace: last snapshot wins whole
+    return {"ok": True}
+
+
+@router.delete("/session")
+def session_delete():
+    with _session_lock:
+        try:
+            _session_path().unlink()
+        except FileNotFoundError:
+            pass
+    return {"ok": True}

@@ -21,7 +21,8 @@ import { studioState, galleryFileUrl, restoreReport } from './studio-state.js';
 import { createCandidates, pathFromViewUrl, candDrawerOpen } from './studio-candidates.js';
 import { captureLast, lastMaskNote, planReapply } from './studio-mask.js';
 import { askTag, loadTagMemory, recordTag } from '../components/tag-picker.js';
-import { fetchTagsBatch, collectLineageTags, setTags, removeTag, createQueueBanner, createQueueSavePanel, maybeCompleteQueue, getQueueContext, queueContextApplies, splitTagStates } from './work-tags.js';
+import { fetchTagsBatch, collectLineageTags, setTags, removeTag, createQueueSavePanel, maybeCompleteQueue, getQueueContext, setQueueContext, queueContextApplies, splitTagStates } from './work-tags.js';
+import { buildSnapshot, validSnapshot, snapshotDiffers, markMissing } from './studio-session.js';
 import {
   createStack, current, source, canRevert,
   pushRender, selectEntry, revert, revertToOriginal, setViewedAsBase, saveable,
@@ -52,7 +53,22 @@ function panelHTML() {
     .st-root input, .st-root textarea, .st-root select { font: inherit; background: #161628; color: #e0e0f0;
       border: 1px solid #4a4a6c; border-radius: 6px; padding: 8px; width: 100%; box-sizing: border-box; }
     .st-root textarea { resize: vertical; }
-    [data-id=queue-banner] .wt-queuebanner { margin: 6px 14px 0; }
+    /* Candidates-header consolidation (2026-12-17 annotated
+       screenshot): queue info/nav, Save dropdown and the ⬇ push
+       button ride the candidates header row; no banner row, no
+       rail save stack. Menus open upward, never clipped. */
+    .st-striphead .st-headspacer { flex: 1; min-width: 0; }
+    [data-id=queue-head] { display: contents; }
+    .st-pushbtn { flex: none; min-width: 44px; font-size: 16px; color: #b39ae0; }
+    .st-savedrop { position: relative; flex: none; }
+    .st-savedrop > button { min-height: 36px; padding: 4px 12px; font-size: 12.5px; white-space: nowrap; }
+    .st-savemenu { display: none; position: absolute; right: 0; bottom: calc(100% + 6px);
+      z-index: 60; flex-direction: column; gap: 6px; min-width: 240px;
+      max-width: min(320px, 92vw); max-height: 70dvh; overflow-y: auto;
+      background: #1d1d33; border: 1px solid #4a4a6c; border-radius: 10px;
+      padding: 8px; box-shadow: 0 8px 30px rgba(0,0,0,.6); box-sizing: border-box; }
+    .st-savedrop.open .st-savemenu { display: flex; }
+    .st-savemenu button { min-height: 44px; text-align: left; font-size: 12.5px; flex: none; }
     .st-head { display: flex; align-items: center; gap: 12px; padding: 8px 14px; background: #12121f;
       border-bottom: 1px solid #2a2a44; flex: 0 0 auto; flex-wrap: wrap; }
     .st-head h1 { font-size: 15px; font-weight: 600; margin: 0; }
@@ -122,7 +138,7 @@ function panelHTML() {
     .st-striphead .note em { color: #b39ae0; font-style: normal; }
     /* Save-all candidates (2026-11-18): on-demand, same endpoint as the
        checkbox flow; right-aligned in the striphead. */
-    .st-striphead .st-saveall { margin-left: auto; min-height: 36px; font-size: 12px; flex: none; }
+    .st-striphead .st-saveall { min-height: 36px; font-size: 12px; flex: none; }
     .st-loraui { display: flex; flex-direction: column; gap: 8px; }
     .st-loramult { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
     .st-loramult label { font-size: 11px; color: #8a8aaa; white-space: nowrap; }
@@ -234,12 +250,12 @@ function panelHTML() {
     .st-saveall-toggle .st-saveall-state { margin-left: auto; font-weight: 700; color: #6c6c8e; }
     .st-saveall-toggle:has(input:checked) { background: #3a2f5e; border-color: #7a6aaa; color: #fff; }
     .st-saveall-toggle:has(input:checked) .st-saveall-state { color: #8ad08a; }
-    /* Queue-mode save-panel takeover (2026-12-17): while a work-queue
-       context applies, the queue finish panel replaces the rail save
-       bar and the Save All toggle hides (and is inert — see the
-       generate path). Non-queue Studio is unchanged. */
-    .st-railactions.st-queue-mode > .st-savebar,
+    /* Queue mode (2026-12-17 header consolidation): finishes live
+       in the header Save dropdown; the rail keeps only the chips
+       glance, and the Save All toggle hides (inert — generate
+       path). The normal header Save dropdown hides in queue mode. */
     .st-railactions.st-queue-mode > .st-saveall-toggle { display: none; }
+    .st-root.st-queue-mode .st-savedrop { display: none; }
     .st-railactions .wt-queuesavepanel { margin-top: 8px; }
     .st-railactions .wt-queuesavepanel button { flex: none; }
     .st-row2 { display: flex; gap: 8px; }
@@ -459,7 +475,14 @@ function panelHTML() {
       /* Queue compact on desktop, thumb-sized on phone: every
          banner/panel act and chip returns to ≥44px here. */
       .wt-queuesavepanel button,
-      .wt-queuebanner button { min-height: 44px; }
+      .wt-queuehead button,
+      .st-pushbtn,
+      .st-savedrop > button { min-height: 44px; }
+      /* Header row wraps on phone rather than crushing targets;
+         minis yield first. */
+      .st-striphead { flex-wrap: wrap; }
+      .st-candminis { display: none; }
+      .wt-queuehead { flex-basis: 100%; order: 5; }
       /* ---- mode bar: the toggle, both modes, thumb-reachable ---- */
       .st-modebar { display: flex; gap: 8px; flex: 0 0 auto; align-items: stretch;
         padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
@@ -474,7 +497,7 @@ function panelHTML() {
       /* ---- canvas mode: image first, rail on a budget ----
          Phone screenshot 2026-12-17: rail above stage with no height
          budget buried the image below the fold. Canvas mode now
-         budgets the column: slim header, queue banner, stage
+         budgets the column: slim header, stage
          (flex, min-height 0 — the image shrinks to fit, never
          scrolls), candidates drawer header, compact rail capped
          at 44dvh with its body scrolling internally, mode bar
@@ -485,7 +508,6 @@ function panelHTML() {
       .st-root.st-mode-canvas .st-head { padding: 4px 10px; gap: 8px; flex-wrap: nowrap; }
       .st-root.st-mode-canvas .st-head h1 { display: none; }
       .st-root.st-mode-canvas .st-cmpbar button { min-height: 40px; padding: 4px 10px; }
-      .st-root.st-mode-canvas [data-id=queue-banner] .wt-queuebanner { margin: 4px 8px 0; }
       .st-root.st-mode-canvas .st-main { min-height: 0; overflow: hidden; }
       .st-root.st-mode-canvas .st-stagecol { order: 1; flex: 1 1 auto; min-height: 0; }
       .st-root.st-mode-canvas .st-rail { order: 2; flex: 0 1 auto; max-height: 44dvh;
@@ -499,7 +521,13 @@ function panelHTML() {
       .st-root.st-mode-canvas .st-railactions { flex: 0 1 auto; overflow-y: auto; }
       .st-root.st-mode-canvas .st-modebar { position: sticky; bottom: 0; z-index: 5; }
       /* ---- controls mode: full menu, stage out of the way ---- */
-      .st-root.st-mode-controls:not(.st-immersive) .st-stagecol { display: none; }
+      /* Header consolidation: the candidates header (Save ▾, ⬇,
+         queue info) must stay reachable in controls too — stage
+         column shrinks to the header row only, canvas + slots hide. */
+      .st-root.st-mode-controls:not(.st-immersive) .st-stagecol {
+        display: flex; flex: 0 0 auto; order: 2; }
+      .st-root.st-mode-controls:not(.st-immersive) .st-canvasarea,
+      .st-root.st-mode-controls:not(.st-immersive) .st-cands { display: none; }
       .st-root.st-mode-controls .st-rail { flex: 1; min-height: 0; max-height: none; }
       .st-root.st-mode-controls .st-railbody { flex: 1; overflow-y: auto;
         padding: 0 16px 16px; min-height: 0; }
@@ -524,12 +552,10 @@ function panelHTML() {
       .st-root.st-mode-canvas [data-panel="generate"] > [data-id=promptmode-row] {
         display: flex; margin: 0; flex: 0 1 auto; }
       .st-root.st-mode-canvas .st-seg button { min-height: 40px; }
-      /* Compact save row in canvas (Save over / new / Library, or the
-         queue finish panel in queue mode); the Save All toggle stays
-         with the full save panel in controls. Generate + save are in
-         the rail actions directly under the verb tabs — pinned in
-         flow, never scrolled away. Queue takeover semantics are the
-         existing .st-queue-mode rules, unchanged. */
+      /* Save lives in the candidates header dropdown (queue
+         finishes there too); the Save All toggle stays in
+         controls. Generate is in the rail actions directly under
+         the verb tabs — pinned in flow, never scrolled away. */
       .st-root.st-mode-canvas .st-railactions { padding: 8px 12px; }
       .st-root.st-mode-canvas .st-saveall-toggle { display: none; }
       /* Slim candidate strip under the image: tap previews only, ⬇
@@ -564,7 +590,7 @@ function panelHTML() {
          Mask settings; Provenance. The rail body scrolls as one
          column — LoRA sections uncap their inner 40vh scroll so
          there is no nested-scroll trap — and the rail actions
-         (Generate, queue finish panel or save bar, Save All toggle)
+         (Generate, chips glance, Save All toggle)
          stay pinned under it. History is the mode-bar button. */
       .st-root.st-mode-controls .st-lsec-b { max-height: none; overflow-y: visible; }
       .st-root.st-mode-controls .st-railactions {
@@ -619,7 +645,7 @@ function panelHTML() {
       <button data-id="fit" title="Reset zoom to fit" hidden>⤢ Fit</button>
       <button data-id="imm" title="Hide chrome; image fills screen">⛶ Fullscreen</button>
     </header>
-    <div data-id="queue-banner"></div>
+    <div data-id="session-banner"></div>
 
     <div class="st-main">
       <section class="st-stagecol">
@@ -638,6 +664,20 @@ function panelHTML() {
             <button data-id="cand-toggle" class="st-candtoggle" aria-expanded="false"
               aria-controls="st-cands" title="Show/hide the candidate slots">Candidates · 0 ▸</button>
             <span class="st-candminis" data-id="cand-minis"></span>
+            <span data-id="queue-head"></span>
+            <span class="st-headspacer"></span>
+            <button data-id="push-canvas" class="st-pushbtn" disabled
+              title="Push the viewed candidate to the working image"
+              aria-label="Push viewed candidate to working image">⬇</button>
+            <span class="st-savedrop" data-id="save-drop">
+              <button data-id="save-toggle" class="primary" aria-haspopup="menu"
+                aria-expanded="false" title="Save the canvas">Save ▾</button>
+              <span class="st-savemenu st-savebar" data-id="save-menu" role="menu">
+                <button data-save="over" role="menuitem" title="Save over the original file">Save over</button>
+                <button data-save="new" role="menuitem" title="Save as a new file">Save new</button>
+                <button data-save="library" role="menuitem" title="Save to Library">📚 Library</button>
+              </span>
+            </span>
             <button data-id="saveall" class="st-saveall" title="Save all candidates to the gallery">⬇ Save all</button>
           </div>
           <div class="st-cands" data-id="cands" id="st-cands" aria-label="Candidate outputs of this generation run"></div>
@@ -818,11 +858,6 @@ function panelHTML() {
         <div class="st-railactions">
           <div class="row"><button class="primary" data-id="runbtn">⚡ Generate · batch 1</button></div>
           <div data-id="queue-savepanel"></div>
-          <div class="row st-savebar">
-            <button data-save="over" title="Save over the original file">Save over</button>
-            <button data-save="new" title="Save as a new file">Save new</button>
-            <button data-save="library" title="Save to Library">📚 Library</button>
-          </div>
           <label class="st-saveall-toggle" title="When on, finished outputs are copied into the Gallery bank automatically (Gallery, not Library). Default off."><input type="checkbox" data-id="save-all"> Save all outputs to Gallery <span class="st-saveall-state" data-id="save-all-state">OFF</span></label>
         </div>
       </aside>
@@ -896,7 +931,7 @@ export function mountStudio(panel, jobbar) {
     'history', 'paste', 'copy', 'historyoverlay', 'histbody', 'histback', 'histclose', 'historyline',
     'pinbase', 'restorepin',
     'canvasarea', 'frame', 'img-a', 'wrap-b', 'img-b', 'maskview', 'cmpbar', 'cmpdiv',
-    'strip', 'cands', 'cand-toggle', 'cand-minis', 'wf', 'segrow', 'seg-model', 'seg-model-lab', 'seg-edit', 'prompt', 'promptmode', 'prompt-wrap', 'motley-wrap',
+    'strip', 'cands', 'cand-toggle', 'cand-minis', 'push-canvas', 'save-drop', 'save-toggle', 'save-menu', 'wf', 'segrow', 'seg-model', 'seg-model-lab', 'seg-edit', 'prompt', 'promptmode', 'prompt-wrap', 'motley-wrap',
     'vlquery', 'vlquery-wrap',
     'motley-mode', 'motley-genre', 'motley-count', 'motley-seed', 'motley-reroll', 'motley-preview',
     'aspects', 'size', 'sizeval', 'seed', 'lock', 'dice',
@@ -993,7 +1028,7 @@ export function mountStudio(panel, jobbar) {
 
   const say = (msg, isErr) => { if (jobbar) jobbar.innerHTML = `<span class="badge${isErr ? ' err' : ''}">${esc(msg)}</span>`; };
 
-  // Work queues (2026-12-16): banner + save-completion. The context
+  // Work queues (2026-12-16): header queue info + save-completion. The context
   // applies only to the queue-opened working image (path match or the
   // 'workqueue' store origin for imported copies); a hand-changed
   // working image gets no queue effects.
@@ -1014,7 +1049,7 @@ export function mountStudio(panel, jobbar) {
           `${result.library_path ? ` · Library: ${result.library_path}` : ''}` +
           `${result.set ? ` · set: ${result.set.name}` : ''}`);
       } else if (result === 'stayed') {
-        say('still in queue — finish from the queue panel when ready');
+        say('still in queue — finish from the header Save menu when ready');
       }
       refreshQueueUI();
       return result;
@@ -1026,14 +1061,10 @@ export function mountStudio(panel, jobbar) {
       return null;
     }
   }
-  const queueBanner = createQueueBanner({
-    route: 'studio', probe: queueProbe, report: say,
-    // Slim banner: finish actions live in the rail queue panel.
-    onFinishWithoutSaving: null,
-  });
-  panel.querySelector('[data-id="queue-banner"]').appendChild(queueBanner.el);
-  // Queue-mode save-panel takeover: the panel owns finish actions in
-  // the rail; saveAs is the same save the bar ran, completion after.
+  // Header consolidation (2026-12-17): no banner row. The queue
+  // panel's header piece (info + Next/Exit + Save ▾ finishes) rides
+  // the Candidates header; its chips glance stays in the rail.
+  // saveAs is the same save the old bar ran, completion after.
   const queueSavePanel = createQueueSavePanel({
     probe: queueProbe, report: say,
     onSave: kind => saveAs(kind),
@@ -1042,13 +1073,42 @@ export function mountStudio(panel, jobbar) {
   });
   panel.querySelector('[data-id="queue-savepanel"]')
     .appendChild(queueSavePanel.el);
-  // One sync point: banner, panel, rail takeover class, and the
-  // fullscreen overlay save bar (relabelled +finish, Library gated
-  // by kept tags — chips themselves live in the rail panel/prompt).
+  panel.querySelector('[data-id="queue-head"]')
+    .appendChild(queueSavePanel.headerEl);
+  // Normal (non-queue) Save ▾ dropdown in the same header slot;
+  // queue mode hides it (CSS) and the queue dropdown takes over.
+  // Menu items are a .st-savebar, so wireSaveBars/updateSaveButtons
+  // cover them with the fullscreen overlay bar.
+  function closeSaveDrop() {
+    el['save-drop'].classList.remove('open');
+    el['save-toggle'].ariaExpanded = 'false';
+    document.removeEventListener('pointerdown', onSaveOutside, true);
+    document.removeEventListener('keydown', onSaveKey, true);
+  }
+  function onSaveOutside(e) {
+    if (!el['save-drop'].contains(e.target)) closeSaveDrop();
+  }
+  function onSaveKey(e) { if (e.key === 'Escape') closeSaveDrop(); }
+  el['save-toggle'].addEventListener('click', () => {
+    if (el['save-drop'].classList.contains('open')) { closeSaveDrop(); return; }
+    el['save-drop'].classList.add('open');
+    el['save-toggle'].ariaExpanded = 'true';
+    document.addEventListener('pointerdown', onSaveOutside, true);
+    document.addEventListener('keydown', onSaveKey, true);
+  });
+  el['save-menu'].addEventListener('click', () => closeSaveDrop());
+  // ⬇ in the header pushes the viewed candidate to the working
+  // image (promoteCandidate; explicit only, never automatic).
+  el['push-canvas'].addEventListener('click', () => {
+    if (previewed && previewed.path) promoteCandidate(previewed);
+  });
+  // One sync point: header queue piece, chips glance, queue-mode
+  // classes, and the fullscreen overlay save bar (relabelled
+  // +finish, Library gated by kept tags).
   function refreshQueueUI() {
-    queueBanner.refresh();
     const ctx = getQueueContext();
     const active = queueContextApplies(ctx, { route: 'studio', ...queueProbe() });
+    root.classList.toggle('st-queue-mode', active);
     panel.querySelector('.st-railactions')
       ?.classList.toggle('st-queue-mode', active);
     const keep = active ? splitTagStates(ctx.tagStates || {}).keep : [];
@@ -1066,12 +1126,135 @@ export function mountStudio(panel, jobbar) {
   }
   window.addEventListener('ellieedit:workqueue-context', refreshQueueUI);
 
+  // ── last-session snapshot (2026-12-17) ──────────────────────────────
+  // Single server slot, replace semantics: autosaved (debounced, only
+  // on change) on meaningful Studio changes — working image, stack +
+  // index, candidates, queue context + chip states, prompt/settings.
+  // Autosave stays PAUSED until the restore check answers, so a fresh
+  // page can never overwrite the snapshot it is about to offer. While
+  // the resume banner is up it stays paused until Resume/Discard.
+  // Finish/exit/clear update the slot to whatever state remains (next
+  // queue item replaces it; no working image deletes it).
+  let sessionReady = false;
+  let sessionHash = '';
+  function currentSnapshot() {
+    const ctx = getQueueContext();
+    const active = queueContextApplies(ctx, { route: 'studio', ...queueProbe() });
+    return buildSnapshot({
+      stack, candidates: cands.get(),
+      queueCtx: active ? ctx : null,
+      settings: (() => { try { return collectState(); } catch { return null; } })(),
+      working: studioState().get(),
+    });
+  }
+  async function saveSession(keepalive = false) {
+    if (!sessionReady) return;
+    const snap = currentSnapshot();
+    const hash = snap ? JSON.stringify({ ...snap, saved_at: 0 }) : '';
+    if (hash === sessionHash) return;
+    sessionHash = hash;
+    try {
+      if (!snap) await fetch(API + '/session', { method: 'DELETE', keepalive });
+      else await fetch(API + '/session', { method: 'PUT', keepalive,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ state: snap }) });
+    } catch { sessionHash = ''; /* retry on next change tick */ }
+  }
+  const scheduleSessionSave = debounce(() => saveSession(), 1200);
+  panel.addEventListener('input', scheduleSessionSave);
+  panel.addEventListener('change', scheduleSessionSave);
+  window.addEventListener('ellieedit:workqueue-context', scheduleSessionSave);
+  const sessionTick = setInterval(() => saveSession(), 4000);   // stack/candidate mutations
+  sessionTick.unref?.();   // node test harness must not hang on the tick
+  window.addEventListener('beforeunload', () => saveSession(true));
+
+  async function resumeSession(snap) {
+    // Existence per referenced file: vanished temp refs degrade
+    // marked-missing (history kept, candidates dropped), rest resumes.
+    const checks = new Map();
+    const probe = async e => {
+      if (!checks.has(e.path)) {
+        checks.set(e.path, (async () => {
+          try {
+            const r = await fetch(e.url || galleryFileUrl(e.path), { method: 'HEAD' });
+            return r.ok;
+          } catch { return true; }   // network ≠ absence
+        })());
+      }
+      return checks.get(e.path);
+    };
+    const all = [...snap.stack.entries, ...(snap.candidates || [])];
+    const alive = new Map();
+    await Promise.all(all.map(async e => alive.set(e.path, await probe(e))));
+    const { snapshot, missing } = markMissing(snap, e => alive.get(e.path) !== false);
+    const entries = snapshot.stack.entries.map(e => ({
+      ...e, url: e.url || galleryFileUrl(e.path) }));
+    const prevStack = stack;
+    stack = { entries, parents: snapshot.stack.parents,
+              idx: snapshot.stack.idx, sourceIdx: snapshot.stack.sourceIdx };
+    cands.startRun(snapshot.candidates.map(c => ({
+      path: c.path, url: c.url || galleryFileUrl(c.path) })));
+    if (snapshot.queue) setQueueContext(snapshot.queue);
+    if (snapshot.settings) { try { applyState(snapshot.settings); } catch { /* form drift */ } }
+    // Store set last: subscribe's openWorking same-path guard refreshes
+    // the original's bytes in place, history intact.
+    studioState().set(snapshot.working.path,
+      snapshot.queue ? 'workqueue' : (snapshot.working.origin || 'restored'),
+      { name: snapshot.working.name });
+    revokeStackUrls(prevStack);
+    clearPreview(); showCurrent(); renderCandidates(); refreshQueueUI();
+    say(missing.length
+      ? `session resumed — ${missing.length} temp file(s) gone, marked in History`
+      : 'session resumed');
+  }
+
+  (async () => {
+    let snap = null;
+    try {
+      const r = await fetch(API + '/session');
+      if (r.ok) snap = (await r.json()).snapshot;
+    } catch { /* no snapshot service = fresh start */ }
+    if (!validSnapshot(snap)
+        || !snapshotDiffers(snap, studioState().get().path)) {
+      sessionReady = true; scheduleSessionSave(); return;
+    }
+    const host = panel.querySelector('[data-id="session-banner"]');
+    const bar = document.createElement('div');
+    bar.className = 'st-sessionbanner';
+    bar.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;'
+      + 'margin:6px 14px 0;background:#24302a;border:1px solid #5a8a6a;'
+      + 'border-radius:10px;padding:6px 12px;font-size:13px;color:#dff0e4;';
+    const when = snap.saved_at
+      ? new Date(snap.saved_at).toLocaleString() : 'earlier';
+    const label = document.createElement('span');
+    label.textContent = `↩ Last session: ${snap.working.name || snap.working.path}`
+      + (snap.queue ? ` · ${snap.queue.tag} queue` : '')
+      + ` · ${snap.stack.entries.length} history step(s) · ${when}`;
+    const resume = document.createElement('button');
+    resume.type = 'button'; resume.textContent = 'Resume';
+    resume.style.cssText = 'min-height:44px;';
+    const discard = document.createElement('button');
+    discard.type = 'button'; discard.textContent = 'Discard';
+    discard.style.cssText = 'min-height:44px;';
+    resume.addEventListener('click', async () => {
+      bar.remove(); sessionReady = true;
+      await resumeSession(snap); sessionHash = ''; scheduleSessionSave();
+    });
+    discard.addEventListener('click', async () => {
+      bar.remove(); sessionReady = true; sessionHash = 'discarded';
+      try { await fetch(API + '/session', { method: 'DELETE' }); } catch { /* slot overwritten by next save */ }
+      sessionHash = ''; scheduleSessionSave();
+    });
+    bar.append(label, resume, discard);
+    host.appendChild(bar);
+  })();
+
   // Candidates drawer state (2026-12-17): explicit toggle is
-  // remembered; without a remembered choice the drawer starts slim
-  // (no candidates at mount) and a finished run expands it. A
-  // remembered 'closed' stays closed across runs — the header count
-  // + mini thumbs carry the news. Shared across desktop/mobile
-  // modes (same strip DOM); immersive keeps its own overlay drawer.
+  // remembered; the header stays mostly collapsed — a finished
+  // run no longer expands it (header consolidation: the header
+  // row is the loop surface; count + mini thumbs carry the news).
+  // Shared across desktop/mobile modes (same strip DOM);
+  // immersive keeps its own overlay drawer.
   const CAND_DRAWER_KEY = 'ellieedit.studio.candidatesDrawer';
   let candDrawerStored = null;
   try { candDrawerStored = localStorage.getItem(CAND_DRAWER_KEY); } catch { /* private mode */ }
@@ -1093,11 +1276,9 @@ export function mountStudio(panel, jobbar) {
   }
   el['cand-toggle'].addEventListener('click', () =>
     setCandDrawer(!candDrawerIsOpen, true));
-  // A run landed: expand unless the operator remembered 'closed'.
+  // A run landed: repaint count/minis; drawer state is the
+  // operator's remembered choice, never auto-expanded.
   function noteCandidatesArrived() {
-    if (candDrawerOpen(candDrawerStored, cands.count())) {
-      candDrawerIsOpen = true;
-    }
     paintCandDrawer();
   }
   paintCandDrawer();
@@ -2282,7 +2463,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
     return l;
   }
   // Candidate tap = preview only, in the slot row and the collapsed
-  // drawer's mini thumbs alike; ⬇ beside the source promotes.
+  // drawer's mini thumbs alike; header ⬇ promotes.
   function previewCandidate(c) {
     previewed = c;
     previewUrl = c.url;
@@ -2293,7 +2474,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
     refMode = 'result'; splitOn = false; cmpPct = 100;
     showResult();
     renderCandidates();
-    say(`viewing ${c.path.split('/').pop()} — tap ⬇ beside the source to use it`);
+    say(`viewing ${c.path.split('/').pop()} — tap ⬇ in the Candidates header to use it`);
   }
   function renderCandidates() {
     const list = cands.get();
@@ -2340,7 +2521,9 @@ Uncheck any that are addressed; the save keeps the rest.`;
       // Promote is offered only when the viewed candidate has a server
       // path — a mask run whose render failed to store still previews (its
       // image is a data URL) but cannot become the working image.
-      if (previewed && previewed.path) {
+      // Header ⬇ is the push control in the main strip; the
+      // fullscreen overlay (header hidden there) keeps its own.
+      if (target === el.ovcands && previewed && previewed.path) {
         const dn = document.createElement('button');
         dn.className = 'st-src-promote'; dn.textContent = '⬇';
         dn.title = `Use viewed image (${previewed.path.split('/').pop()}) as source`;
@@ -2425,6 +2608,11 @@ Uncheck any that are addressed; the save keeps the rest.`;
     });
     // Save-all button: disabled while no candidate has a server path.
     el.saveall.disabled = !list.some(c => c.path);
+    // Header ⬇: enabled only while a viewed candidate can push.
+    el['push-canvas'].disabled = !(previewed && previewed.path);
+    el['push-canvas'].title = previewed && previewed.path
+      ? `Push viewed candidate (${previewed.path.split('/').pop()}) to the working image`
+      : 'Push the viewed candidate to the working image';
   }
 
   // ── generate: batch N = N sequential runs, one candidate set ──
@@ -3874,13 +4062,13 @@ Uncheck any that are addressed; the save keeps the rest.`;
       const sub = document.createElement('div');
       sub.className = 'sub';
       const parentName = row.parent != null ? stack.entries[row.parent].name : null;
-      sub.textContent = `${e.recipe || 'original'}${parentName ? ` · from ${parentName}` : ''}`;
+      sub.textContent = `${e.recipe || 'original'}${parentName ? ` · from ${parentName}` : ''}${e.missing ? ' · ⚠ temp file gone' : ''}`;
       const marks = document.createElement('div');
       marks.className = 'mark';
       marks.textContent = [row.isCurrent ? 'CURRENT' : '', row.isBase ? 'BASE' : ''].filter(Boolean).join(' · ');
       meta.append(nm, sub, marks);
       const view = document.createElement('button');
-      view.textContent = 'View';
+      view.textContent = 'View'; view.disabled = !!e.missing;
       view.title = `View ${e.name}`;
       view.addEventListener('click', () => {
         stack = selectEntry(stack, row.index);

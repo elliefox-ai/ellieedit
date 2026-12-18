@@ -9,13 +9,13 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const studio = readFileSync(join(root, 'frontend/js/modules/studio.js'), 'utf8');
 
-test('Save All: obvious toggle directly under the save buttons', () => {
-  const savebar = studio.indexOf('<div class="row st-savebar">');
+test('Save All: obvious toggle in rail actions (saves in header dropdown)', () => {
+  // Header consolidation (2026-12-17): no rail save bar; the toggle
+  // sits under Generate + the queue chips glance.
+  assert.ok(!studio.includes('<div class="row st-savebar">'), 'no rail savebar');
+  const panel = studio.indexOf('data-id="queue-savepanel"');
   const toggle = studio.indexOf('<label class="st-saveall-toggle"');
-  assert.ok(savebar > 0 && toggle > savebar, 'toggle after savebar');
-  // Nothing between the savebar close and the toggle but whitespace.
-  const between = studio.slice(studio.indexOf('</div>', savebar), toggle);
-  assert.doesNotMatch(between, /data-save|st-savenote/);
+  assert.ok(panel > 0 && toggle > panel, 'toggle after queue panel host');
   assert.match(studio, /<input type="checkbox" data-id="save-all"> Save all outputs to Gallery/);
   assert.match(studio, /data-id="save-all-state">OFF</);
   assert.match(studio, /\.st-saveall-toggle:has\(input:checked\)/);

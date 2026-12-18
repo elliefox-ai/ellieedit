@@ -51,13 +51,17 @@ test('canvas mode contents: loop only, pinned actions, slim strip, drawer overla
   assert.match(mq, /\.st-root\.st-mode-canvas \.st-railactions \{ padding: 8px 12px; \}/);
   assert.match(mq, /\.st-root\.st-mode-canvas \.st-saveall-toggle \{ display: none; \}/);
   assert.doesNotMatch(mq, /st-mode-controls \.st-saveall-toggle \{ display: none/);
-  // Queue banner + finish panel reachable: nothing hides them per-mode.
-  assert.doesNotMatch(mq, /queue-banner[^{]*\{[^}]*display: none/);
+  // Header consolidation: no banner row in Studio; queue header
+  // piece + chips glance reachable in both modes, header wraps.
+  assert.ok(!studio.includes('data-id="queue-banner"'), 'no banner row');
   assert.doesNotMatch(mq, /wt-queuesavepanel[^{]*\{[^}]*display: none/);
+  assert.doesNotMatch(mq, /wt-queuehead[^{]*\{[^}]*display: none/);
+  assert.match(mq, /\.st-striphead \{ flex-wrap: wrap; \}/);
+  assert.match(mq, /\.wt-queuehead button,\s+\.st-pushbtn,/);
   // Slim strip; tap-preview / ⬇-promote handlers untouched.
   assert.match(mq, /\.st-root\.st-mode-canvas \.st-cand img \{ height: 52px; \}/);
   assert.match(mq, /\.st-root\.st-mode-canvas \.st-cands \{ min-height: 64px; padding-right: 88px; \}/);
-  assert.match(studio, /tap ⬇ beside the source to use it/);
+  assert.match(studio, /tap ⬇ in the Candidates header to use it/);
   // Prompt drawer: fixed overlay in canvas, slides, never resizes image.
   assert.match(mq, /\.st-root\.st-mode-canvas:not\(\.st-immersive\) \.st-promptdrawer \{/);
   assert.match(mq, /visibility: hidden; transform: translateY\(calc\(100% \+ 84px\)\)/);
@@ -68,7 +72,10 @@ test('canvas mode contents: loop only, pinned actions, slim strip, drawer overla
 });
 
 test('controls mode contents: full menu scroll, stage hidden, save panel pinned', () => {
-  assert.match(mq, /\.st-root\.st-mode-controls:not\(\.st-immersive\) \.st-stagecol \{ display: none; \}/);
+  // Header consolidation: controls keeps the candidates header row
+  // (Save ▾ / ⬇ / queue info reachable), canvas + slots hidden.
+  assert.match(mq, /\.st-root\.st-mode-controls:not\(\.st-immersive\) \.st-stagecol \{\s+display: flex; flex: 0 0 auto; order: 2; \}/);
+  assert.match(mq, /st-mode-controls:not\(\.st-immersive\) \.st-canvasarea,/);
   assert.match(mq, /\.st-root\.st-mode-controls \.st-rail \{ flex: 1; min-height: 0;/);
   assert.match(mq, /\.st-root\.st-mode-controls \.st-railbody \{ flex: 1; overflow-y: auto;/);
   // No nested-scroll trap: LoRA sections uncap in controls.
@@ -111,6 +118,8 @@ test('candidates drawer: header always, slots collapse, state remembered/shared'
   assert.match(studio, /ellieedit\.studio\.candidatesDrawer/);
   assert.match(studio, /candDrawerOpen\(candDrawerStored, 0\)/);
   assert.match(studio, /noteCandidatesArrived\(\);\s*\n\s*renderCandidates\(\);/);
+  // Mostly collapsed: a landed run never auto-expands the drawer.
+  assert.doesNotMatch(studio, /noteCandidatesArrived\(\) \{[^}]*candDrawerIsOpen = true/);
   // Mini thumbs preview only — same handler as slot taps; ⬇ promotes.
   assert.match(studio, /b\.addEventListener\('click', \(\) => previewCandidate\(c\)\)/);
   assert.match(studio, /d\.addEventListener\('click', \(\) => previewCandidate\(c\)\)/);
@@ -140,8 +149,8 @@ test('canvas image-first budget: stage before rail, no page scroll (2026-12-17 s
   // Compact inline control rows, not four stacked rows.
   assert.match(mq, /\[data-panel="generate"\]:not\(\[hidden\]\) \{\s+display: flex; flex-wrap: wrap;/);
   assert.match(mq, /\[data-panel="generate"\] > label:first-child \{ display: none; \}/);
-  // Queue glance/banner + candidates header stay reachable in canvas.
-  assert.doesNotMatch(mq, /wt-queuebanner[^{]*\{[^}]*display: none/);
+  // Queue header piece + candidates header stay reachable in canvas.
+  assert.doesNotMatch(mq, /wt-queuehead[^{]*\{[^}]*display: none/);
   assert.match(mq, /\.st-root\.st-mode-canvas \.st-strip \{ flex: 0 0 auto; \}/);
   // Controls mode untouched by the budget.
   assert.match(mq, /\.st-root\.st-mode-controls \.st-rail \{ flex: 1; min-height: 0; max-height: none; \}/);

@@ -71,7 +71,7 @@ const eq = (a, b, msg) => {
   eq(candDrawerOpen('open', 0), true, 'remembered open stays open empty');
   eq(candDrawerOpen('closed', 4), false, 'remembered closed stays closed after a run');
   eq(candDrawerOpen(null, 0), false, 'no memory + empty = slim');
-  eq(candDrawerOpen(null, 1), true, 'no memory + candidates from a run = expanded');
+  eq(candDrawerOpen(null, 1), false, 'no memory + candidates = stays collapsed (header consolidation)');
   eq(candDrawerOpen('junk', 0), false, 'junk stored value reads as no memory');
 }
 
