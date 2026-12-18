@@ -29,3 +29,13 @@ export function planReapply(last, cur) {
   }
   return { ok: true, reason: 'ok', msg: 'last mask re-applied' };
 }
+
+// Mask overlay opacity (2026-12-18): fuller strength while painting
+// (the shape must read), softer once Generate / Run mask edit is
+// clicked so the landing result reads through the tint. Pure values
+// so the two strengths are pinned, not vibes.
+export const MASK_ALPHA_FULL = 0.6;
+export const MASK_ALPHA_SOFT = 0.22;
+export function maskAlpha(soft) {
+  return soft ? MASK_ALPHA_SOFT : MASK_ALPHA_FULL;
+}

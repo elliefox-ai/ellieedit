@@ -417,6 +417,29 @@ def test_inpaint_workflow_routing(roots, client, monkeypatch):
         assert job["result"]["workflow"] == expect
 
 
+def test_inpaint_loras_pass_through_and_fence(roots, client, monkeypatch):
+    """Shared LoRA stack reaches the mask engine; same fence as generate."""
+    groot, _lroot = roots
+    (groot / "src.png").write_bytes(_png_bytes())
+    seen = {}
+    monkeypatch.setattr(update_mod._comfy, "comfy_inpaint_klein",
+                        lambda *a, **k: (seen.update(k), _png_bytes())[1])
+    loras = [{"name": "_Flux2Klein/a.safetensors", "strength_model": 0.7}]
+    r = client.post("/api/update/inpaint-async", json={
+        "path": "src.png", "prompt": "x", "mask_b64": _mask_b64(),
+        "random": False, "seed": 1, "loras": loras})
+    job = _poll_job(client, r.json()["job_id"])
+    assert job["status"] == "done", job
+    assert seen["loras"] == loras
+    # Strength fence: job errors, engine never called with it.
+    seen.clear()
+    r = client.post("/api/update/inpaint-async", json={
+        "path": "src.png", "prompt": "x", "mask_b64": _mask_b64(),
+        "loras": [{"name": "a.safetensors", "strength_model": 9}]})
+    job = _poll_job(client, r.json()["job_id"])
+    assert job["status"] == "error" and "strength" in job["error"]
+
+
 def test_inpaint_empty_mask_rejected(roots, client, monkeypatch):
     groot, _lroot = roots
     (groot / "src.png").write_bytes(_png_bytes())

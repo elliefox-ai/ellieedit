@@ -464,9 +464,41 @@ test('header dropdown pins: Save menu, destination inside, gating', () => {
   assert.match(wt, /Set tagging picks its set in the finish prompt/);
   assert.match(wt, /queueKeyTyping\(e\.target\)/);
   assert.match(wt, /e\.ctrlKey \|\| e\.metaKey \|\| e\.altKey/);
-  assert.match(wt, /function setGenerating\(running, landed\)/);
+  assert.match(wt, /function setGenerating\(running\)/);
+  assert.ok(!wt.includes('setGenerating(running, landed)'), 'no landed-expand parameter');
+  assert.ok(!studio.includes('openOverlayInImmersive'), 'immersive overlay never auto-opens on landing');
+  assert.match(studio, /queueSavePanel\.setGenerating\(false\);/);
+  assert.ok(!/setGenerating\(false,/.test(studio), 'landing passes no expand flag');
+  assert.match(studio, /closeSaveDrop\(\);     \/\/ Save\/Finish menus close/);
   assert.match(wt, /if \(running\) closeMenu\(\);/);
   assert.match(studio, /queueSavePanel\.setGenerating\(true\)/);
   assert.match(wt, /kind === 'library' && keep\.length > 0/);
   assert.match(studio, /appendChild\(queueSavePanel\.headerEl\)/);
+});
+
+test('queue cards + listing minimize pins (2026-12-18)', async () => {
+  const { clearArmAction, CLEAR_ARM_MS } = await import(
+    '../../frontend/js/modules/work-tags.js');
+  assert.equal(clearArmAction(null, 'a', 1000), 'arm');
+  assert.equal(clearArmAction({ key: 'a', at: 1000 }, 'a', 1000 + CLEAR_ARM_MS), 'clear');
+  assert.equal(clearArmAction({ key: 'a', at: 1000 }, 'b', 1500), 'arm');
+  assert.equal(clearArmAction({ key: 'a', at: 1000 }, 'a', 1000 + CLEAR_ARM_MS + 1), 'arm');
+  const wt = src('work-tags.js');
+  assert.match(wt, /wt-queuecard/);
+  assert.match(wt, /aspect-ratio:1/);
+  assert.match(wt, /wt-queueoverlay/);
+  assert.match(wt, /ℹ Info/);
+  assert.match(wt, /Open in Gallery/);
+  assert.match(wt, /ellieedit:library-open/);
+  assert.match(wt, /Really clear\? ✓/);
+  assert.match(wt, /wt-inprogress/);
+  assert.match(wt, /minmax\(190px,1fr\)/);
+  const gal = src('gallery.js');
+  assert.match(gal, /toggle-folders/);
+  assert.match(gal, /ellieedit\.gallery\.foldersMin/);
+  assert.match(gal, /gal-folders-min/);
+  const lib = src('library.js');
+  assert.match(lib, /lib-toggle-tags/);
+  assert.match(lib, /ellieedit\.library\.tagsMin/);
+  assert.match(lib, /ellieedit:library-open/);
 });

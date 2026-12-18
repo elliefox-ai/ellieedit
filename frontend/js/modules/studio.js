@@ -19,7 +19,7 @@ import { createMoreButton } from './ee-more.js';
 import { announceGalleryFiles, announceLibraryFiles } from './listing-sync.js';
 import { studioState, galleryFileUrl, restoreReport } from './studio-state.js';
 import { createCandidates, pathFromViewUrl, candDrawerOpen } from './studio-candidates.js';
-import { captureLast, lastMaskNote, planReapply } from './studio-mask.js';
+import { captureLast, lastMaskNote, planReapply, maskAlpha } from './studio-mask.js';
 import { askTag, loadTagMemory, recordTag } from '../components/tag-picker.js';
 import { fetchTagsBatch, collectLineageTags, setTags, removeTag, createQueueSavePanel, maybeCompleteQueue, getQueueContext, setQueueContext, queueContextApplies, splitTagStates } from './work-tags.js';
 import { buildSnapshot, validSnapshot, snapshotDiffers, markMissing } from './studio-session.js';
@@ -77,7 +77,8 @@ function panelHTML() {
     .st-provchip .dot { width: 22px; height: 22px; border-radius: 50%; flex: 0 0 auto;
       background: linear-gradient(135deg,#5b4a8a,#b39ae0); display: grid; place-items: center; font-size: 12px; }
     .st-provchip b { color: #e0e0f0; font-weight: 500; }
-    .st-provchain { color: #6c6c8e; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .st-chipres { color: #b39ae0; font-size: 11px; white-space: nowrap; flex: none; }
+    .st-provchip b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .st-head .spacer { flex: 1; }
     .st-main { flex: 1; display: flex; min-height: 0; }
     /* ---- canvas column ---- */
@@ -120,8 +121,43 @@ function panelHTML() {
        shared across modes and remembered in localStorage. */
     .st-strip { flex: 0 0 auto; padding: 6px 20px 8px; border-top: 1px solid #2a2a44; background: #12121f; }
     .st-strip.st-running .st-cands { opacity: .55; }
-    .st-strip.st-cand-collapsed .st-cands { display: none; }
-    .st-strip:not(.st-cand-collapsed) .st-candminis { display: none; }
+    .st-strip.st-cand-collapsed .st-cands,
+    .st-strip.st-cand-collapsed .st-histstrip { display: none; }
+    .st-strip:not(.st-cand-collapsed) .st-candminis,
+    .st-strip.st-tab-history .st-candminis { display: none; }
+    /* Candidates | History tabs (2026-12-18): one drawer, two bodies —
+       current run vs previous renders (the stack). Swap, never stack. */
+    .st-striptabs { display: inline-flex; flex: none; border: 1px solid #4a4a6c;
+      border-radius: 8px; overflow: hidden; }
+    .st-striptabs button { border: 0; border-radius: 0; background: transparent;
+      min-height: 36px; padding: 4px 12px; font-size: 12px; color: #8a8aaa; }
+    .st-striptabs button.on { background: #5b4a8a; color: #fff; }
+    .st-strip.st-tab-history .st-cands { display: none; }
+    .st-strip:not(.st-tab-history) .st-histstrip { display: none; }
+    .st-histstrip { margin-top: 6px; }
+    .st-histbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .st-histbar button { min-height: 44px; }
+    .st-histthumbs { display: flex; gap: 10px; overflow-x: auto; padding: 6px 0 4px;
+      min-height: 90px; align-items: center; }
+    .st-histthumb { flex: 0 0 128px; border: 2px solid transparent; border-radius: 8px;
+      overflow: hidden; position: relative; cursor: pointer; background: #161628;
+      padding: 0; min-height: 44px !important; }
+    .st-histthumb img { display: block; width: 100%; height: 86px; object-fit: cover; }
+    .st-histthumb.cur { border-color: #b39ae0; }
+    .st-histthumb .tag { position: absolute; top: 4px; left: 4px; font-size: 10px;
+      background: rgba(15,15,26,.85); border-radius: 4px; padding: 1px 6px; color: #b39ae0; }
+    .st-histthumb .gone { position: absolute; inset: auto 4px 4px 4px; font-size: 10px;
+      background: rgba(58,26,26,.92); border-radius: 4px; padding: 2px 6px; color: #ffb3b3; }
+    .st-histthumb:disabled { opacity: .55; cursor: default; }
+    /* History stage takeover bar: cycle / base / set-working / Esc. */
+    .st-histview { position: absolute; top: 8px; left: 50%; transform: translateX(-50%);
+      z-index: 8; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+      justify-content: center; max-width: calc(100% - 16px);
+      background: rgba(15,15,26,.92); border: 1px solid #b39ae0; border-radius: 10px;
+      padding: 6px; box-shadow: 0 6px 24px rgba(0,0,0,.55); }
+    .st-histview[hidden] { display: none; }
+    .st-histview button { min-height: 44px; min-width: 44px; }
+    .st-histview .st-histlabel { font-size: 12px; color: #e0e0f0; padding: 0 4px; white-space: nowrap; }
     .st-striphead { display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; min-width: 0; }
     .st-striphead h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: #8a8aaa; margin: 0; }
     .st-candtoggle { background: transparent; border: 0; padding: 4px 2px; min-height: 36px;
@@ -353,8 +389,9 @@ function panelHTML() {
     .st-root.st-immersive .st-promptfab { display: block; }
     .st-promptdrawer { position: fixed; left: calc(12px + env(safe-area-inset-left, 0px)); bottom: calc(84px + env(safe-area-inset-bottom, 0px)); z-index: 95; width: min(320px, calc(100vw - 24px));
       max-height: 50vh; display: none; flex-direction: column; gap: 8px; background: rgba(18,18,31,.97);
+      pointer-events: none;
       border: 1px solid #4a4a6c; border-radius: 10px; padding: 12px; box-shadow: 0 8px 40px rgba(0,0,0,.6); }
-    .st-root.st-immersive .st-promptdrawer.open { display: flex; }
+    .st-root.st-immersive .st-promptdrawer.open { display: flex; pointer-events: auto; }
     .st-promptdrawer textarea { width: 100%; box-sizing: border-box; min-height: 90px; resize: vertical; }
     .st-promptdrawer .st-pd-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: #8a8aaa; }
     .st-promptdrawer .st-pd-head button { min-height: 44px; min-width: 44px; }
@@ -380,8 +417,9 @@ function panelHTML() {
        big weight sliders, for complicated setups. */
     .st-loraoverlay { position: fixed; left: 0; right: 0; bottom: 0; z-index: 95; background: rgba(18,18,31,.97);
       border-top: 1px solid #4a4a6c; padding: 14px 20px 18px; transform: translateY(105%); transition: transform .25s ease;
-      max-height: 75vh; display: flex; flex-direction: column; overflow: hidden; }
-    .st-loraoverlay.open { transform: translateY(0); }
+      max-height: 75vh; display: flex; flex-direction: column; overflow: hidden;
+      pointer-events: none; }
+    .st-loraoverlay.open { transform: translateY(0); pointer-events: auto; }
     /* header + close stay pinned (2026-11-27); only the list scrolls, with
        the search/filter controls sticky at the top of it */
     .st-loraoverlay > .st-striphead { flex: 0 0 auto; }
@@ -393,22 +431,6 @@ function panelHTML() {
        Specificity >= (0,2,1) per the input-width rule. */
     .st-root select.st-lovsort { width: auto; flex: 0 0 auto; font-size: 11px; padding: 4px 8px; min-height: 30px; border-radius: 6px; }
     .st-lovctl .st-chip { min-height: 30px; padding: 4px 9px; }
-    /* Generation history overlay (2026-11-27): the same bottom-sheet
-       pattern as the LoRA inspector — the stack as a list, oldest
-       first, with per-row View / Make base and one ↩ Back step. */
-    .st-historyoverlay { position: fixed; left: 0; right: 0; bottom: 0; z-index: 95; background: rgba(18,18,31,.97);
-      border-top: 1px solid #4a4a6c; padding: 14px 20px 18px; transform: translateY(105%); transition: transform .25s ease;
-      max-height: 75vh; overflow-y: auto; }
-    .st-historyoverlay.open { transform: translateY(0); }
-    .st-histrow { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid #1c1c30; }
-    .st-histrow:last-child { border-bottom: 0; }
-    .st-histrow.cur { background: #1d1d33; border-radius: 6px; }
-    .st-histrow img { width: 64px; height: 64px; object-fit: cover; border-radius: 6px; flex: 0 0 auto; }
-    .st-histrow .meta { flex: 1; min-width: 0; }
-    .st-histrow .nm { font-size: 13px; color: #e0e0f0; overflow-wrap: anywhere; }
-    .st-histrow .sub { font-size: 11px; color: #6c6c8e; }
-    .st-histrow .mark { font-size: 11px; color: #b39ae0; letter-spacing: .08em; }
-    .st-histrow button { min-height: 44px; min-width: 44px; }
     .st-lovsec { font-size: 11px; letter-spacing: .1em; color: #8a8aaa; margin: 14px 0 2px; }
     .st-lovsec.act { color: #7ee0a0; } .st-lovsec.pau { color: #e8b84d; }
     .st-lovrow { padding: 10px 0; border-bottom: 1px solid #1c1c30; }
@@ -429,7 +451,8 @@ function panelHTML() {
     .st-toast { position: fixed; top: 18px; left: 50%; transform: translate(-50%, -140%); z-index: 99;
       background: rgba(22,22,40,.95); border: 1px solid #b39ae0; border-radius: 10px; padding: 10px 18px;
       font-size: 13px; color: #e0e0f0; display: flex; align-items: center; gap: 10px;
-      box-shadow: 0 6px 24px rgba(0,0,0,.6); transition: transform .3s ease; }
+      box-shadow: 0 6px 24px rgba(0,0,0,.6); transition: transform .3s ease;
+      pointer-events: none; }
     .st-toast.show { transform: translate(-50%, 0); }
     .st-toast .tick { width: 20px; height: 20px; border-radius: 50%; background: #7de08a; color: #0f0f1a;
       display: grid; place-items: center; font-size: 12px; font-weight: 700; }
@@ -464,12 +487,14 @@ function panelHTML() {
       .st-head [data-id=pinbase],
       .st-head [data-id=imm] { display: none; }
       .st-head .st-hmore { display: inline-flex; min-height: 44px; }
-      /* Generate reachable on mobile (2026-11-18): the floating button
-         shows in normal mode too — not just immersive. In two-mode it
-         is the canvas-mode thumb Generate, lifted clear of the mode
-         bar; controls mode hides it so it never covers the menu. */
-      .st-genfab { display: grid; }
-      .st-genfab { bottom: calc(76px + env(safe-area-inset-bottom, 0px)); right: 12px; }
+      /* Generate hitbox (2026-12-18): the floating genfab used to
+         show in canvas mode too, fixed bottom:76px/right:12px at
+         76px — squarely over the pinned rail-actions Generate
+         (mode bar ~72px + rail padding puts its right end under
+         the fab) and the strip's Save-all. Two Generate surfaces,
+         one silently eating the other's right-hand clicks: the
+         "weird hitbox". Canvas mode's pinned Generate IS the
+         thumb Generate; the fab is immersive-only now. */
       .st-root.st-immersive .st-genfab { bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
       .st-root.st-mode-controls:not(.st-immersive) .st-genfab { display: none; }
       /* Queue compact on desktop, thumb-sized on phone: every
@@ -528,6 +553,14 @@ function panelHTML() {
         display: flex; flex: 0 0 auto; order: 2; }
       .st-root.st-mode-controls:not(.st-immersive) .st-canvasarea,
       .st-root.st-mode-controls:not(.st-immersive) .st-cands { display: none; }
+      /* History tab composes in controls: the drawer body shows under
+         the header (capped, scrolls) — mode-bar History lands here. */
+      .st-root.st-mode-controls:not(.st-immersive) .st-strip.st-tab-history:not(.st-cand-collapsed) .st-histstrip {
+        display: block; max-height: 38dvh; overflow-y: auto; }
+      .st-striptabs button { min-height: 44px; }
+      .st-root.st-mode-canvas .st-histthumbs { min-height: 64px; padding-right: 88px; }
+      .st-root.st-mode-canvas .st-histthumb { flex-basis: 84px; }
+      .st-root.st-mode-canvas .st-histthumb img { height: 52px; }
       .st-root.st-mode-controls .st-rail { flex: 1; min-height: 0; max-height: none; }
       .st-root.st-mode-controls .st-railbody { flex: 1; overflow-y: auto;
         padding: 0 16px 16px; min-height: 0; }
@@ -582,7 +615,7 @@ function panelHTML() {
         visibility: hidden; transform: translateY(calc(100% + 84px));
         transition: transform .25s ease, visibility .25s; }
       .st-root.st-mode-canvas:not(.st-immersive) .st-promptdrawer.open {
-        visibility: visible; transform: translateY(0); }
+        visibility: visible; transform: translateY(0); pointer-events: auto; }
       /* ---- controls contents (block 3): the menu proper ----
          Everything the rail holds is here and reachable: workflow,
          prompt (+ motley), aspect/size, seed, denoise, scale, batch,
@@ -603,6 +636,7 @@ function panelHTML() {
          the mask prompt rides the prompt drawer (it mirrors the
          active verb's field). Run mask edit is the pinned rail
          action, relabelled by verb as before. */
+      .st-root.st-mode-canvas .st-sharedlp { display: none; }
       .st-root.st-mode-canvas [data-panel="mask"] > * { display: none; }
       .st-root.st-mode-canvas [data-panel="mask"] > [data-id=mask] { display: block; }
       .st-root.st-mode-canvas [data-id=mask] label { margin-top: 8px; }
@@ -618,9 +652,9 @@ function panelHTML() {
   <div class="st-root st-mode-canvas">
     <header class="st-head">
       <h1>Studio</h1>
-      <span class="st-provchip" title="Working image provenance" data-id="chip" hidden>
+      <span class="st-provchip" title="Current image — filename and resolution live here, nowhere else" data-id="chip" hidden>
         <span class="dot">📌</span>
-        <span><b data-id="chip-name">—</b><span class="st-provchain" data-id="chip-chain"></span></span>
+        <b data-id="chip-name">—</b><span class="st-chipres" data-id="chip-res"></span>
       </span>
       <span class="spacer"></span>
       <!-- Compare rework (2026-12-09): the bar is a reference SELECTOR
@@ -659,10 +693,22 @@ function panelHTML() {
             <div class="st-cmpdiv" data-id="cmpdiv" title="Drag to compare"></div>
           </div>
         </div>
+        <div class="st-histview" data-id="hist-view" hidden role="toolbar" aria-label="History viewing">
+          <button data-id="hist-prev" title="Previous history entry" aria-label="Previous history entry">‹</button>
+          <span class="st-histlabel" data-id="hist-label">History</span>
+          <button data-id="hist-next" title="Next history entry" aria-label="Next history entry">›</button>
+          <button data-id="hist-base" title="Make this entry the next run's source">Make base</button>
+          <button data-id="hist-set" title="Set this entry as the working image">⬇ Set as working image</button>
+          <button data-id="hist-close" title="Back (Esc)" aria-label="Back from history viewing">✕</button>
+        </div>
         <div class="st-strip" data-id="strip">
           <div class="st-striphead">
             <button data-id="cand-toggle" class="st-candtoggle" aria-expanded="false"
-              aria-controls="st-cands" title="Show/hide the candidate slots">Candidates · 0 ▸</button>
+              aria-controls="st-cands" title="Show/hide the Candidates / History drawer">Candidates · 0 ▸</button>
+            <span class="st-striptabs" role="tablist" aria-label="Candidates or History">
+              <button data-strip-tab="candidates" role="tab" aria-selected="true" class="on">Candidates</button>
+              <button data-strip-tab="history" role="tab" aria-selected="false">History</button>
+            </span>
             <span class="st-candminis" data-id="cand-minis"></span>
             <span data-id="queue-head"></span>
             <span class="st-headspacer"></span>
@@ -681,6 +727,7 @@ function panelHTML() {
             <button data-id="saveall" class="st-saveall" title="Save all candidates to the gallery">⬇ Save all</button>
           </div>
           <div class="st-cands" data-id="cands" id="st-cands" aria-label="Candidate outputs of this generation run"></div>
+          <div class="st-histstrip" data-id="hist-strip" aria-label="Generation history — previous renders"></div>
         </div>
       </section>
 
@@ -789,8 +836,17 @@ function panelHTML() {
               <span class="st-rock-chevs" aria-hidden="true"><span>▲</span><span>▼</span></span>
               <span class="st-rock-hint">hold 1s, drag ↕</span>
             </div>
-            <!-- Presets ABOVE the LoRAs section (2026-12-09, S3 reorder) -->
-            <label>Presets</label>
+            <label style="margin-top:14px">Composition</label>
+            <button data-id="reuse" style="width:100%" title="Apply the working image's generation settings to this form">↺ Load settings from working image</button>
+            <button data-id="restorepin" style="width:100%" title="Apply the pinned baseline image's generation settings to this form" hidden>Restore Settings from Pinned</button>
+          </div>
+
+          <div class="st-sharedlp" data-id="shared-lp">
+            <!-- Presets ABOVE the LoRAs section (2026-12-09, S3 reorder).
+                 Shared Generate/Mask component (2026-12-18): ONE block,
+                 shown for both verbs; presets switch namespace by verb,
+                 the LoRA stack is shared (one pins tray, one multiplier). -->
+            <label data-id="preset-label">Presets</label>
             <div class="st-presetrow">
               <select data-id="preset-pick"><option value="">Presets…</option></select>
               <button class="st-iconbtn" data-id="preset-save" title="Save preset — save current form as a preset" aria-label="Save preset">💾</button>
@@ -805,9 +861,7 @@ function panelHTML() {
               <button data-id="loramultreset" title="Reset overall multiplier to 1.0 (normal)">↺</button>
             </div>
             <div class="st-loraui" data-id="loraui"></div>
-            <label style="margin-top:14px">Composition</label>
-            <button data-id="reuse" style="width:100%" title="Apply the working image's generation settings to this form">↺ Load settings from working image</button>
-            <button data-id="restorepin" style="width:100%" title="Apply the pinned baseline image's generation settings to this form" hidden>Restore Settings from Pinned</button>
+            <span class="st-hintline">LoRA stack is shared between Generate and Mask — one stack, pause what a verb shouldn't use. Presets are per-verb.</span>
           </div>
 
           <!-- MASK -->
@@ -851,8 +905,6 @@ function panelHTML() {
             <div data-id="provtable"><span class="st-hintline">no working image</span></div>
             <label style="margin-top:14px">Parent chain</label>
             <div class="st-parentchain" data-id="parentchain"><span class="st-hintline">no working image</span></div>
-            <label style="margin-top:14px">Session history</label>
-            <div class="st-parentchain" data-id="historyline"><span class="st-hintline">no working image</span></div>
           </div>
         </div>
 
@@ -911,15 +963,6 @@ function panelHTML() {
       </div>
       <div data-id="loraovbody"></div>
     </div>
-    <div class="st-historyoverlay" data-id="historyoverlay">
-      <div class="st-striphead">
-        <h2>Generation history</h2>
-        <button class="ee-btn" data-id="histback" title="Step back one entry and make it the base">↩ Back</button>
-        <button class="ee-btn" data-id="histclose">✕ Close</button>
-      </div>
-      <span class="st-hintline">Viewing restores pixels only — the seed, prompt and LoRA settings stay as they are, so generating from an old entry uses today's settings.</span>
-      <div data-id="histbody"></div>
-    </div>
     <div class="st-toast" data-id="toast"><span class="tick">✓</span><span data-id="toasttext"></span></div>
   </div>`;
 }
@@ -928,8 +971,8 @@ export function mountStudio(panel, jobbar) {
   panel.innerHTML = panelHTML();
   const root = panel.querySelector('.st-root');
   const $ = id => panel.querySelector(`[data-id="${id}"]`);
-  const el = Object.fromEntries(['chip', 'chip-name', 'chip-chain', 'clear', 'fit', 'imm',
-    'history', 'paste', 'copy', 'historyoverlay', 'histbody', 'histback', 'histclose', 'historyline',
+  const el = Object.fromEntries(['chip', 'chip-name', 'chip-res', 'clear', 'fit', 'imm',
+    'history', 'paste', 'copy', 'hist-strip', 'hist-view', 'hist-prev', 'hist-next', 'hist-label', 'hist-base', 'hist-set', 'hist-close',
     'pinbase', 'restorepin',
     'canvasarea', 'frame', 'img-a', 'wrap-b', 'img-b', 'maskview', 'cmpbar', 'cmpdiv',
     'strip', 'cands', 'cand-toggle', 'cand-minis', 'push-canvas', 'save-drop', 'save-toggle', 'save-menu', 'wf', 'segrow', 'seg-model', 'seg-model-lab', 'seg-edit', 'prompt', 'promptmode', 'prompt-wrap', 'motley-wrap',
@@ -937,8 +980,8 @@ export function mountStudio(panel, jobbar) {
     'motley-mode', 'motley-genre', 'motley-count', 'motley-seed', 'motley-reroll', 'motley-preview',
     'aspects', 'size', 'sizeval', 'seed', 'lock', 'dice',
     'denoise', 'dval', 'scalerow', 'seg-scale', 'pips', 'batchval', 'lcount', 'loraui', 'lorapop', 'loramultrow', 'loramult', 'loramultnum', 'loramultreset',
-    'preset-pick', 'preset-save', 'preset-refresh', 'preset-del', 'reuse', 'save-all', 'save-all-state', 'saveall',
-    'mmodel', 'mprompt', 'mdenoise', 'mdenoise-val', 'mseed', 'mrandom', 'mdetail',
+    'preset-label', 'preset-pick', 'preset-save', 'preset-refresh', 'preset-del', 'reuse', 'save-all', 'save-all-state', 'saveall',
+    'shared-lp', 'mmodel', 'mprompt', 'mdenoise', 'mdenoise-val', 'mseed', 'mrandom', 'mdetail',
     'mask', 'mask-paint', 'mask-erase', 'brush', 'mask-clear', 'mask-undo', 'mask-hide', 'mask-last',
     'mstatus',
     'provtable', 'parentchain', 'runbtn', 'edgetab', 'genfab', 'fabring', 'fabinner',
@@ -1017,6 +1060,7 @@ export function mountStudio(panel, jobbar) {
   let restored = false;
   let previewUrl = null;       // candidate preview URL shown on the canvas
   let previewed = null;        // candidate currently viewed (⬇ promotes it)
+  let histView = null;         // history takeover return-state {idx, previewed, previewUrl} | null
   let maskCanvas = null, maskMode = 'paint', maskPainted = false, maskUndoStack = [], maskWhiteCount = 0;
   // Last used mask (2026-11-27, parity with Update's lastMask): ONE in-memory
   // entry {dataUrl, width, height} — global, not per source, gone on reload.
@@ -1025,6 +1069,7 @@ export function mountStudio(panel, jobbar) {
   // switch or source change (a fresh mask is all black, i.e. invisible
   // anyway, so keeping the state is harmless).
   let maskHidden = false;
+  let maskSoft = false;   // overlay softens on Generate, full on paint (2026-12-18)
   let _maskLastPt = null;
 
   const say = (msg, isErr) => { if (jobbar) jobbar.innerHTML = `<span class="badge${isErr ? ' err' : ''}">${esc(msg)}</span>`; };
@@ -1203,7 +1248,8 @@ export function mountStudio(panel, jobbar) {
       snapshot.queue ? 'workqueue' : (snapshot.working.origin || 'restored'),
       { name: snapshot.working.name });
     revokeStackUrls(prevStack);
-    clearPreview(); showCurrent(); renderCandidates(); refreshQueueUI();
+    histView = null; el['hist-view'].hidden = true;
+    clearPreview(); showCurrent(); renderCandidates(); renderHistory(); refreshQueueUI();
     say(missing.length
       ? `session resumed — ${missing.length} temp file(s) gone, marked in History`
       : 'session resumed');
@@ -1228,7 +1274,7 @@ export function mountStudio(panel, jobbar) {
     const when = snap.saved_at
       ? new Date(snap.saved_at).toLocaleString() : 'earlier';
     const label = document.createElement('span');
-    label.textContent = `↩ Last session: ${snap.working.name || snap.working.path}`
+    label.textContent = '↩ Last session'
       + (snap.queue ? ` · ${snap.queue.tag} queue` : '')
       + ` · ${snap.stack.entries.length} history step(s) · ${when}`;
     const resume = document.createElement('button');
@@ -1260,11 +1306,27 @@ export function mountStudio(panel, jobbar) {
   let candDrawerStored = null;
   try { candDrawerStored = localStorage.getItem(CAND_DRAWER_KEY); } catch { /* private mode */ }
   let candDrawerIsOpen = candDrawerOpen(candDrawerStored, 0);
+  // Drawer tab (2026-12-18): Candidates = current run, History =
+  // previous renders (the stack). One drawer body at a time.
+  let stripTab = 'candidates';
   function paintCandDrawer() {
     el.strip.classList.toggle('st-cand-collapsed', !candDrawerIsOpen);
+    el.strip.classList.toggle('st-tab-history', stripTab === 'history');
     el['cand-toggle'].ariaExpanded = String(candDrawerIsOpen);
+    const n = stripTab === 'history'
+      ? (stack ? stack.entries.length : 0) : cands.count();
     el['cand-toggle'].textContent =
-      `Candidates · ${cands.count()} ${candDrawerIsOpen ? '▾' : '▸'}`;
+      `${stripTab === 'history' ? 'History' : 'Candidates'} · ${n} ${candDrawerIsOpen ? '▾' : '▸'}`;
+    for (const b of panel.querySelectorAll('[data-strip-tab]')) {
+      const on = b.dataset.stripTab === stripTab;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-selected', String(on));
+    }
+  }
+  function setStripTab(tab, expand) {
+    stripTab = tab === 'history' ? 'history' : 'candidates';
+    if (expand) setCandDrawer(true, true); else paintCandDrawer();
+    if (stripTab === 'history') renderHistory();
   }
   function setCandDrawer(open, remember) {
     candDrawerIsOpen = !!open;
@@ -1277,6 +1339,9 @@ export function mountStudio(panel, jobbar) {
   }
   el['cand-toggle'].addEventListener('click', () =>
     setCandDrawer(!candDrawerIsOpen, true));
+  for (const b of panel.querySelectorAll('[data-strip-tab]')) {
+    b.addEventListener('click', () => setStripTab(b.dataset.stripTab, true));
+  }
   // A run landed: repaint count/minis; drawer state is the
   // operator's remembered choice, never auto-expanded.
   function noteCandidatesArrived() {
@@ -1482,7 +1547,7 @@ export function mountStudio(panel, jobbar) {
     // render previews without promoting, so stack-only gating hid Pin).
     el.pinbase.hidden = !(stack || (previewed && previewed.path));
     el.pinbase.textContent = pin ? '📌 Unpin' : '📌 Pin';
-    el.pinbase.title = pin ? `Unpin baseline (${pin.path.split('/').pop()})`
+    el.pinbase.title = pin ? 'Unpin baseline'
       : 'Pin the current image as the Before baseline for this workflow';
     // Compare rework (2026-12-09): the Pinned select button exists only
     // while a pin is stored for this family (disabled when the pin's
@@ -1583,7 +1648,7 @@ export function mountStudio(panel, jobbar) {
     el['img-a'].addEventListener('load', () => fitFrame(), { once: true });
     el['img-b'].addEventListener('load', () => fitFrame(), { once: true });
     if (el['img-b'].complete) fitFrame();
-    syncComparer(); syncPinBtn();
+    syncComparer(); syncPinBtn(); syncChipDisplay();
   }
   function syncComparer() {
     resetRefModeIfPinGone();
@@ -1754,8 +1819,9 @@ export function mountStudio(panel, jobbar) {
       refMode = 'result'; splitOn = false; cmpPct = 100;
       zoomScale = 1; zoomTx = 0; zoomTy = 0;
       captureLastMask(); maskCanvas = null; maskPainted = false; maskUndoStack = [];
+      histView = null; el['hist-view'].hidden = true;
       clearPreview();
-      showCurrent();
+      showCurrent(); renderHistory();
       revokeStackUrls(prevStack);
       // The painted mask belongs to the source: a new working image gets a
       // fresh blank mask (only when the Mask verb is showing, so entering
@@ -1774,8 +1840,9 @@ export function mountStudio(panel, jobbar) {
       // otherwise the old image and save buttons linger.
       const prevStack = stack;
       stack = null; previewed = null; previewUrl = null;
+      histView = null; el['hist-view'].hidden = true;
       captureLastMask(); maskCanvas = null; maskPainted = false; maskUndoStack = [];
-      showCurrent();
+      showCurrent(); renderHistory();
       revokeStackUrls(prevStack);
       return;
     }
@@ -1788,15 +1855,27 @@ export function mountStudio(panel, jobbar) {
   });
   el.clear.addEventListener('click', () => studioState().clear());
   function syncChip(d) {
-    el.chip.hidden = !d.path;
     el.clear.hidden = !d.path;
     el.fit.hidden = !d.path;
-    if (d.path) {
-      el['chip-name'].textContent = d.name || d.path.split('/').pop();
-      const p = d.provenance;
-      el['chip-chain'].textContent = p ? `${p.source_module || ''}${p.workflow ? ' · ' + p.workflow : ''}` : '';
-    }
+    syncChipDisplay();
   }
+  // Filename in ONE place (2026-12-18): the header chip names the
+  // image on the canvas (previewed candidate, else viewed stack
+  // entry, else working image) with its resolution beside it.
+  // Tab bar, queue header and Provenance panel no longer repeat it.
+  function syncChipDisplay() {
+    const st = studioState().get();
+    const name = (previewed && previewed.path)
+      ? previewed.path.split('/').pop()
+      : (stack && current(stack) && current(stack).name)
+        || st.name || (st.path ? st.path.split('/').pop() : null);
+    el.chip.hidden = !name;
+    if (!name) return;
+    el['chip-name'].textContent = name;
+    const w = el['img-b'].naturalWidth, h = el['img-b'].naturalHeight;
+    el['chip-res'].textContent = (w && h) ? `${w}×${h}` : '';
+  }
+  el['img-b'].addEventListener('load', syncChipDisplay);
 
   // ── canvas gestures: wheel zoom + pointer pinch/pan (zoom-viewer math) ──
   const zPointers = new Map();
@@ -1817,6 +1896,7 @@ export function mountStudio(panel, jobbar) {
       // the signal they want the mask visible again. (The pinch path
       // above still cancels a stroke outright.)
       showMask();
+      setMaskSoft(false);   // begin draw = fuller strength
       masking = true; _maskLastPt = null;
       pushMaskUndo();
       el.canvasarea.setPointerCapture(e.pointerId);
@@ -1886,7 +1966,7 @@ export function mountStudio(panel, jobbar) {
     const out = ctx.createImageData(OW, OH);
     for (let i = 0; i < src.data.length; i += 4) {
       out.data[i] = 255; out.data[i + 1] = 64; out.data[i + 2] = 64;
-      out.data[i + 3] = Math.round(src.data[i] * 0.6);
+      out.data[i + 3] = Math.round(src.data[i] * maskAlpha(maskSoft));
     }
     ctx.putImageData(out, 0, 0);
   }
@@ -1964,7 +2044,12 @@ export function mountStudio(panel, jobbar) {
     maskPainted = maskMode === 'paint' ? true : maskHasWhite();
     drawMaskView();
   }
-  el['mask-paint'].addEventListener('click', () => { maskMode = 'paint'; });
+  function setMaskSoft(soft) {
+    if (maskSoft === soft) return;
+    maskSoft = soft;
+    drawMaskView();
+  }
+  el['mask-paint'].addEventListener('click', () => { maskMode = 'paint'; setMaskSoft(false); });
   el['mask-erase'].addEventListener('click', () => { maskMode = 'erase'; });
   // Hide-mask toggle: hides only the overlay canvas — the mask data is
   // never cleared. Paint/Erase are disabled while hidden (clear
@@ -2068,6 +2153,8 @@ export function mountStudio(panel, jobbar) {
       b.setAttribute('aria-selected', String(on));
     }
     for (const p of panel.querySelectorAll('.st-verbpanel')) p.hidden = p.dataset.panel !== v;
+    el['shared-lp'].hidden = v === 'provenance';
+    if (v !== 'provenance') { loadPresets(); renderLoras(); }
     setRunLabel();
     // The Provenance panel reads the store lazily — render it on open, or
     // it shows whatever was last rendered (studio eval §2).
@@ -2349,7 +2436,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
       // panel holds row images pointing at the (now revoked) blob —
       // re-render them so they pick up the fresh entry URL. Both
       // calls are safe when their panels are closed.
-      if (el.historyoverlay.classList.contains('open')) renderHistory();
+      renderHistory();   // history thumbs pick up the fresh entry URL
       refreshProvenanceIfOpen();
     } catch (err) {
       say(`refresh after save-over failed: ${err.message} — the file was saved; reload the tab to see the new image`, true);
@@ -2429,6 +2516,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
   // reset for the new working image.
   function promoteCandidate(c) {
     if (!c || !c.path) { say('nothing to use as source', true); return; }
+    histView = null; el['hist-view'].hidden = true;
     const entry = { url: c.url, name: c.path.split('/').pop(), path: c.path,
       recipe: c.recipe || null, masked: !!c.masked };
     let prevStack = null;
@@ -2449,13 +2537,14 @@ Uncheck any that are addressed; the save keeps the rest.`;
     // nothing displayed is ever revoked.
     if (prevStack) revokeStackUrls({ entries: prevStack.entries.filter(en => !stack.entries.includes(en)) });
     captureLastMask(); maskCanvas = null; maskPainted = false; maskUndoStack = [];
+    renderHistory();
     studioState().set(c.path, 'foxden-output', { name: entry.name });
     if (verb === 'mask') initMaskForSource();
     // Transfer-to-source turns the mask back on if it was hidden
     // (2026-11-29): the new working image gets a fresh mask, and the
     // user should see it rather than a hidden blank canvas.
     showMask();
-    say(`working image: ${entry.name}`);
+    say('working image updated');
   }
   // Caption strip naming the Reference 2 slot (see .st-srclab).
   function srcLabel(text) {
@@ -2463,19 +2552,61 @@ Uncheck any that are addressed; the save keeps the rest.`;
     l.className = 'st-srclab'; l.textContent = text;
     return l;
   }
+  // Landed renders enter History (2026-12-18). WHY History held one
+  // entry: the stack was pushed ONLY on promote (⬇), while landed
+  // candidates previewed without touching it and the next run replaced
+  // the candidate strip — multi-round work without promoting left
+  // History at the original alone. Now every landed render with a
+  // server path is pushed (dedupe by path); sourceIdx does NOT move,
+  // so the next run still renders from the working image / mask
+  // source and attempts stay attempts. idx lands on the first landed
+  // entry, matching the preview. Cap is the stack ring (50 total,
+  // original pinned, oldest non-original falls off — update-stack).
+  // No stack yet (t2i): the first landed render seeds it, the rest push.
+  function recordLandedInHistory(list) {
+    const landed = (list || []).filter(c => c && c.path);
+    if (!landed.length) return;
+    histView = null; el['hist-view'].hidden = true;
+    const prevStack = stack;
+    let firstIdx = null;
+    for (const c of landed) {
+      const entry = { url: c.url, name: c.path.split('/').pop(), path: c.path,
+        recipe: c.recipe || null, masked: !!c.masked };
+      if (!stack) stack = createStack(entry);
+      else if (!stack.entries.some(en => en.path === c.path)) {
+        stack = pushRender(stack, entry);
+      }
+      if (firstIdx === null) {
+        firstIdx = stack.entries.findIndex(en => en.path === c.path);
+      }
+    }
+    if (firstIdx >= 0) stack = selectEntry(stack, firstIdx);
+    if (prevStack) {
+      revokeStackUrls({ entries: prevStack.entries.filter(en => !stack.entries.includes(en)) });
+    }
+    renderHistory();
+  }
   // Candidate tap = preview only, in the slot row and the collapsed
   // drawer's mini thumbs alike; header ⬇ promotes.
   function previewCandidate(c) {
+    histView = null; el['hist-view'].hidden = true;
     previewed = c;
     previewUrl = c.url;
+    // Keep the viewed stack entry in step with the previewed candidate
+    // (landed renders are history entries now), so History's CURRENT
+    // mark and save ancestry describe what is on the canvas.
+    if (stack && c.path) {
+      const i = stack.entries.findIndex(en => en.path === c.path);
+      if (i >= 0) stack = selectEntry(stack, i);
+    }
     // The preview always lands, comparer or not: a new Result resets
     // the selector to Result (the thing being viewed) and clears the
     // split. showResult lands it on img-b with the reference layer
     // behind it; the ref buttons stay usable (bug fix 2026-12-09).
     refMode = 'result'; splitOn = false; cmpPct = 100;
     showResult();
-    renderCandidates();
-    say(`viewing ${c.path.split('/').pop()} — tap ⬇ in the Candidates header to use it`);
+    renderCandidates(); renderHistory();
+    say('viewing candidate — tap ⬇ in the Candidates header to use it');
   }
   function renderCandidates() {
     const list = cands.get();
@@ -2489,7 +2620,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
         const d = document.createElement('button');
         d.className = 'st-cand';
         if (selPath && c.path === selPath) d.classList.add('sel');
-        d.title = 'Use as working image';
+        d.title = 'Preview candidate';
         const tag = document.createElement('span');
         tag.className = 'tag'; tag.textContent = `c${i + 1}`;
         const im = document.createElement('img');
@@ -2527,7 +2658,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
       if (target === el.ovcands && previewed && previewed.path) {
         const dn = document.createElement('button');
         dn.className = 'st-src-promote'; dn.textContent = '⬇';
-        dn.title = `Use viewed image (${previewed.path.split('/').pop()}) as source`;
+        dn.title = 'Use viewed image as source';
         dn.setAttribute('aria-label', 'Use viewed image as source');
         dn.addEventListener('click', (e) => {
           e.stopPropagation();
@@ -2538,7 +2669,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
       if (st.path) {
         const im = document.createElement('img');
         im.src = galleryFileUrl(st.path); im.alt = 'source image';
-        im.title = `source: ${st.path.split('/').pop()}`;
+        im.title = 'source image';
         const x = document.createElement('span');
         x.className = 'st-src-x'; x.textContent = '✕';
         x.title = 'Clear working image';
@@ -2611,9 +2742,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
     el.saveall.disabled = !list.some(c => c.path);
     // Header ⬇: enabled only while a viewed candidate can push.
     el['push-canvas'].disabled = !(previewed && previewed.path);
-    el['push-canvas'].title = previewed && previewed.path
-      ? `Push viewed candidate (${previewed.path.split('/').pop()}) to the working image`
-      : 'Push the viewed candidate to the working image';
+    el['push-canvas'].title = 'Push the viewed candidate to the working image';
   }
 
   // ── generate: batch N = N sequential runs, one candidate set ──
@@ -2671,6 +2800,8 @@ Uncheck any that are addressed; the save keeps the rest.`;
   }
 
   async function generate() {
+    setMaskSoft(true);   // Generate clicked: mask tint softens
+    closeSaveDrop();     // Save/Finish menus close at run start, stay closed on landing
     if (busy) return;
     // Random mode runs the rolled cast prompt, not the typed one — the
     // typed prompt stays untouched in its (hidden) textarea.
@@ -2765,7 +2896,9 @@ Uncheck any that are addressed; the save keeps the rest.`;
           if (p) collected.push({ url: u, path: p });
         }
       }
-      // cleanup rule (decision §7.2): the NEXT run replaces the strip
+      // cleanup rule (decision §7.2): the NEXT run replaces the strip;
+      // History keeps every landed render across runs.
+      recordLandedInHistory(collected);
       cands.startRun(collected);
       noteCandidatesArrived();
       renderCandidates();
@@ -2796,7 +2929,6 @@ Uncheck any that are addressed; the save keeps the rest.`;
       const queueActive = queueContextApplies(getQueueContext(),
         { route: 'studio', ...queueProbe() });
       if (el['save-all'].checked && !queueActive && collected.length) await saveAllOutputs(collected.map(c => c.path));
-      openOverlayInImmersive();
       say(`done — ${collected.length} candidate${collected.length === 1 ? '' : 's'}`);
     } catch (err) {
       say(`generate failed: ${err.message}`, true);
@@ -2809,8 +2941,9 @@ Uncheck any that are addressed; the save keeps the rest.`;
       el.runbtn.disabled = false; el.genfab.disabled = false;
       el.strip.classList.remove('st-running');
       setFabProgress(0, null);
-      // Landed candidate expands the act layer; otherwise restore.
-      queueSavePanel.setGenerating(false, collected.length > 0);
+      // Landed candidate expands nothing: drawer, Save and Finish
+      // menus all stay exactly as the operator left them.
+      queueSavePanel.setGenerating(false);
     }
     renderCandidates();
   }
@@ -3065,7 +3198,9 @@ Uncheck any that are addressed; the save keeps the rest.`;
   };
   const loraRootOf = n => (/[\\/]/.test(n) ? n.replace(/\\/g, '/').split('/')[0] : '(root)');
   const loraSubOf = n => { const p = n.replace(/\\/g, '/').split('/'); return p.length > 2 ? p[1] : null; };
-  const loraDefFolder = () => LORA_WF_FOLDER[el.wf.value] || null;
+  const loraDefFolder = () => verb === 'mask'
+    ? ((el.mmodel && el.mmodel.value || '').startsWith('krea') ? '_Krea2' : '_Flux2Klein')
+    : (LORA_WF_FOLDER[el.wf.value] || null);
 
   // LoRA row weight by hold-and-drag (2026-11-16, replaces the
   // click-to-expand slider): press-and-hold ~300ms arms the row, then
@@ -3605,8 +3740,40 @@ Uncheck any that are addressed; the save keeps the rest.`;
   }
   el.denoise.addEventListener('input', () => setDenoise(el.denoise.value));
 
+  function collectMaskState() {
+    return {
+      model: (el.mmodel && el.mmodel.value) || 'klein-4b',
+      prompt: el.mprompt.value,
+      denoise: parseFloat(el.mdenoise.value) || 0.45,
+      seed: el.mseed.value === '' ? null : parseInt(el.mseed.value),
+      random: !!el.mrandom.checked,
+      detail_crop: !!(el['mdetail'] && el['mdetail'].checked),
+      loras: pins.payload(), suspended_loras: pins.suspendedPayload(),
+      ...(loraMult !== 1 ? { lora_multiplier: loraMult } : {}),
+    };
+  }
+  function applyMaskState(st) {
+    if (!st || typeof st !== 'object') return;
+    if (st.model && [...el.mmodel.options].some(o => o.value === st.model && !o.disabled)) {
+      el.mmodel.value = st.model;
+      maskModel = st.model;
+    }
+    if (typeof st.prompt === 'string') el.mprompt.value = st.prompt;
+    if (st.denoise != null) {
+      el.mdenoise.value = String(Math.min(0.8, Math.max(0.2, Number(st.denoise) || 0.45)));
+      el['mdenoise-val'].textContent = (+el.mdenoise.value).toFixed(2);
+    }
+    if (st.seed != null) el.mseed.value = String(st.seed);
+    if (typeof st.random === 'boolean') el.mrandom.checked = st.random;
+    if (typeof st.detail_crop === 'boolean' && el['mdetail']) el['mdetail'].checked = st.detail_crop;
+    if (Array.isArray(st.loras)) {
+      pins.restoreFrom(st.loras, st.suspended_loras);
+      setLoraMult(st.lora_multiplier ?? 1, false);
+      renderLoras();
+    }
+  }
   function collectState() {
-    return normalizeState({
+    return { ...normalizeState({
       workflow: el.wf.value, prompt: el.prompt.value, aspect, size_idx: sizeIdx,
       // Custom resolution: recorded only while active (preset space keeps
       // the old shape — every pre-custom state round-trips unchanged).
@@ -3623,7 +3790,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
       // Scale toggle: remembered only where it applies (caps scale_mode), so
       // every other workflow's presets and `_last` keep their old shape.
       ...(curCaps().scale_mode ? { scale_mode: scaleMode } : {}),
-    });
+    }), mask: collectMaskState() };
   }
   // Derive family + model from a concrete workflow id (see applyState).
   // ROLE (2026-12-09, S5): provenance records carry only the concrete id —
@@ -3712,15 +3879,20 @@ Uncheck any that are addressed; the save keeps the rest.`;
     // el.wf's change event, so the previous family's pin survived into
     // a family that has none (cheap-wins 2026-12-11). Reload + repaint.
     loadPinForCurrentWf();
+    if (raw && raw.mask) applyMaskState(raw.mask);
     if (stack || previewUrl) syncRefImage();
   }
   let savedPresets = [];
+  const presetNamespace = () => (verb === 'mask' ? 'mask' : 'generate');
   async function loadPresets() {
+    const ns = presetNamespace();
+    el['preset-label'].textContent = ns === 'mask' ? 'Mask presets' : 'Presets';
     try {
-      const d = await api('/presets');
+      const d = await api('/presets?namespace=' + ns);
+      if (presetNamespace() !== ns) return null;   // verb moved on mid-fetch
       savedPresets = d.presets || [];
       const cur = el['preset-pick'].value;
-      el['preset-pick'].innerHTML = '<option value="">Presets…</option>' +
+      el['preset-pick'].innerHTML = `<option value="">${ns === 'mask' ? 'Mask presets…' : 'Presets…'}</option>` +
         savedPresets.map(p => `<option value="${esc(p.name)}">${esc(p.name)}</option>`).join('');
       if (savedPresets.some(p => p.name === cur)) el['preset-pick'].value = cur;
       return d.last;
@@ -3728,7 +3900,9 @@ Uncheck any that are addressed; the save keeps the rest.`;
   }
   el['preset-pick'].addEventListener('change', () => {
     const p = savedPresets.find(x => x.name === el['preset-pick'].value);
-    if (p) { applyState(p.state); say(`applied preset “${p.name}”`); }
+    if (!p) return;
+    if (verb === 'mask') applyMaskState(p.state); else applyState(p.state);
+    say(`applied ${verb === 'mask' ? 'mask ' : ''}preset “${p.name}”`);
   });
   el['preset-refresh'].addEventListener('click', async () => {
     await loadPresets();
@@ -3739,7 +3913,9 @@ Uncheck any that are addressed; the save keeps the rest.`;
     if (!name) return;
     try {
       await api('/presets', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, state: presetState(collectState(), el.lock.checked) }) });
+        body: JSON.stringify({ name, namespace: presetNamespace(),
+          state: verb === 'mask' ? collectMaskState()
+            : presetState(collectState(), el.lock.checked) }) });
       await loadPresets();
       el['preset-pick'].value = name;
       say(`saved preset “${name}”`);
@@ -3750,7 +3926,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
     if (!name) { say('pick a preset to delete', true); return; }
     if (!confirm(`Delete preset “${name}”?`)) return;
     try {
-      await api('/presets/' + encodeURIComponent(name), { method: 'DELETE' });
+      await api('/presets/' + encodeURIComponent(name) + '?namespace=' + presetNamespace(), { method: 'DELETE' });
       await loadPresets();
       say(`deleted preset “${name}”`);
     } catch (e) { say(e.message, true); }
@@ -3764,7 +3940,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
   const scheduleSave = debounce(saveLast, 800);
   for (const ev of ['input', 'change', 'click']) {
     panel.addEventListener(ev, e => {
-      if (!e.target.closest('[data-panel="generate"]')) return;
+      if (!e.target.closest('[data-panel="generate"], [data-panel="mask"], [data-id="shared-lp"]')) return;
       if (e.target.closest('.st-verbswitch, [data-id="pips"]')) return;
       // LoRA tray changes belong in _last too (studio eval §6) — but not
       // every slider tick / search keystroke: those save on release.
@@ -3875,13 +4051,15 @@ Uncheck any that are addressed; the save keeps the rest.`;
     maskModel = firstEnabled ? firstEnabled.edit : options[0].edit;
     sel.value = maskModel;
   }
-  el.mmodel.addEventListener('change', () => { maskModel = el.mmodel.value; });
+  el.mmodel.addEventListener('change', () => { maskModel = el.mmodel.value; if (loraUI.auto) loraUI.openRoot = null; renderLoras(); });
   el.mdenoise.addEventListener('input', () => {
     el['mdenoise-val'].textContent = (+el.mdenoise.value).toFixed(2);
   });
 
   let maskRunning = false;
   async function runMask() {
+    setMaskSoft(true);   // Run mask edit clicked: mask tint softens
+    closeSaveDrop();
     if (maskRunning || !stack) { if (!stack) say('no working image — set one first', true); return; }
     const srcEntry = source(stack);
     if (!srcEntry.path) { say('working image has no server path', true); return; }
@@ -3894,11 +4072,11 @@ Uncheck any that are addressed; the save keeps the rest.`;
     busy = true;
     setFabProgress(0.05, '…');
     queueSavePanel.setGenerating(true);
-    let maskLanded = false;
     try {
       const maskUrl = maskCanvas.toDataURL('image/png');
       captureLastMask(maskUrl);               // this mask is now the "last used" one
       const body = { path: srcEntry.path, prompt: el.mprompt.value,
+        loras: pins.payload(loraMult),
         mask_b64: maskUrl,
         denoise: parseFloat(el.mdenoise.value) || 0.45,
         seed, random: useRandom,
@@ -3918,8 +4096,8 @@ Uncheck any that are addressed; the save keeps the rest.`;
       // gallery path, or null when the store failed: the candidate still
       // previews, but ⬇ stays unavailable (see renderCandidates).
       const cand = { url: data.image, path: data.render_path || '', recipe: 'masked-inpaint', masked: true };
+      recordLandedInHistory([cand]);   // pathless (store failed) stays candidate-only
       cands.startRun([cand]);
-      maskLanded = true;
       noteCandidatesArrived();
       renderCandidates();
       previewed = cand;
@@ -3938,14 +4116,13 @@ Uncheck any that are addressed; the save keeps the rest.`;
         toast(`Mask edit complete — but the render could not be saved to the gallery, so it previews only; ⬇ and saving stay unavailable`, true);
         say(`mask edit done (seed ${data.seed}) — the render could not be saved to the gallery, so it previews only and ⬇ stays unavailable`);
       }
-      openOverlayInImmersive();
     } catch (err) {
       say('mask run failed: ' + err.message, true);
     }
     maskRunning = false; busy = false;
     el.runbtn.disabled = false;
     setFabProgress(0, null);
-    queueSavePanel.setGenerating(false, maskLanded);
+    queueSavePanel.setGenerating(false);
   }
   async function pollJob(jobId) {
     const started = Date.now();
@@ -3976,7 +4153,6 @@ Uncheck any that are addressed; the save keeps the rest.`;
     if (!st.path) {
       el.provtable.innerHTML = '<span class="st-hintline">no working image</span>';
       el.parentchain.innerHTML = '<span class="st-hintline">no working image</span>';
-      el.historyline.innerHTML = '<span class="st-hintline">no working image</span>';
       return;
     }
     let rec = st.provenance;
@@ -3984,15 +4160,12 @@ Uncheck any that are addressed; the save keeps the rest.`;
     if (!rec) {
       el.provtable.innerHTML = '<span class="st-hintline">no provenance record (pre-provenance image)</span>';
       el.parentchain.innerHTML = '';
-      renderHistoryLine();   // the stack lineage exists without a server record
       return;
     }
     const rows = [
-      ['Filename', `<b>${esc(rec.path.split('/').pop())}</b>`],
       ['Workflow', esc(rec.workflow || '—')],
       ['Seed', `<span class="mono">${rec.seed ?? '—'}</span>`],
       ['Steps', esc(rec.steps ?? '—')],
-      ['Size', rec.width ? `${rec.width} × ${rec.height}` : '—'],
       ['LoRAs', (rec.loras || []).map(l => `<span class="mono">${esc(l.name)} ${l.strength_model}</span>`).join('<br>') || '—'],
       ['Denoise', rec.denoise != null ? rec.denoise : '—'],
       ['Prompt', esc(rec.prompt || '—')],
@@ -4018,9 +4191,8 @@ Uncheck any that are addressed; the save keeps the rest.`;
       const nm = n.rec ? n.rec.path.split('/').pop() : (n.path || '?').split('/').pop();
       const sub = n.rec ? `${n.rec.source_module || ''}${n.rec.workflow ? ' · ' + n.rec.workflow : ''}${n.rec.seed != null ? ' · seed ' + n.rec.seed : ''}` : 'record missing';
       return `${i > 0 ? '<span class="arrow">▼</span>' : ''}` +
-        `<div class="node${isCur ? ' cur' : ''}"><div><b>${esc(nm)}</b>${isCur ? ' — current' : ''}<small>${esc(sub)}</small></div></div>`;
+        `<div class="node${isCur ? ' cur' : ''}"><div><b>${isCur ? 'current' : esc(nm)}</b><small>${esc(sub)}</small></div></div>`;
     }).join('');
-    renderHistoryLine();
   }
 
   // ── generation history (2026-11-27) ──
@@ -4046,87 +4218,112 @@ Uncheck any that are addressed; the save keeps the rest.`;
     renderCandidates();
   }
   function renderHistory() {
-    const body = el.histbody;
-    if (!stack) {
-      body.innerHTML = '<span class="st-hintline">no working image</span>';
-      el.histback.disabled = true;
-      return;
-    }
-    el.histback.disabled = !canRevert(stack);
+    const body = el['hist-strip'];
+    if (!body) return;
+    paintCandDrawer();
     body.innerHTML = '';
+    const bar = document.createElement('div');
+    bar.className = 'st-histbar';
+    const back = document.createElement('button');
+    back.textContent = '↩ Back';
+    back.title = 'Step back one entry and make it the base';
+    back.disabled = !(stack && canRevert(stack));
+    back.addEventListener('click', stepBackInHistory);
+    const hint = document.createElement('span');
+    hint.className = 'st-hintline';
+    hint.textContent = stack
+      ? "Viewing restores pixels only — the seed, prompt and LoRA settings stay as they are, so generating from an old entry uses today's settings."
+      : 'no working image — landed renders will collect here';
+    bar.append(back, hint);
+    body.appendChild(bar);
+    if (!stack) return;
+    const thumbs = document.createElement('div');
+    thumbs.className = 'st-histthumbs';
     for (const row of lineage(stack)) {
       const e = row.entry;
-      const d = document.createElement('div');
-      d.className = 'st-histrow' + (row.isCurrent ? ' cur' : '');
+      const b = document.createElement('button');
+      b.className = 'st-histthumb' + (row.isCurrent ? ' cur' : '');
+      b.disabled = !!e.missing;
+      b.title = e.missing ? `History entry ${row.index + 1} — temp file gone`
+        : `View history entry ${row.index + 1} on the stage`;
+      b.setAttribute('aria-label', b.title);
       const im = document.createElement('img');
-      im.src = e.url; im.alt = e.name;
-      const meta = document.createElement('div');
-      meta.className = 'meta';
-      const nm = document.createElement('div');
-      nm.className = 'nm'; nm.textContent = e.name;
-      const sub = document.createElement('div');
-      sub.className = 'sub';
-      const parentName = row.parent != null ? stack.entries[row.parent].name : null;
-      sub.textContent = `${e.recipe || 'original'}${parentName ? ` · from ${parentName}` : ''}${e.missing ? ' · ⚠ temp file gone' : ''}`;
-      const marks = document.createElement('div');
-      marks.className = 'mark';
-      marks.textContent = [row.isCurrent ? 'CURRENT' : '', row.isBase ? 'BASE' : ''].filter(Boolean).join(' · ');
-      meta.append(nm, sub, marks);
-      const view = document.createElement('button');
-      view.textContent = 'View'; view.disabled = !!e.missing;
-      view.title = `View ${e.name}`;
-      view.addEventListener('click', () => {
-        stack = selectEntry(stack, row.index);
-        dropPreview();
-        showCurrent();
-        renderHistory();
-        refreshProvenanceIfOpen();
-        say(`viewing ${e.name}`);
+      im.src = e.url; im.alt = '';
+      // Entries live while their temp files do: a thumb that stops
+      // loading marks the entry gone (honest, kept in place, cycle
+      // skips it) instead of pretending it is still viewable.
+      im.addEventListener('error', () => {
+        if (!e.missing) { e.missing = true; renderHistory(); }
       });
-      const base = document.createElement('button');
-      base.textContent = 'Make base';
-      base.title = `Make ${e.name} the next run's source`;
-      base.disabled = row.isBase;
-      base.addEventListener('click', () => {
-        stack = setViewedAsBase(selectEntry(stack, row.index));
-        dropPreview();
-        showCurrent();
-        resetMaskForSourceChange();
-        renderHistory();
-        refreshProvenanceIfOpen();
-        say(`base: ${e.name}`);
-      });
-      d.append(im, meta, view, base);
-      body.appendChild(d);
+      const tag = document.createElement('span');
+      tag.className = 'tag';
+      tag.textContent = [row.isCurrent ? 'CURRENT' : '', row.isBase ? 'BASE' : '',
+        row.index === 0 ? 'ORIGINAL' : ''].filter(Boolean).join(' · ') || `#${row.index + 1}`;
+      b.append(im, tag);
+      if (e.missing) {
+        const gone = document.createElement('span');
+        gone.className = 'gone'; gone.textContent = '⚠ temp file gone';
+        b.appendChild(gone);
+      }
+      b.addEventListener('click', () => openHistoryEntry(row.index));
+      thumbs.appendChild(b);
+    }
+    body.appendChild(thumbs);
+  }
+  // History thumb click = stage takeover: the entry fills the stage
+  // (pan/zoom as usual), ‹ › cycle through history, Esc / ✕ returns
+  // to whatever was viewed before, Set as working image promotes it.
+  function openHistoryEntry(index) {
+    if (!stack) return;
+    const entry = stack.entries[index];
+    if (!entry || entry.missing) return;
+    if (!histView) {
+      histView = { idx: stack.idx, previewed, previewUrl };
+    }
+    stack = selectEntry(stack, index);
+    previewed = { path: entry.path, url: entry.url,
+      recipe: entry.recipe || null, masked: !!entry.masked };
+    previewUrl = entry.url;
+    refMode = 'result'; splitOn = false; cmpPct = 100;
+    el['hist-view'].hidden = false;
+    el['hist-label'].textContent = `History ${index + 1}/${stack.entries.length}`;
+    el['hist-base'].disabled = index === stack.sourceIdx;
+    el['hist-set'].disabled = !entry.path;
+    showResult();
+    renderCandidates(); renderHistory();
+  }
+  function cycleHistory(dir) {
+    if (!stack || !histView) return;
+    const n = stack.entries.length;
+    for (let step = 1; step <= n; step++) {
+      const i = ((stack.idx + dir * step) % n + n) % n;
+      if (!stack.entries[i].missing) { openHistoryEntry(i); return; }
     }
   }
-  function refreshProvenanceIfOpen() {
-    if (verb === 'provenance') renderProvenance();
+  function closeHistoryView(restore = true) {
+    if (!histView) { el['hist-view'].hidden = true; return; }
+    const back = histView;
+    histView = null;
+    el['hist-view'].hidden = true;
+    if (!restore || !stack) { renderHistory(); return; }
+    stack = selectEntry(stack, Math.min(back.idx, stack.entries.length - 1));
+    previewed = back.previewed;
+    previewUrl = back.previewUrl;
+    if (previewUrl) showResult(); else showCurrent();
+    renderCandidates(); renderHistory();
   }
   function stepBackInHistory() {
     if (!stack || !canRevert(stack)) return;
+    const wasViewing = !!histView;
     stack = stepBack(stack);
     dropPreview();
     showCurrent();
     resetMaskForSourceChange();
+    if (wasViewing) openHistoryEntry(stack.idx);
     renderHistory();
     refreshProvenanceIfOpen();
     say(`back to ${current(stack).name} — base follows`);
   }
-  // Provenance record of the same rows (read-only): the History pop-up
-  // is the interactive version, this is the record.
-  function renderHistoryLine() {
-    if (!stack) {
-      el.historyline.innerHTML = '<span class="st-hintline">no working image</span>';
-      return;
-    }
-    el.historyline.innerHTML = lineage(stack).map(row => {
-      const e = row.entry;
-      const parentName = row.parent != null ? stack.entries[row.parent].name : null;
-      return `<div class="node${row.isCurrent ? ' cur' : ''}"><div><b>${esc(e.name)}</b>${row.isCurrent ? ' — current' : ''}${row.isBase ? ' · base' : ''}<small>${esc((e.recipe || 'original') + (parentName ? ` · from ${parentName}` : ''))}</small></div></div>`;
-    }).join('');
-  }
-
   // ── fullscreen (immersive) mode ──
   // Candidates drawer (S1, 2026-12-09): the CANDIDATES button is the
   // drawer's in-flow header (see .st-candoverlay .ov-head) — it always
@@ -4142,7 +4339,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
   function setImmersive(on) {
     root.classList.toggle('st-immersive', on);
     el.imm.textContent = on ? '⧉ Expanded' : '⛶ Fullscreen';
-    if (!on) { el.candoverlay.classList.remove('open'); el.loraoverlay.classList.remove('open'); el.historyoverlay.classList.remove('open'); el.promptdrawer.classList.remove('open'); syncCandHead(); }
+    if (!on) { el.candoverlay.classList.remove('open'); el.loraoverlay.classList.remove('open'); el.promptdrawer.classList.remove('open'); syncCandHead(); }
     else fitFrame();
     if (!on) requestAnimationFrame(fitFrame);
   }
@@ -4167,14 +4364,32 @@ Uncheck any that are addressed; the save keeps the rest.`;
   el.loraoverlay.addEventListener('click', e => {
     if (e.target === el.loraoverlay) closeLoraOverlay();
   });
-  // Generation history overlay (2026-11-27): same bottom-sheet
-  // open/close as the LoRA inspector.
-  el.history.addEventListener('click', () => { renderHistory(); el.historyoverlay.classList.add('open'); });
-  el.histclose.addEventListener('click', () => el.historyoverlay.classList.remove('open'));
-  el.historyoverlay.addEventListener('click', e => {
-    if (e.target === el.historyoverlay) el.historyoverlay.classList.remove('open');
+  // Generation history (2026-12-18): the drawer History tab beside
+  // Candidates — header / mode-bar / More all land there.
+  el.history.addEventListener('click', () => setStripTab('history', true));
+  el['hist-prev'].addEventListener('click', () => cycleHistory(-1));
+  el['hist-next'].addEventListener('click', () => cycleHistory(1));
+  el['hist-close'].addEventListener('click', () => closeHistoryView(true));
+  el['hist-set'].addEventListener('click', () => {
+    if (stack && current(stack)) promoteCandidate(current(stack));
   });
-  el.histback.addEventListener('click', stepBackInHistory);
+  el['hist-base'].addEventListener('click', () => {
+    if (!stack) return;
+    stack = setViewedAsBase(stack);
+    resetMaskForSourceChange();
+    el['hist-base'].disabled = true;
+    renderHistory();
+    say(`base: ${current(stack).name}`);
+  });
+  // Takeover keys: ‹ › cycle, Esc back — never while typing.
+  document.addEventListener('keydown', e => {
+    if (!histView || !panel.classList.contains('active')) return;
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+    if (e.key === 'Escape') { e.preventDefault(); closeHistoryView(true); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); cycleHistory(-1); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); cycleHistory(1); }
+  });
   // ── clipboard round-trip (2026-11-27) ──
   // Paste: the button reads the clipboard (needs permission + a secure
   // context, so it is usually unavailable over tailnet http); Ctrl/Cmd+V
@@ -4292,14 +4507,8 @@ Uncheck any that are addressed; the save keeps the rest.`;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => el.toast.classList.remove('show'), 2600);
   }
-  // Candidates overlay stays open (2026-11-18): it used to auto-close
-  // after 3.5s; now it opens on run completion in immersive mode and
-  // stays until the user closes it (handle, backdrop tap, or exit).
-  function openOverlayInImmersive() {
-    if (!root.classList.contains('st-immersive')) return;
-    el.candoverlay.classList.add('open');
-    syncCandHead();
-  }
+  // Candidates overlay (immersive): opened only by its CANDIDATES
+  // handle — a landed run never auto-expands it (2026-12-18).
   function setFabProgress(frac, label) {
     el.fabring.style.setProperty('--p', frac > 0 ? `${Math.round(frac * 100)}%` : '0%');
     el.genfab.classList.toggle('running', frac > 0 && frac < 1);
@@ -4409,7 +4618,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
   })();
   studioState().restore();
   showVerb('generate');
-  renderCandidates();
+  renderCandidates(); renderHistory();
   void revert; void revertToOriginal;   // stack API surface (kept for the version contract; canRevert + stepBack are used by the History pop-up)
 
   return { showVerb, setBatch, saveAs, setImmersive };

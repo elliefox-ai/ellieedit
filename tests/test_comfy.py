@@ -273,3 +273,34 @@ def test_comfy_inpaint_klein_roundtrip(monkeypatch):
         assert res.getpixel((5, 5)) == (0, 0, 255, 255)        # filled side
         assert res.getpixel((50, 5)) == (200, 100, 50, 255)    # exact original
     assert seen["wf"]["112"]["inputs"]["text"] == "blue door"
+
+
+def test_apply_loras_chains_into_mask_graphs(no_http):
+    """Shared LoRA stack (2026-12-18): user LoRAs chain after the
+    graph's model source into every model consumer."""
+    img, mask = make_png_b64(), make_png_b64(color=(0, 0, 0))
+    loras = [{"name": "_Flux2Klein/a.safetensors", "strength_model": 0.7},
+             {"name": "_Flux2Klein/b.safetensors", "strength_model": -0.2}]
+    wf = comfy.build_klein_inpaint_workflow(img, mask, "x", loras=loras)
+    added = [n for n in wf.values()
+             if n["class_type"] == "LoraLoaderModelOnly"]
+    assert [n["inputs"]["lora_name"] for n in added] == [
+        "_Flux2Klein/a.safetensors", "_Flux2Klein/b.safetensors"]
+    assert added[0]["inputs"]["model"] == ["380", 0]
+    tail = [k for k, n in wf.items()
+            if n["class_type"] == "LoraLoaderModelOnly"][-1]
+    assert wf["114"]["inputs"]["model"] == [tail, 0]   # guider
+    assert wf["115"]["inputs"]["model"] == [tail, 0]   # scheduler
+    # Krea repaint: user LoRAs stack AFTER the baked house chain (386).
+    wf2 = comfy.build_repaint_workflow(
+        img, mask, "x",
+        loras=[{"name": "_Krea2/c.safetensors", "strength_model": 1.0}])
+    added2 = [n for n in wf2.values()
+              if n["class_type"] == "LoraLoaderModelOnly"]
+    assert added2[0]["inputs"]["model"] == ["386", 0]
+    assert wf2["397"]["inputs"]["model"] == ["380", 0]  # house chain intact
+    # Empty stack = graph untouched.
+    wf3 = comfy.build_klein_inpaint_workflow(img, mask, "x")
+    assert not [n for n in wf3.values()
+                if n["class_type"] == "LoraLoaderModelOnly"]
+    assert wf3["114"]["inputs"]["model"] == ["380", 0]

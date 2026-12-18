@@ -1373,7 +1373,7 @@ def test_stage4_fullscreen_chrome_pins():
     assert 'data-id="bottomhandle"' in studio and "CANDIDATES ▴" in studio
     assert 'data-id="candoverlay"' in studio
     assert "showToast" in studio
-    assert "openOverlayInImmersive" in studio                            # overlay opens on completion, stays open (no auto-close)
+    assert "openOverlayInImmersive" not in studio                        # landed run never auto-expands it (2026-12-18)
     # immersive hides chrome (head/rail/strip) via CSS, never JS removal
     assert ".st-root.st-immersive .st-head" in studio
     assert ".st-root.st-immersive .st-rail" in studio
@@ -1401,11 +1401,12 @@ def test_stage4_candidates_tab_follows_drawer():
     assert '.st-root.st-immersive .st-candoverlay { display: block; }' in studio
     # toggle wiring: click toggles the open class, then syncs the header label
     assert "el.bottomhandle.addEventListener('click', () => { el.candoverlay.classList.toggle('open'); syncCandHead(); });" in studio
-    # every other open/close path syncs too: completion auto-open, backdrop
-    # tap, and exiting immersive
-    assert "el.candoverlay.classList.add('open');\n    syncCandHead();" in studio
+    # a landed run auto-opens nothing (2026-12-18: no Finish popup;
+    # multi-round is the norm) — the handle is the only opener.
+    # Close paths still sync: backdrop tap and exiting immersive.
+    assert "el.candoverlay.classList.add('open')" not in studio
     assert "el.candoverlay.classList.remove('open'); syncCandHead(); }" in studio
-    assert "el.candoverlay.classList.remove('open'); el.loraoverlay.classList.remove('open'); el.historyoverlay.classList.remove('open'); el.promptdrawer.classList.remove('open'); syncCandHead();" in studio
+    assert "el.candoverlay.classList.remove('open'); el.loraoverlay.classList.remove('open'); el.promptdrawer.classList.remove('open'); syncCandHead();" in studio
     # touch target kept: min-height 44px still on the header button
     assert "min-height: 44px" in studio
     # the drawer body itself is untouched: still a capped bottom sheet
@@ -1642,7 +1643,8 @@ def test_compare_bar_rework_selector_pins():
     # each new-Result landing resets the selector to Result
     # 4th site: openWorking's new-working-image reset (cheap-wins
     # 2026-12-11 — it omitted refMode, so Pinned stayed lit on a new image)
-    assert studio.count("refMode = 'result'; splitOn = false; cmpPct = 100;") == 4
+    # 5th site: History stage takeover (2026-12-18)
+    assert studio.count("refMode = 'result'; splitOn = false; cmpPct = 100;") == 5
     # pinning ONLY records the baseline: savePin/unpin never repaint the
     # canvas (the old showCurrent() call nulled the preview and swapped
     # the canvas to the source image)
@@ -1777,7 +1779,7 @@ def test_stage4_six_fixes_pins():
     # 3 — generate fab shows on ≤900px in normal mode too, not only
     # immersive; the rail run button is unchanged
     mq = studio.split("@media (max-width: 900px)")[1].split("</style>")[0]
-    assert ".st-genfab { display: grid; }" in mq
+    assert ".st-genfab { display: grid; }" not in mq  # fab immersive-only (hitbox fix 2026-12-18)
     assert 'data-id="runbtn"' in studio
     # 4 — fullscreen prompt drawer: toggle + drawer exist, immersive-only
     # (base display none, shown only under .st-immersive), two-way sync
@@ -1786,13 +1788,13 @@ def test_stage4_six_fixes_pins():
     assert 'data-id="promptdrawer"' in studio
     assert 'data-id="promptdrawer-text"' in studio
     assert ".st-root.st-immersive .st-promptfab { display: block; }" in studio
-    assert ".st-root.st-immersive .st-promptdrawer.open { display: flex; }" in studio
+    assert ".st-root.st-immersive .st-promptdrawer.open { display: flex; pointer-events: auto; }" in studio
     assert "el['promptdrawer-text'].addEventListener('input'" in studio
     assert "el.promptdrawer.classList.remove('open')" in studio
-    # 5 — candidates overlay opens on completion and stays open: no
-    # auto-close timeout remains anywhere on it
+    # 5 — candidates overlay is handle-opened only: a landed run
+    # auto-expands nothing (2026-12-18, multi-round norm)
     assert "flashOverlayInImmersive" not in studio
-    assert "openOverlayInImmersive" in studio
+    assert "openOverlayInImmersive" not in studio
     assert "setTimeout(() => el.candoverlay.classList.remove('open'), 3500)" not in studio
     # 6 — candidate tap unhides a cleared frame so the preview lands;
     # preview only, no auto-promote
@@ -1863,8 +1865,9 @@ def test_stage4_canvas_preview_pins():
     # candidate tap, mask run) — via showResult, resetting the selector
     assert studio.count("showResult();") >= 4
     # 4th site: openWorking's new-working-image reset (cheap-wins
-    # 2026-12-11 — it omitted refMode, so Pinned stayed lit on a new image)
-    assert studio.count("refMode = 'result'; splitOn = false; cmpPct = 100;") == 4
+    # 2026-12-11 — it omitted refMode, so Pinned stayed lit on a new image);
+    # 5th site: History stage takeover (2026-12-18)
+    assert studio.count("refMode = 'result'; splitOn = false; cmpPct = 100;") == 5
     assert "if (!compareOn) {" not in studio   # candidate gates gone; the
     # filter preview that shared the flag went with the filters section
     assert "previewed = collected[0]" in studio   # first candidate is the viewed one
@@ -2017,7 +2020,7 @@ def test_studio_reapply_last_mask_pins():
     studio = (base / "studio.js").read_text()
     pure = (base / "studio-mask.js").read_text()
     assert 'data-id="mask-last"' in studio
-    assert "import { captureLast, lastMaskNote, planReapply } from './studio-mask.js'" in studio
+    assert "import { captureLast, lastMaskNote, planReapply, maskAlpha } from './studio-mask.js'" in studio
     # captured at every site that drops the painted mask + when a run starts
     assert studio.count("captureLastMask(); maskCanvas = null; maskPainted = false; maskUndoStack = [];") == 4
     assert "captureLastMask(maskUrl);" in studio
@@ -2207,15 +2210,16 @@ def test_stage4_history_clipboard_pins():
     clip = (HERE.parent / "frontend" / "js" / "modules" / "image-clipboard.js").read_text()
     gallery = (HERE.parent / "frontend" / "js" / "modules" / "gallery.js").read_text()
     stack = (HERE.parent / "frontend" / "js" / "modules" / "update-stack.js").read_text()
-    # History pop-up: header button + bottom-sheet overlay (LoRA pattern)
+    # History tab (2026-12-18): drawer tab beside Candidates, thumb
+    # click = stage takeover; the bottom-sheet overlay is retired.
     assert 'data-id="history"' in studio and "🕘 History" in studio
-    assert 'data-id="historyoverlay"' in studio
-    assert ".st-historyoverlay" in studio and ".st-historyoverlay.open" in studio
-    assert 'data-id="histback"' in studio and "↩ Back" in studio
-    assert 'data-id="histclose"' in studio
+    assert 'data-strip-tab="history"' in studio and 'data-id="hist-strip"' in studio
+    assert "historyoverlay" not in studio
+    assert "↩ Back" in studio
+    assert 'data-id="hist-close"' in studio and "⬇ Set as working image" in studio
     assert "function renderHistory" in studio
-    assert "lineage(stack)" in studio and "function renderHistoryLine" in studio
-    assert 'data-id="historyline"' in studio   # Provenance record of the same rows
+    assert "lineage(stack)" in studio
+    assert 'data-id="historyline"' not in studio  # History tab replaced it (2026-12-18)
     # Back moves BOTH pointers: view steps back and the base follows
     assert "stepBack(stack)" in studio
     assert "canRevert(stack)" in studio
@@ -2270,7 +2274,7 @@ def test_stage4_history_clipboard_pins():
     # File-picker guard (2026-11-27): same busy guard as the paste paths —
     # a mid-run pick replaces the stack under the completion handler.
     assert "Same busy guard as the paste paths" in studio
-    # Fix 2: the History overlay says plainly that viewing restores pixels
+    # Fix 2: the History tab says plainly that viewing restores pixels
     # only — seed, prompt and LoRA stay as they are.
     assert "Viewing restores pixels only" in studio
     assert "generating from an old entry uses today's settings" in studio
@@ -2279,6 +2283,10 @@ def test_stage4_history_clipboard_pins():
     assert "export const MAX_STACK_ENTRIES = 50;" in stack
     assert "MAX_STACK_ENTRIES" in stack
     assert "revokeStackUrls({ entries: prevStack.entries.filter(en => !stack.entries.includes(en)) })" in studio
+    # Landed renders enter History without promoting (2026-12-18):
+    # push-on-promote-only was the one-entry bug.
+    assert "function recordLandedInHistory" in studio
+    assert "recordLandedInHistory(collected)" in studio
     # Paste focus fix (2026-11-28): the listener used to check focus
     # before looking at the clipboard, so an image paste died silently
     # whenever focus sat in a text field. Image items are now checked
@@ -2368,7 +2376,7 @@ def test_stage4_save_over_targeted_refresh_pins():
     # refreshOverwritten itself, not just anywhere in the file.
     fn = studio[studio.index("async function refreshOverwritten(orig) {"):]
     fn = fn[:fn.index("\n  wireSaveBars();")]
-    assert "if (el.historyoverlay.classList.contains('open')) renderHistory();" in fn
+    assert "renderHistory();   // history thumbs pick up the fresh entry URL" in fn
     assert "refreshProvenanceIfOpen();" in fn
     # 4 — Viewer ordering: the swap happens BEFORE the thumbnail fetch,
     # and a thumbnail failure only reports — it never undoes the viewer

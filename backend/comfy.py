@@ -73,7 +73,49 @@ REPAINT_GRAPH = {
 }
 
 
-def build_repaint_workflow(image_b64, mask_b64, prompt, denoise=0.5, seed=0):
+def apply_loras(wf, loras):
+    """Chain user LoRAs into a mask graph's model path (2026-12-18).
+
+    The shared Studio LoRA stack reaches Mask runs the same way
+    Generate reaches its graphs: LoraLoaderModelOnly nodes chained
+    loader -> l1 -> l2 -> every model consumer. The insertion point
+    is discovered, not hardcoded: every node whose `model` input is
+    a link must agree on ONE source (klein graphs: the UnetLoader;
+    Krea repaint: the tail of its baked LoraLoader chain, so user
+    LoRAs stack AFTER the tested house stack, never replacing it).
+    Ambiguous graphs raise instead of guessing. Mutates and returns
+    wf (callers pass their deep copy). Empty loras = untouched.
+    """
+    loras = list(loras or ())
+    if not loras:
+        return wf
+    # Terminal consumers only: LoraLoader nodes are chain links
+    # (Krea's baked house stack), not endpoints to rewire.
+    consumers = [nid for nid, n in wf.items()
+                 if isinstance(n.get("inputs", {}).get("model"), list)
+                 and not n.get("class_type", "").startswith("LoraLoader")]
+    sources = {tuple(wf[nid]["inputs"]["model"]) for nid in consumers}
+    if len(sources) != 1:
+        raise ValueError(
+            f"mask graph model path ambiguous: {sorted(sources)}")
+    prev = list(next(iter(sources)))
+    nxt = max((int(k) for k in wf if str(k).isdigit()), default=0) + 1
+    for lo in loras:
+        name = lo["name"] if isinstance(lo, dict) else lo.name
+        strength = (lo["strength_model"] if isinstance(lo, dict)
+                    else lo.strength_model)
+        nid = str(nxt); nxt += 1
+        wf[nid] = {"class_type": "LoraLoaderModelOnly",
+                   "inputs": {"model": prev, "lora_name": name,
+                              "strength_model": float(strength)}}
+        prev = [nid, 0]
+    for nid in consumers:
+        wf[nid]["inputs"]["model"] = prev
+    return wf
+
+
+def build_repaint_workflow(image_b64, mask_b64, prompt, denoise=0.5, seed=0,
+                           loras=()):
     """Deep-copy REPAINT_GRAPH and patch in one job's parameters.
 
     Split out from comfy_repaint so graph construction is unit-testable
@@ -93,7 +135,7 @@ def build_repaint_workflow(image_b64, mask_b64, prompt, denoise=0.5, seed=0):
     wf["115"]["inputs"]["denoise"] = float(denoise)
     wf["200"]["inputs"]["image"] = img_name
     wf["201"]["inputs"]["image"] = mask_name
-    return wf
+    return apply_loras(wf, loras)
 
 
 # Klein (Flux 2 Klein 9B) repaint workflow — the Puppet Theater v1.2
@@ -136,7 +178,8 @@ KLEIN_REPAINT_GRAPH = {
 }
 
 
-def build_klein_repaint_workflow(image_b64, mask_b64, prompt, denoise=0.45, seed=0):
+def build_klein_repaint_workflow(image_b64, mask_b64, prompt, denoise=0.45, seed=0,
+                                 loras=()):
     """Deep-copy KLEIN_REPAINT_GRAPH and patch in one job's parameters —
     the exact mirror of build_repaint_workflow for the Klein engine."""
     img_png = base64.b64decode(image_b64)
@@ -151,7 +194,7 @@ def build_klein_repaint_workflow(image_b64, mask_b64, prompt, denoise=0.45, seed
     wf["115"]["inputs"]["denoise"] = float(denoise)
     wf["200"]["inputs"]["image"] = img_name
     wf["201"]["inputs"]["image"] = mask_name
-    return wf
+    return apply_loras(wf, loras)
 
 
 # Klein INPAINT workflow — Puppet Theater v1.3, for Fill Area (mode
@@ -191,7 +234,8 @@ KLEIN_INPAINT_GRAPH = {
 }
 
 
-def build_klein_inpaint_workflow(image_b64, mask_b64, prompt, denoise=0.45, seed=0):
+def build_klein_inpaint_workflow(image_b64, mask_b64, prompt, denoise=0.45, seed=0,
+                                 loras=()):
     """Deep-copy KLEIN_INPAINT_GRAPH and patch in one job's parameters."""
     img_png = base64.b64decode(image_b64)
     mask_png = base64.b64decode(mask_b64)
@@ -205,7 +249,7 @@ def build_klein_inpaint_workflow(image_b64, mask_b64, prompt, denoise=0.45, seed
     wf["115"]["inputs"]["denoise"] = float(denoise)
     wf["200"]["inputs"]["image"] = img_name
     wf["201"]["inputs"]["image"] = mask_name
-    return wf
+    return apply_loras(wf, loras)
 
 
 # Klein 9B v2 masked inpaint — the two-reference graph (workflows/
@@ -263,7 +307,7 @@ KLEIN_9B_V2_INPAINT_GRAPH = {
 
 
 def build_klein_9b_v2_inpaint_workflow(image_b64, mask_b64, prompt, denoise=0.45, seed=0,
-                                       ref1_b64=None, ref2_b64=None):
+                                       ref1_b64=None, ref2_b64=None, loras=()):
     """Deep-copy KLEIN_9B_V2_INPAINT_GRAPH and patch in one job's parameters.
     References default to the working image (subject/style available even
     when the caller ships no explicit refs); explicit ref1/ref2 override."""
@@ -284,17 +328,18 @@ def build_klein_9b_v2_inpaint_workflow(image_b64, mask_b64, prompt, denoise=0.45
     wf["34"]["inputs"]["image"] = ref1_name    # ref1 rides the resized working image
     wf["143"]["inputs"]["image"] = ref2_name
     wf["201"]["inputs"]["image"] = mask_name
-    return wf
+    return apply_loras(wf, loras)
 
 
 def comfy_inpaint_klein_9b_v2(image_b64, mask_b64, prompt, denoise=0.45, seed=0,
-                              timeout=600, ref1_b64=None, ref2_b64=None):
+                              timeout=600, ref1_b64=None, ref2_b64=None,
+                              loras=()):
     """Run one Klein 9B v2 masked inpaint: prompt in charge inside the mask,
     both references carried through the ReferenceLatent chain, composite_back
     restoring original pixels outside the mask exactly. Returns full-image
     PNG bytes."""
     wf = build_klein_9b_v2_inpaint_workflow(image_b64, mask_b64, prompt, denoise, seed,
-                                            ref1_b64, ref2_b64)
+                                            ref1_b64, ref2_b64, loras=loras)
     gen = _run_workflow(wf, seed, denoise, timeout, tag="inpaint:klein9bv2")
     return composite_back(base64.b64decode(image_b64), gen,
                           base64.b64decode(mask_b64))
@@ -321,12 +366,14 @@ def composite_back(orig_png: bytes, gen_png: bytes, mask_png: bytes) -> bytes:
     return buf.getvalue()
 
 
-def comfy_inpaint_klein(image_b64, mask_b64, prompt, denoise=0.45, seed=0, timeout=600):
+def comfy_inpaint_klein(image_b64, mask_b64, prompt, denoise=0.45, seed=0, timeout=600,
+                        loras=()):
     """Run one Klein masked inpaint (Fill Area). The graph regenerates the
     masked region with the prompt in charge; composite_back then restores
     the original pixels outside the mask exactly. Returns full-image PNG
     bytes."""
-    wf = build_klein_inpaint_workflow(image_b64, mask_b64, prompt, denoise, seed)
+    wf = build_klein_inpaint_workflow(image_b64, mask_b64, prompt, denoise, seed,
+                                      loras=loras)
     gen = _run_workflow(wf, seed, denoise, timeout, tag="inpaint:klein")
     return composite_back(base64.b64decode(image_b64), gen,
                           base64.b64decode(mask_b64))
@@ -382,15 +429,19 @@ def _delete_saved_file(im):
         print(f"[repaint] intermediate cleanup skipped: {e}", flush=True)
 
 
-def comfy_repaint_klein(image_b64, mask_b64, prompt, denoise=0.45, seed=0, timeout=600):
+def comfy_repaint_klein(image_b64, mask_b64, prompt, denoise=0.45, seed=0, timeout=600,
+                        loras=()):
     """Run one Klein masked repaint. Returns PNG bytes of the full image."""
-    wf = build_klein_repaint_workflow(image_b64, mask_b64, prompt, denoise, seed)
+    wf = build_klein_repaint_workflow(image_b64, mask_b64, prompt, denoise, seed,
+                                      loras=loras)
     return _run_workflow(wf, seed, denoise, timeout, tag="repaint:klein")
 
 
-def comfy_repaint(image_b64, mask_b64, prompt, denoise=0.5, seed=0, timeout=600):
+def comfy_repaint(image_b64, mask_b64, prompt, denoise=0.5, seed=0, timeout=600,
+                  loras=()):
     """Run one Krea2 inpaint. Returns PNG bytes of the repainted full image."""
-    wf = build_repaint_workflow(image_b64, mask_b64, prompt, denoise, seed)
+    wf = build_repaint_workflow(image_b64, mask_b64, prompt, denoise, seed,
+                                loras=loras)
     return _run_workflow(wf, seed, denoise, timeout, tag="repaint")
 
 

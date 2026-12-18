@@ -286,3 +286,82 @@ gather/gallery member.
 - Queue drawer: square-card grid (aspect-ratio 1 thumbs, name + all
   tags on card), not tiny rows. In-progress item (live context or
   snapshot queue) pins first with a badge; clears on finish/exit.
+
+## Studio batch 2026-12-18
+
+- History tab (item 1): the candidates drawer has Candidates |
+  History tabs swapping one drawer body — current run vs previous
+  renders. History IS the stack (one truth, no parallel list).
+  Every landed render with a server path is recorded
+  (`recordLandedInHistory`, dedupe by path) WITHOUT moving
+  `sourceIdx`: multi-round attempts accumulate, the next run still
+  renders from the working image / mask source, and promoting (⬇)
+  remains the explicit base move. This fixes the one-entry History
+  (push-on-promote-only + strip-replaces-each-run). Cap is the stack
+  ring: 50 entries total, original pinned, oldest non-original
+  falls off. Entries live while their temp files do — vanished
+  entries stay marked ⚠ (resume HEAD check, thumb error), are
+  disabled, and cycling skips them. Thumb click is a stage
+  takeover (‹ › / arrow keys cycle, Esc / ✕ returns to the prior
+  view, Make base and ⬇ Set as working image live in the takeover
+  bar); the bottom-sheet history overlay is retired. Header /
+  mode-bar / More History all open the drawer History tab; in
+  mobile controls mode the history body shows capped under the
+  drawer header, in canvas mode it is the slim strip body.
+- No Finish popup (item 3): generation closes the Save/Finish
+  dropdowns at run start and a landed candidate reopens/expands
+  nothing — not the queue dropdown (`setGenerating` has no landed
+  parameter), not the normal Save dropdown, not the candidates
+  drawer, not the immersive candidates overlay (handle-opened
+  only). Multi-round is the norm; finishing is explicit.
+- Generate hitbox (item 4): root cause was the floating genfab in
+  mobile canvas mode (fixed bottom 76px/right 12px, 76px, z96)
+  overlapping the pinned rail-actions Generate's right end and the
+  strip Save-all — two Generate surfaces, one eating the other's
+  clicks. The fab is immersive-only now; canvas mode's pinned
+  Generate is the thumb Generate. Closed/invisible layers
+  (LoRA sheet, prompt drawer, toasts) are `pointer-events:none`
+  until open, so no invisible overlay can intercept.
+- Filename in one place (item 5): the Studio header chip names the
+  canvas image (previewed candidate, else viewed stack entry, else
+  working image) with its natural resolution beside it
+  (`syncChipDisplay`, refreshed on result paint + image load).
+  Removed duplicates: shell tab-bar chip (📌 Working only), queue
+  header name, Provenance Filename/Size rows, Provenance session-
+  history section (History tab owns it), parent-chain current-node
+  name, session-banner name, transient view/promote messages.
+  Kept, deliberately: save-over confirm naming both files and save
+  receipts (safety/identity of the write), parent-chain ancestor
+  names (lineage identity), LoRA filenames, finish-prompt
+  acts-on path.
+- LoRAs + presets in Mask (item 6): ONE shared preset+LoRA block
+  (`data-id="shared-lp"`) shown for Generate and Mask, hidden for
+  Provenance and in mobile canvas mode (controls-menu material).
+  Choice made: the LoRA stack is SHARED between verbs — one pins
+  tray, one overall multiplier, pause what a verb shouldn't use —
+  not per-verb stacks. Mask runs send `pins.payload(loraMult)`;
+  backend `comfy.apply_loras` chains LoraLoaderModelOnly nodes
+  after the mask graph's discovered model source (Krea: after its
+  baked house chain) into every terminal model consumer, same
+  fence as Generate (≤8, ±5, known names). Presets are per-verb:
+  Mask has its own namespace (`mask_presets` beside `presets` in
+  the same foxden presets file, `?namespace=mask`, default keeps
+  the old shape); mask preset state is model/prompt/denoise/seed/
+  random/detail-crop + the shared stack. `_last`/session carry a
+  `mask` sub-state; Generate presets strip it (normalizeState).
+
+## Gallery/Library + queue cards 2026-12-18
+
+- Listing minimize: Gallery folder listing (grid folder cells +
+  mobile strip) and Library tag listing collapse behind a header
+  toggle (📁 Folders ▸/▾, 🏷 Tags ▸/▾), remembered in localStorage
+  (`ellieedit.gallery.foldersMin`, `ellieedit.library.tagsMin`).
+- Queue drawer cards are thumbnail-only square cards (190px grid);
+  click reveals an overlay ON the thumbnail — filename, tags,
+  Studio / FaceCycle / Info / Clear, one overlay open at a time.
+  Info shows location path, modified, present/writable, and an
+  Open-in-Gallery/Library link (`ellieedit:gallery-open` /
+  `ellieedit:library-open`). Clear is arm-then-confirm (first
+  click arms "Really clear? ✓", second within 3s clears, timeout
+  or card click disarms) — no popup. In-progress pin preserved
+  (live context or session snapshot, pins first + badge).

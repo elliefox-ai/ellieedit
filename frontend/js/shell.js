@@ -32,7 +32,7 @@ export function toast(msg, isErr) {
   t.setAttribute('role', 'status');
   t.style.cssText = 'position:fixed;bottom:70px;left:50%;transform:translateX(-50%);' +
     'background:' + (isErr ? '#7a2a2a' : '#2a5a3a') + ';color:#fff;padding:10px 18px;' +
-    'border-radius:8px;font-size:13px;z-index:200;max-width:80vw';
+    'border-radius:8px;font-size:13px;z-index:200;max-width:80vw;pointer-events:none';
   t.textContent = msg;
   document.body.appendChild(t);
   setTimeout(() => t.remove(), 4000);
@@ -104,8 +104,8 @@ function buildTabs() {
   const syncChip = d => {
     if (d.path) {
       chip.style.display = 'inline-flex';
-      chip.title = `Working image: ${d.name} (${d.origin})`;
-      chipLabel.textContent = `📌 ${d.name}`;
+      chip.title = 'Working image loaded — filename lives in the Studio header chip';
+      chipLabel.textContent = '📌 Working';   // filename: Studio header chip only (2026-12-18)
     } else {
       chip.style.display = 'none';
       if (d.reason === 'missing') toast('working image no longer exists — cleared', true);
