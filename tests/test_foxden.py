@@ -762,6 +762,26 @@ def test_session_snapshot_single_slot_replace_and_clear(client, env):
     assert client.put("/api/foxden/session", json={"state": big}).status_code == 413
 
 
+def test_mask_preset_namespace_is_separate(client, env):
+    """Mask presets (2026-12-18) share the file/endpoint, never the list."""
+    client.post("/api/foxden/presets",
+                json={"name": "same", "state": {"prompt": "gen"}})
+    client.post("/api/foxden/presets",
+                json={"name": "same", "namespace": "mask",
+                      "state": {"prompt": "mask", "model": "klein-4b"}})
+    gen = client.get("/api/foxden/presets").json()["presets"]
+    mask = client.get("/api/foxden/presets?namespace=mask").json()
+    assert [p["state"]["prompt"] for p in gen] == ["gen"]
+    assert [p["state"]["prompt"] for p in mask["presets"]] == ["mask"]
+    assert mask["last"] is None
+    assert client.get(
+        "/api/foxden/presets?namespace=nope").status_code == 400
+    client.delete("/api/foxden/presets/same?namespace=mask")
+    assert client.get(
+        "/api/foxden/presets?namespace=mask").json()["presets"] == []
+    assert len(client.get("/api/foxden/presets").json()["presets"]) == 1
+
+
 def test_corrupt_presets_file_is_set_aside_not_fatal(client, env):
     (env / "data").mkdir(exist_ok=True)
     (env / "data" / "presets.json").write_text("{not json")

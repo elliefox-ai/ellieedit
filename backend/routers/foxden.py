@@ -1651,9 +1651,23 @@ def _presets_path() -> Path:
     return data_dir() / PRESETS_FILE
 
 
+# Preset namespaces (2026-12-18): Generate presets and Mask presets
+# share this file/endpoint family but never mix — Mask gets its own
+# namespace key. Old files without mask_presets read as empty there;
+# the default namespace keeps the exact old shape and behavior.
+PRESET_NAMESPACES = {"generate": "presets", "mask": "mask_presets"}
+
+
+def _preset_key(namespace: str) -> str:
+    key = PRESET_NAMESPACES.get(namespace or "generate")
+    if key is None:
+        raise HTTPException(400, f"unknown preset namespace: {namespace}")
+    return key
+
+
 def _load_presets() -> dict:
     p = _presets_path()
-    empty = {"presets": {}, "last": None}
+    empty = {"presets": {}, "mask_presets": {}, "last": None}
     try:
         raw = json.loads(p.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -1667,6 +1681,8 @@ def _load_presets() -> dict:
     if not isinstance(raw, dict) or not isinstance(raw.get("presets"), dict):
         return empty
     return {"presets": raw["presets"],
+            "mask_presets": raw.get("mask_presets")
+                if isinstance(raw.get("mask_presets"), dict) else {},
             "last": raw.get("last") if isinstance(raw.get("last"), dict) else None}
 
 
@@ -1686,6 +1702,7 @@ def _check_state(state: dict) -> None:
 class PresetBody(BaseModel):
     name: str
     state: dict
+    namespace: str = "generate"
 
 
 class LastBody(BaseModel):
@@ -1693,11 +1710,12 @@ class LastBody(BaseModel):
 
 
 @router.get("/presets")
-def presets_list():
+def presets_list(namespace: str = "generate"):
+    key = _preset_key(namespace)
     d = _load_presets()
     return {"presets": [{"name": n, "ts": v.get("ts"), "state": v.get("state", {})}
-                        for n, v in sorted(d["presets"].items(), key=lambda kv: kv[0].lower())],
-            "last": d["last"]}
+                        for n, v in sorted(d[key].items(), key=lambda kv: kv[0].lower())],
+            "last": d["last"] if key == "presets" else None}
 
 
 @router.post("/presets")
@@ -1706,25 +1724,27 @@ def presets_save(body: PresetBody):
     if not name or len(name) > PRESET_NAME_MAX or name.startswith("_"):
         raise HTTPException(400, f"name must be 1-{PRESET_NAME_MAX} chars and not start with '_'")
     _check_state(body.state)
+    key = _preset_key(body.namespace)
     with _presets_lock:
         d = _load_presets()
-        if name not in d["presets"] and len(d["presets"]) >= PRESET_MAX:
+        if name not in d[key] and len(d[key]) >= PRESET_MAX:
             raise HTTPException(400, "too many presets")
-        existed = name in d["presets"]
-        d["presets"][name] = {"ts": int(time.time()), "state": body.state}
+        existed = name in d[key]
+        d[key][name] = {"ts": int(time.time()), "state": body.state}
         _save_presets(d)
-    return {"saved": name, "overwrote": existed, "count": len(d["presets"])}
+    return {"saved": name, "overwrote": existed, "count": len(d[key])}
 
 
 @router.delete("/presets/{name}")
-def presets_delete(name: str):
+def presets_delete(name: str, namespace: str = "generate"):
+    key = _preset_key(namespace)
     with _presets_lock:
         d = _load_presets()
-        if name not in d["presets"]:
+        if name not in d[key]:
             raise HTTPException(404, "no such preset")
-        del d["presets"][name]
+        del d[key][name]
         _save_presets(d)
-    return {"deleted": name, "count": len(d["presets"])}
+    return {"deleted": name, "count": len(d[key])}
 
 
 @router.put("/last")

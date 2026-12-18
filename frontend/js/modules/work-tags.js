@@ -128,6 +128,15 @@ export function itemRef(item) {
   return { path: item.path, bank: item.bank || null, root: item.root || null };
 }
 
+// Clear arm-then-confirm (2026-12-18): first click arms, second click
+// on the SAME item within the window clears; anything else re-arms.
+// No popup confirm — same safety shape as viewer delete.
+export const CLEAR_ARM_MS = 3000;
+export function clearArmAction(armed, key, now) {
+  return armed && armed.key === key && now - armed.at <= CLEAR_ARM_MS
+    ? 'clear' : 'arm';
+}
+
 // Next-in-queue: first queue row that is not one of the context's
 // current items (the just-finished item may still be listed if the
 // caller fetched before clearing).
@@ -671,7 +680,7 @@ export function renderQueuePanel(host, { onChanged } = {}) {
   // in long rows made a 515-deep queue unscannable.
   list.className = 'wt-queuegrid';
   list.style.cssText = 'display:grid;gap:10px;'
-    + 'grid-template-columns:repeat(auto-fill,minmax(150px,1fr));';
+    + 'grid-template-columns:repeat(auto-fill,minmax(190px,1fr));';
   wrap.append(head, chips, list);
   host.appendChild(wrap);
 
@@ -726,38 +735,109 @@ export function renderQueuePanel(host, { onChanged } = {}) {
       list.appendChild(empty);
       return;
     }
-    for (const item of data.items) {
-      const row = document.createElement('div');
-      row.className = 'wt-queueitem';
-      row.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;' +
-        'background:#1a1a2e;border:1px solid #2a2a44;border-radius:10px;padding:8px;';
+    // In-progress pin (preserved): live queue context, else the
+    // session snapshot's queue after a refresh. Pins first + badge.
+    let progKey = inProgressKey(getQueueContext());
+    if (!progKey) {
+      try {
+        const snap = await fetch('/api/foxden/session').then(r => r.ok ? r.json() : null);
+        progKey = inProgressKey(snap && snap.queue);
+      } catch { /* pin is best-effort */ }
+    }
+    const items = [...data.items].sort((a, b) =>
+      (itemKey(b) === progKey) - (itemKey(a) === progKey));
+    let openCard = null;   // one overlay open at a time
+    let armed = null;      // {key, at, btn, timer} clear arm state
+    const disarm = () => {
+      if (!armed) return;
+      clearTimeout(armed.timer);
+      armed.btn.textContent = '✕ Clear';
+      armed.btn.dataset.armed = '';
+      armed = null;
+    };
+    for (const item of items) {
+      // Thumbnail-only square card (2026-12-18): click reveals the
+      // overlay ON the thumbnail — filename, tags, Studio/FaceCycle/
+      // Info/Clear. Nothing else competes with the image.
+      const card = document.createElement('div');
+      card.className = 'wt-queueitem wt-queuecard';
+      const inProg = itemKey(item) === progKey;
+      card.style.cssText = 'position:relative;aspect-ratio:1;border-radius:10px;'
+        + 'overflow:hidden;background:#1a1a2e;cursor:pointer;'
+        + (inProg ? 'border:2px solid #4a8a5e;' : 'border:1px solid #2a2a44;');
       if (item.thumb_url && item.exists) {
         const im = document.createElement('img');
         im.src = item.thumb_url; im.alt = item.name; im.loading = 'lazy';
-        im.style.cssText = 'width:72px;height:54px;object-fit:cover;border-radius:6px;flex:none;';
-        row.appendChild(im);
+        im.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block;';
+        card.appendChild(im);
+      } else {
+        const miss = document.createElement('div');
+        miss.textContent = item.exists ? item.name : '⚠ missing file';
+        miss.style.cssText = 'padding:10px;font-size:12px;color:#c8a24a;word-break:break-all;';
+        card.appendChild(miss);
       }
-      const meta = document.createElement('div');
-      meta.style.cssText = 'min-width:0;';
+      if (inProg) {
+        const badge = document.createElement('div');
+        badge.className = 'wt-inprogress';
+        badge.textContent = '▶ in progress in Studio';
+        badge.style.cssText = 'position:absolute;top:6px;left:6px;z-index:2;'
+          + 'background:rgba(20,50,30,.88);border:1px solid #4a8a5e;color:#c8f0d4;'
+          + 'font-size:11px;border-radius:999px;padding:2px 8px;';
+        card.appendChild(badge);
+      }
+      const overlay = document.createElement('div');
+      overlay.className = 'wt-queueoverlay';
+      overlay.hidden = true;
+      overlay.style.cssText = 'position:absolute;inset:0;z-index:3;'
+        + 'background:rgba(10,10,22,.86);display:none;flex-direction:column;'
+        + 'gap:6px;padding:10px;overflow-y:auto;box-sizing:border-box;';
       const nm = document.createElement('div');
       nm.textContent = item.name + (item.exists ? '' : ' · missing file');
-      nm.style.cssText = 'font-size:13px;color:#e0e0f0;word-break:break-all;';
-      const where = document.createElement('div');
-      const rootLabel = item.root === 'gallery'
-        ? (item.bank_label || 'Gallery') : item.root;
-      where.textContent = `${rootLabel} · ${item.path}`;
+      nm.style.cssText = 'font-size:13px;font-weight:600;color:#fff;word-break:break-all;';
       const tagLine = document.createElement('div');
       tagLine.textContent = item.tags.map(t => `🏷 ${t}`).join('  ');
       tagLine.style.cssText = 'font-size:11px;color:#b8a8e0;word-break:break-all;';
-      where.style.cssText = 'font-size:11px;color:#8a8aaa;word-break:break-all;';
-      meta.append(nm, where, tagLine);
-      row.appendChild(meta);
+      overlay.append(nm, tagLine);
+      const info = document.createElement('div');
+      info.className = 'wt-queueinfo';
+      info.hidden = true;
+      const rootLabel = item.root === 'gallery'
+        ? (item.bank_label || 'Gallery') : item.root;
+      const when = item.mtime
+        ? new Date(item.mtime * 1000).toLocaleString() : 'unknown';
+      info.style.cssText = 'font-size:11px;color:#c8c8e8;line-height:1.6;word-break:break-all;';
+      const infoLines = [
+        `Location: ${rootLabel} · ${item.path}`,
+        `Modified: ${when}`,
+        `Status: ${item.exists ? 'present' : 'missing file'}`
+          + (item.writable ? ' · writable' : ' · read-only'),
+      ];
+      for (const line of infoLines) {
+        const d = document.createElement('div'); d.textContent = line;
+        info.appendChild(d);
+      }
+      if (item.root === 'gallery' || item.root === 'library') {
+        const link = document.createElement('button');
+        link.type = 'button'; link.className = 'ee-btn';
+        link.textContent = item.root === 'gallery'
+          ? '📁 Open in Gallery' : '📚 Open in Library';
+        link.style.cssText = 'min-height:44px;margin-top:4px;';
+        link.addEventListener('click', e => {
+          e.stopPropagation();
+          window.dispatchEvent(new CustomEvent('ellieedit:activate',
+            { detail: { name: item.root } }));
+          window.dispatchEvent(new CustomEvent(
+            item.root === 'gallery' ? 'ellieedit:gallery-open' : 'ellieedit:library-open',
+            { detail: { path: item.path, bank: item.bank || 'primary' } }));
+        });
+        info.appendChild(link);
+      }
       const mkBtn = (label, titleText, fn, disabled) => {
         const b = document.createElement('button');
         b.type = 'button'; b.className = 'ee-btn'; b.textContent = label;
         b.title = titleText; b.disabled = !!disabled;
-        b.style.cssText = 'min-height:48px;min-width:48px;flex:1;';
-        b.addEventListener('click', fn);
+        b.style.cssText = 'min-height:44px;flex:1 1 44%;';
+        b.addEventListener('click', e => { e.stopPropagation(); fn(b); });
         return b;
       };
       const acts = document.createElement('div');
@@ -769,8 +849,19 @@ export function renderQueuePanel(host, { onChanged } = {}) {
         mkBtn('→ FaceCycle', 'Open in FaceCycle with queue context',
           () => openQueueItem(item, { tag: selected, route: 'facecycle' }),
           !item.exists),
-        mkBtn('✕ Clear', `Remove from the ${selected} queue (manual clear)`,
-          async () => {
+        mkBtn('ℹ Info', 'Metadata and location link',
+          () => { info.hidden = !info.hidden; }),
+        mkBtn('✕ Clear', `Remove from the ${selected} queue — click twice to confirm`,
+          async (btn) => {
+            if (clearArmAction(armed, itemKey(item), Date.now()) === 'arm') {
+              disarm();
+              btn.textContent = 'Really clear? ✓';
+              btn.dataset.armed = '1';
+              armed = { key: itemKey(item), at: Date.now(), btn,
+                        timer: setTimeout(disarm, CLEAR_ARM_MS) };
+              return;
+            }
+            disarm();
             try {
               await clearQueueItem(selected, item);
               if (onChanged) onChanged(selected, item);
@@ -778,8 +869,19 @@ export function renderQueuePanel(host, { onChanged } = {}) {
             } catch (err) { alert(`clear failed: ${err.message}`); }
           }),
       );
-      row.appendChild(acts);
-      list.appendChild(row);
+      overlay.append(info, acts);
+      card.appendChild(overlay);
+      card.addEventListener('click', () => {
+        const opening = overlay.hidden;
+        if (openCard && openCard !== overlay) {
+          openCard.hidden = true; openCard.style.display = 'none';
+        }
+        disarm();
+        overlay.hidden = !opening;
+        overlay.style.display = opening ? 'flex' : 'none';
+        openCard = opening ? overlay : null;
+      });
+      list.appendChild(card);
     }
   }
 
@@ -1218,16 +1320,19 @@ export function createQueueSavePanel({ probe, report, onSave,
     gateNote.textContent = keep.length
       ? `Kept: ${keep.join(', ')} — Library/promote off until all resolve.`
       : '';
+    // No filename here: it lives in the Studio header chip only.
     headLabel.textContent = `🏷 ${ctx.tag} queue`
-      + (queueCount != null ? ` · ${queueCount} left` : '')
-      + ` — ${ctx.name || ctx.items[0].path}`;
+      + (queueCount != null ? ` · ${queueCount} left` : '');
     headLabel.title = headLabel.textContent;
     paintLayers();
   }
 
   // Generation: the dropdown closes while a run is in flight so it
-  // never covers the landing candidate; it stays closed after.
-  function setGenerating(running, landed) {
+  // never covers the landing candidate, and a landed candidate
+  // NEVER reopens it (2026-12-18: no Finish menu popup after
+  // generating — multi-round is the norm, finishing is explicit).
+  // There is deliberately no landed/expand parameter to pass.
+  function setGenerating(running) {
     if (running) closeMenu();
   }
 

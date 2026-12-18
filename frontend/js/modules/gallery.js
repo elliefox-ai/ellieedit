@@ -167,6 +167,10 @@ ${SIMILAR_CSS}
     .gal-cell.thumb-loading img { opacity: 0; }
     .gal-cell.thumb-loaded img { opacity: 1; transition: opacity 0.25s ease-in; }
     @keyframes gal-shimmer { to { background-position: -200% 0; } }
+    /* Folder listing minimize (2026-12-18): remembered; the header
+       📁 Folders toggle is the slim expand affordance. */
+    .gal-folders-min .gal-cell.folder { display: none !important; }
+    .gal-folders-min .gal-folders { display: none !important; }
     /* Folder cards (2026-10-09e): descend into subfolders */
     .gal-cell.folder { display: flex; flex-direction: column; align-items: center;
       justify-content: center; gap: 4px; background: #20203a; border-color: #3a3a5c; }
@@ -349,6 +353,7 @@ ${SIMILAR_CSS}
     <div class="gal-row gal-row1">
     <h1>Gallery <span class="subtitle">— generated images</span></h1>
     <button class="ee-btn gal-btn" data-act="toggle-controls" title="Show or hide the gallery controls">☰ Controls</button>
+    <button class="ee-btn gal-btn" data-act="toggle-folders" title="Minimize or show the folder listing">📁 Folders ▾</button>
     <button class="ee-btn gal-btn" data-act="toggle-queues" title="Work queues — every tagged image across all folders and banks; open one in Studio or FaceCycle">🏷 Queues <span class="prov-badge" data-id="queue-count" hidden></span></button>
     <div class="gal-crumbs" data-id="crumbs"></div>
     <div class="gal-bookmarks" data-id="bookmarks"></div>
@@ -652,6 +657,15 @@ export class Gallery {
     act('refresh').addEventListener('click', () => this.cheapRefresh());
     act('dupe-review').addEventListener('click', () => this.queueDupeReview());
     act('toggle-queues').addEventListener('click', () => this.toggleQueues());
+    // Folder listing minimize (2026-12-18), remembered across reloads.
+    this._foldersMin = false;
+    try { this._foldersMin = localStorage.getItem('ellieedit.gallery.foldersMin') === '1'; } catch {}
+    this.applyFoldersMin();
+    act('toggle-folders').addEventListener('click', () => {
+      this._foldersMin = !this._foldersMin;
+      try { localStorage.setItem('ellieedit.gallery.foldersMin', this._foldersMin ? '1' : '0'); } catch {}
+      this.applyFoldersMin();
+    });
     act('to-puppet-multi').addEventListener('click', () => this.launchPuppetMulti());
     act('move-multi').addEventListener('click', () => this.openMoveSheet());
     act('move-cancel').addEventListener('click', () => { this.el.moveSheet.hidden = true; });
@@ -2018,6 +2032,12 @@ export class Gallery {
   // .gal-folders above the grid; desktop keeps them as the grid's first
   // cells (layout unchanged). Called after every folder insert and on
   // breakpoint flips so a rotated/resized window stays consistent.
+  applyFoldersMin() {
+    this.panel.classList.toggle('gal-folders-min', !!this._foldersMin);
+    const b = this.panel.querySelector('[data-act="toggle-folders"]');
+    if (b) b.textContent = this._foldersMin ? '📁 Folders ▸' : '📁 Folders ▾';
+  }
+
   syncFolderStrip() {
     if (!this.el.folders) return;
     const mobile = window.matchMedia('(max-width: 900px)').matches;

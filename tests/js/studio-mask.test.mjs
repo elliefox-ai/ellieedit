@@ -2,7 +2,8 @@
 // when a re-apply is allowed — parity with Update's size-must-match rule.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { captureLast, lastMaskNote, planReapply } from '../../frontend/js/modules/studio-mask.js';
+import { captureLast, lastMaskNote, planReapply, maskAlpha, MASK_ALPHA_FULL, MASK_ALPHA_SOFT } from '../../frontend/js/modules/studio-mask.js';
+import { readFileSync } from 'node:fs';
 
 test('captureLast keeps only a painted mask with real dimensions and data', () => {
   assert.deepEqual(captureLast(10, 640, 480, 'data:image/png;base64,AA'),
@@ -29,4 +30,16 @@ test('planReapply: nothing kept / no canvas / size mismatch / ok', () => {
 test('lastMaskNote names the size, or says there is none yet', () => {
   assert.match(lastMaskNote({ width: 800, height: 600 }), /800×600/);
   assert.match(lastMaskNote(null), /No previous mask/);
+});
+
+test('mask opacity: soft on Generate, full on Paint / begin draw (2026-12-18)', () => {
+  assert.equal(maskAlpha(false), MASK_ALPHA_FULL);
+  assert.equal(maskAlpha(true), MASK_ALPHA_SOFT);
+  assert.ok(MASK_ALPHA_SOFT < MASK_ALPHA_FULL / 2, 'soft is clearly softer');
+  const studio = readFileSync(new URL('../../frontend/js/modules/studio.js', import.meta.url), 'utf8');
+  assert.match(studio, /src\.data\[i\] \* maskAlpha\(maskSoft\)/);
+  assert.match(studio, /async function generate\(\) \{\s*setMaskSoft\(true\);/);
+  assert.match(studio, /async function runMask\(\) \{\s*setMaskSoft\(true\);/);
+  assert.match(studio, /mask-paint'\]\.addEventListener\('click', \(\) => \{ maskMode = 'paint'; setMaskSoft\(false\); \}\)/);
+  assert.match(studio, /setMaskSoft\(false\);   \/\/ begin draw/);
 });

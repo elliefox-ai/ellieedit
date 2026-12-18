@@ -51,6 +51,7 @@ ${SIMILAR_CSS}
     }
     .lib-header h1 { font-size: 17px; font-weight: 600; color: #e0e0f0; }
     .lib-status { font-size: 11px; color: #6c6c8e; flex: 1; }
+    .lib-tags-min .lib-tags { display: none !important; }
     .lib-tags { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 16px;
       background: #12121f; border-bottom: 1px solid #2a2a44; }
     .lib-tag {
@@ -251,6 +252,7 @@ ${SIMILAR_CSS}
     <div class="lib-header">
       <h1>Library <span style="color:#6c6c8e;font-weight:400;font-size:12px">promoted · moved, never copied</span></h1>
       <div class="lib-status" id="lib-status"></div>
+      <button class="ee-btn" id="lib-toggle-tags" title="Minimize or show the tag/folder listing">🏷 Tags ▾</button>
     </div>
     <div class="lib-tags" id="lib-tags"></div>
     <div class="lib-filters" id="lib-filters">
@@ -484,6 +486,20 @@ class LibraryView {
     this.loadSets();
     this.loadPending();
     this.el.refresh.addEventListener('click', () => this.cheapRefresh());
+    // Tag/folder listing minimize (2026-12-18), remembered.
+    this._tagsMin = false;
+    try { this._tagsMin = localStorage.getItem('ellieedit.library.tagsMin') === '1'; } catch {}
+    this.applyTagsMin();
+    panel.querySelector('#lib-toggle-tags').addEventListener('click', () => {
+      this._tagsMin = !this._tagsMin;
+      try { localStorage.setItem('ellieedit.library.tagsMin', this._tagsMin ? '1' : '0'); } catch {}
+      this.applyTagsMin();
+    });
+    // Queue Info link (2026-12-18): open a library item by path.
+    window.addEventListener('ellieedit:library-open', e => {
+      const d = e.detail || {};
+      if (d.path) this.openProvenanceResult({ bank: 'library', path: d.path });
+    });
     // Keep-alive (2026-10-30, Gallery parity): switching tabs must
     // NOT reload the Library. Inactive panels are display:none,
     // which resets the grid's scroll to 0, so the anchor captured
@@ -511,6 +527,12 @@ class LibraryView {
                                       removed: d.removed || [] });
     });
     this.bindViewer();
+  }
+
+  applyTagsMin() {
+    this.panel.classList.toggle('lib-tags-min', !!this._tagsMin);
+    const b = this.panel.querySelector('#lib-toggle-tags');
+    if (b) b.textContent = this._tagsMin ? '🏷 Tags ▸' : '🏷 Tags ▾';
   }
 
   fileUrl(path) { return `/api/library/file?path=${encodeURIComponent(path)}`; }

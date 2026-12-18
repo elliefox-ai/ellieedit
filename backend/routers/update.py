@@ -687,6 +687,11 @@ def run_async(body: RunBody):
 # or per-chunk files anywhere.
 # ---------------------------------------------------------------------------
 
+class InpaintLoraSpec(BaseModel):
+    name: str
+    strength_model: float = 1.0
+
+
 class InpaintBody(BaseModel):
     path: str
     prompt: str = ""
@@ -704,6 +709,9 @@ class InpaintBody(BaseModel):
     # under the mask, finer detail. Result composites back at the exact
     # crop rect.
     detail_crop: bool = False
+    # Shared Studio LoRA stack (2026-12-18): the same pins Generate
+    # sends, chained into the mask graph by comfy.apply_loras.
+    loras: list[InpaintLoraSpec] = []
 
 
 def _decode_mask(mask_b64: str) -> bytes:
@@ -838,7 +846,26 @@ def _paste_back(render_png: bytes, full_png: bytes, rect, mask_png: bytes) -> by
     return buf.getvalue()
 
 
+def _validate_inpaint_loras(loras) -> list[dict]:
+    # Same fence as foxden/generate: at most 8, strength ±5, known
+    # names only when the LoRA dir is readable.
+    if len(loras) > 8:
+        raise HTTPException(400, "at most 8 LoRAs")
+    from .foxden import scan_loras
+    avail = set(scan_loras())
+    out = []
+    for lo in loras:
+        if not -5.0 <= lo.strength_model <= 5.0:
+            raise HTTPException(400, f"strength out of range: {lo.name}")
+        if avail and lo.name not in avail:
+            raise HTTPException(400, f"unknown LoRA: {lo.name}")
+        out.append({"name": lo.name,
+                    "strength_model": float(lo.strength_model)})
+    return out
+
+
 def _execute_inpaint(body: InpaintBody) -> dict:
+    loras = _validate_inpaint_loras(body.loras)
     src = resolve_source(body.path)
     # EXIF orientation applied once, upstream of mask sizing (which
     # also transposes) and the Comfy upload, so all three agree.
@@ -862,11 +889,13 @@ def _execute_inpaint(body: InpaintBody) -> dict:
             crop_rect = None
     seed = random.getrandbits(48) if (body.random or body.seed is None) else int(body.seed)
     denoise = clamp_inpaint_denoise(body.denoise)
+    # Empty stack keeps the pre-LoRA engine call shape exactly.
+    lora_kw = {"loras": loras} if loras else {}
     try:
         if body.workflow == "klein_9b_v2":
             png = _comfy.comfy_inpaint_klein_9b_v2(
                 base64.b64encode(src_png).decode(), mask_b64,
-                body.prompt or "", denoise=denoise, seed=seed)
+                body.prompt or "", denoise=denoise, seed=seed, **lora_kw)
             wf_id = "klein_9b_v2"
         elif body.workflow == "krea2-ref":
             # Krea2 repaint engine (2026-12-18): the FaceCycle Repaint
@@ -876,12 +905,12 @@ def _execute_inpaint(body: InpaintBody) -> dict:
             # 0.45 default reads higher on Krea — FaceCycle ships 0.5.
             png = _comfy.comfy_repaint(
                 base64.b64encode(src_png).decode(), mask_b64,
-                body.prompt or "", denoise=denoise, seed=seed)
+                body.prompt or "", denoise=denoise, seed=seed, **lora_kw)
             wf_id = "krea2-ref"
         else:   # 'klein-4b' (default) and legacy 'klein'
             png = _comfy.comfy_inpaint_klein(
                 base64.b64encode(src_png).decode(), mask_b64,
-                body.prompt or "", denoise=denoise, seed=seed)
+                body.prompt or "", denoise=denoise, seed=seed, **lora_kw)
             wf_id = "klein-4b"
     except Exception as e:
         log.error("[update inpaint] ERROR: %s", e)
@@ -899,7 +928,7 @@ def _execute_inpaint(body: InpaintBody) -> dict:
         _record_embedded(
             _gallery_mod.GALLERY_ROOT / render_path, render_path, "update",
             prompt=body.prompt, workflow="masked-inpaint", seed=seed,
-            denoise=denoise, parent_image=body.path,
+            denoise=denoise, parent_image=body.path, loras=loras,
             extra={"mask_engine": wf_id, "detail_crop": bool(crop_rect)})
     return {"ok": True, "seed": seed, "denoise": denoise,
             "workflow": wf_id,

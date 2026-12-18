@@ -65,10 +65,16 @@ test('canvas mode contents: loop only, pinned actions, slim strip, drawer overla
   // Prompt drawer: fixed overlay in canvas, slides, never resizes image.
   assert.match(mq, /\.st-root\.st-mode-canvas:not\(\.st-immersive\) \.st-promptdrawer \{/);
   assert.match(mq, /visibility: hidden; transform: translateY\(calc\(100% \+ 84px\)\)/);
-  assert.match(mq, /\.st-promptdrawer\.open \{\s+visibility: visible; transform: translateY\(0\); \}/);
-  // Thumb Generate in canvas; hidden over the controls menu.
-  assert.match(mq, /\.st-genfab \{ display: grid; \}/);
+  assert.match(mq, /\.st-promptdrawer\.open \{\s+visibility: visible; transform: translateY\(0\); pointer-events: auto; \}/);
+  // Generate hitbox (2026-12-18): no floating fab over the pinned
+  // Generate in canvas mode — immersive only.
+  assert.doesNotMatch(mq, /^\s*\.st-genfab \{ display: grid; \}/m);
+  assert.doesNotMatch(mq, /bottom: calc\(76px/);
+  assert.match(studio, /\.st-root\.st-immersive \.st-genfab \{ display: grid; \}/);
   assert.match(mq, /\.st-root\.st-mode-controls:not\(\.st-immersive\) \.st-genfab \{ display: none; \}/);
+  // Invisible layers never intercept: closed sheet, toasts, drawer.
+  assert.match(studio, /\.st-loraoverlay\.open \{ transform: translateY\(0\); pointer-events: auto; \}/);
+  assert.match(studio, /pointer-events: none; \}\s*\.st-toast\.show/);
 });
 
 test('controls mode contents: full menu scroll, stage hidden, save panel pinned', () => {
@@ -112,8 +118,8 @@ test('candidates drawer: header always, slots collapse, state remembered/shared'
   // reachable collapsed and expanded alike).
   assert.match(studio, /data-id="cand-toggle" class="st-candtoggle" aria-expanded="false"/);
   assert.match(studio, /data-id="cand-minis"/);
-  assert.match(studio, /\.st-strip\.st-cand-collapsed \.st-cands \{ display: none; \}/);
-  assert.match(studio, /\.st-strip:not\(\.st-cand-collapsed\) \.st-candminis \{ display: none; \}/);
+  assert.match(studio, /\.st-strip\.st-cand-collapsed \.st-cands,\s*\n\s*\.st-strip\.st-cand-collapsed \.st-histstrip \{ display: none; \}/);
+  assert.match(studio, /\.st-strip:not\(\.st-cand-collapsed\) \.st-candminis,\s*\n\s*\.st-strip\.st-tab-history \.st-candminis \{ display: none; \}/);
   // Remembered explicit choice; run arrival expands only without one.
   assert.match(studio, /ellieedit\.studio\.candidatesDrawer/);
   assert.match(studio, /candDrawerOpen\(candDrawerStored, 0\)/);
