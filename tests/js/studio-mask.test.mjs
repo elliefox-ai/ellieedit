@@ -2,7 +2,7 @@
 // when a re-apply is allowed — parity with Update's size-must-match rule.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { captureLast, lastMaskNote, planReapply, maskAlpha, MASK_ALPHA_FULL, MASK_ALPHA_SOFT } from '../../frontend/js/modules/studio-mask.js';
+import { captureLast, lastMaskNote, planReapply, maskAlpha, maskRestoreOnStroke, MASK_ALPHA_FULL, MASK_ALPHA_SOFT } from '../../frontend/js/modules/studio-mask.js';
 import { readFileSync } from 'node:fs';
 
 test('captureLast keeps only a painted mask with real dimensions and data', () => {
@@ -32,14 +32,28 @@ test('lastMaskNote names the size, or says there is none yet', () => {
   assert.match(lastMaskNote(null), /No previous mask/);
 });
 
-test('mask opacity: soft on Generate, full on Paint / begin draw (2026-12-18)', () => {
+test('mask opacity: soft on Generate, restore on stroke only (2026-12-19)', () => {
   assert.equal(maskAlpha(false), MASK_ALPHA_FULL);
   assert.equal(maskAlpha(true), MASK_ALPHA_SOFT);
   assert.ok(MASK_ALPHA_SOFT < MASK_ALPHA_FULL / 2, 'soft is clearly softer');
+  // A proven stroke restores: one-pointer move while masking, or the
+  // lift of a tap-stroke. Pinch (2 pointers / masking cancelled),
+  // pan-drag (not masking), pointerdown, and Paint click never do.
+  assert.equal(maskRestoreOnStroke({ phase: 'move', pointers: 1, masking: true }), true);
+  assert.equal(maskRestoreOnStroke({ phase: 'up', pointers: 1, masking: true }), true);
+  assert.equal(maskRestoreOnStroke({ phase: 'down', pointers: 1, masking: true }), false);
+  assert.equal(maskRestoreOnStroke({ phase: 'move', pointers: 2, masking: true }), false);
+  assert.equal(maskRestoreOnStroke({ phase: 'up', pointers: 2, masking: false }), false);
+  assert.equal(maskRestoreOnStroke({ phase: 'move', pointers: 1, masking: false }), false);
+  assert.equal(maskRestoreOnStroke({ phase: 'up', pointers: 1, masking: false }), false);
   const studio = readFileSync(new URL('../../frontend/js/modules/studio.js', import.meta.url), 'utf8');
   assert.match(studio, /src\.data\[i\] \* maskAlpha\(maskSoft\)/);
   assert.match(studio, /async function generate\(\) \{\s*setMaskSoft\(true\);/);
   assert.match(studio, /async function runMask\(\) \{\s*setMaskSoft\(true\);/);
-  assert.match(studio, /mask-paint'\]\.addEventListener\('click', \(\) => \{ maskMode = 'paint'; setMaskSoft\(false\); \}\)/);
-  assert.match(studio, /setMaskSoft\(false\);   \/\/ begin draw/);
+  // Paint click alone no longer restores (supersedes 2026-12-18), and
+  // pointerdown does not either — only the two stroke proofs above.
+  assert.match(studio, /mask-paint'\]\.addEventListener\('click', \(\) => \{ maskMode = 'paint'; \}\)/);
+  assert.doesNotMatch(studio, /begin draw = fuller strength/);
+  assert.equal((studio.match(/setMaskSoft\(false\)/g) || []).length, 2,
+    'exactly two restore sites: stroke move + tap-stroke lift');
 });

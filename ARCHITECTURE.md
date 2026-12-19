@@ -63,17 +63,33 @@ byte-stable contracts:
   reader exists for this ledger (verified — dupe_calibrate reads no
   tags); any future reader must fold merge-default `set` entries
   honestly, latest-entry-wins.
-- Work-tag NAMES registry (2026-12-16 work queues): a second append-only
-  JSONL, `data/work-tag-names.jsonl` (env `ELLIEEDIT_WORK_TAG_REGISTRY`,
+- Work-tag NAMES registry (2026-12-16 work queues; rename
+  2026-12-19): a second append-only JSONL,
+  `data/work-tag-names.jsonl` (env `ELLIEEDIT_WORK_TAG_REGISTRY`,
   default beside the assignments ledger), entries `{ts, event:"add",
-  name}` only. The effective named set is config seeds
+  name}` and `{ts, event:"rename", from, to, merge}`. THIS IS A
+  LEDGER-SHAPE CHANGE: the rename event is new, and every reader of
+  the assignments ledger must fold tag names through the sequential
+  rename events (append order, case-insensitive `from` match —
+  chains and rename-back land correctly) or it resurrects
+  renamed-away names. `media_io.tags` folds on read and
+  canonicalizes on write; assignment entries are never rewritten.
+  The effective named set is config seeds
   (`ELLIEEDIT_WORK_TAG_NAMES`/defaults) + registry adds in creation
-  order + names already in use in the assignments ledger — existing
-  assignments need no migration and survive seed-config changes.
-  Names are human-entered only, validated (≤40 chars, label charset),
-  case-insensitively de-duplicated (typing `facecycle` returns the
-  existing `FaceCycle`, never forks the queue). Rename/delete are
-  deferred, not implemented. A queue is one tag folded server-side
+  order + names already in use in the assignments ledger, each
+  folded through renames (a renamed tag keeps its position) —
+  existing assignments need no migration and survive seed-config
+  changes. Names are human-entered only, validated (≤40 chars,
+  label charset), case-insensitively de-duplicated (typing
+  `facecycle` returns the existing `FaceCycle`, never forks the
+  queue). Rename semantics: assignments follow via the fold;
+  renaming onto an existing tag is a MERGE (queues union) and
+  requires explicit `merge:true` (409 without; Settings arms then
+  confirms); case-only renames allowed; a renamed-away name stays
+  a reserved alias — adding it returns the current canonical tag,
+  renaming a different tag onto it is refused, renaming the same
+  tag back is allowed. Delete remains deferred, not implemented.
+  A queue is one tag folded server-side
   over ALL roots/banks (`media_io.tags.all_tagged`: latest-wins per
   key, repoints followed forward, same-destination keys unioned);
   queue completion (`/api/worktags/queue/complete`) runs its
@@ -365,3 +381,91 @@ gather/gallery member.
   click arms "Really clear? ✓", second within 3s clears, timeout
   or card click disarms) — no popup. In-progress pin preserved
   (live context or session snapshot, pins first + badge).
+
+## Batch A 2026-12-19
+
+- Mask opacity restore is a stroke act only: Generate / Run mask
+  edit soften the tint; it returns to full only on a proven stroke
+  (one-pointer move while masking, or the lift of a tap-stroke that
+  never became a pinch — `maskRestoreOnStroke` in studio-mask.js).
+  Pointerdown alone, pinch zoom, pan-drag, and a Paint-button click
+  alone never restore. The stroke rule deliberately supersedes the
+  2026-12-18 Paint-click restore.
+- Generate hitbox, prompt-focus (2026-12-19): with a prompt box
+  focused, the first tap on Generate was spent blurring /
+  dismissing the keyboard and the dvh rail + drawer shifted under
+  it, so the click never synthesized on the button — a click
+  elsewhere (blur) had to come first. Both Generate surfaces
+  (rail runbtn, immersive genfab) now blur-and-fire in one motion
+  via `wireRunButton`: pointer capture at pointerdown, prompt
+  blurred by us, fire on pointerup inside the button, trailing
+  click suppressed (no double-fire). Unfocused and keyboard
+  activation keep the plain click path.
+- Multi-reference workflows (caps refs ≥ 2): Reference 2 is
+  optional by default — no second input bypasses silently, no
+  warning, no refusal; the backend rewires past the second
+  ReferenceLatent hop and Reference 1 (the working image, still
+  required) drives a single-reference render. The frontend guard
+  that contradicted the 2026-12-04 backend rule is gone.
+- Work-tag "last" indicator: yellow highlight (1px border colour
+  + inset ring) on the picker button, no text change — the old
+  ' · last' suffix resized the button and jumped the row.
+- Tagging is optimistic: picker toggle/create and quick-tag
+  (T / grid 🏷, Gallery + Library) render instantly — cache, toast
+  and sticky advance included — the server write resolves async,
+  and a failure rolls back only that toggle (`rollbackToggle`,
+  never clobbering a later tap) with a visible error. Quick-tag
+  no longer pre-reads on a cache miss; merge-on-write is the
+  backstop. The picker's open-time fresh read never overwrites a
+  tap that landed before it answered.
+- Quick tagging (T / grid 🏷 / repeat button) applies the last
+  added tag SET, not a single tag: one picker session's adds
+  accumulate into the set (removing a just-added tag shrinks it;
+  an emptied set restores the prior one; a new sheet starts a new
+  set), stored as `ellieedit.worktag.lastSet` with the legacy
+  single-tag key as fallback/tail. Partially-carried applies the
+  missing tags only; applying never changes the set. Every set
+  member carries the yellow highlight in the picker.
+- Settings gear (2026-12-19): fixed top-right in the shell (the
+  tabbar scrolls on phone; build marker + working chip shift left
+  of it). Panel v1 is tag management only — list with queue
+  counts, rename with merge arm-then-confirm. No general prefs.
+  A rename remaps local last-set + live queue context and
+  broadcasts `ellieedit:worktags-renamed` so Gallery/Library drop
+  stale name/tag caches.
+
+## Batch B 2026-12-19
+
+- Queue mode is a fullscreen takeover: `.gal-queuedrawer` fixed
+  inset 0, internal scroll only (overscroll contained) — the grid
+  never scrolls beneath it. ✕ Close / Escape returns to Gallery.
+- Send 2 to Studio fills working image (reference 1) + Reference 2
+  and switches to the nearest two-input workflow
+  (`pickTwoInputWorkflow`, studio-state.js): keep current if
+  refs ≥ 2, else same family+model other mode, same family other
+  models, then other families in workflow config order; unavailable
+  workflows never chosen. No candidate = honest refusal in Studio
+  and Gallery (selection stays, Studio not activated) — the second
+  image is never silently dropped.
+
+## Workflow tab vault (2026-12-19)
+
+- New **Workflow** tab (order 45, after Library — deliberately not a
+  Library section: the image is still being worked on, the point is
+  rescuing its workflow before anything happens to it). Save action
+  🧩 Save workflow in Gallery viewer, Library lightbox, and Studio
+  header (canvas image: previewed candidate, else viewed stack
+  entry, else working image), one shared helper
+  (`workflow-save.js`).
+- Backend `routers/workflow_vault.py` (`/api/workflow-vault`):
+  verifies embedded Comfy data parses valid — UI `workflow` chunk
+  preferred (nodes with id+type), else API `prompt` graph
+  (class_type+inputs) — absent/invalid/oversized rejected 422
+  honestly, nothing guessed. Stores the PAIR under
+  `data/workflow-vault/<id>/` (env `ELLIEEDIT_WORKFLOW_VAULT`):
+  image copy + workflow.json + meta.json (name/date/source
+  root+path/kind/node count/hash). Dedupe by canonical workflow
+  hash: re-saving returns the existing entry. Sources jailed per
+  root (gallery bank / library / studio resolve_source). Cards:
+  thumb, name/date/source, Export JSON download, Open image,
+  arm-then-confirm delete. No ledger involvement.

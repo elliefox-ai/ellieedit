@@ -474,7 +474,7 @@ assert.equal(byClass(panel, 'st-refswap').length, 0, 'no swap control');
 q('seg-scale').dispatch('click', { target: { closest: () => ({ dataset: { s: 'resize' } }) } });
 assert.match(jobbar.innerHTML, /scale: resize/, 'Scale toggle responded');
 
-// ── the guards: a two-reference run needs both references ─────────────────
+// ── the guard: Reference 1 required; Reference 2 optional (2026-12-19) ───
 q('prompt').value = 'a fox wearing a bright red scarf';
 q('genfab').dispatch('click');
 await sleep(40);                      // the guards are synchronous; this only lets an unexpected request out
@@ -485,10 +485,15 @@ const { studioState } = await import('../../frontend/js/modules/studio-state.js'
 studioState().set('studio/ref1.png', 'test', { name: 'ref1.png' });
 assert.ok(await waitFor(() => byClass(q('cands'), 'st-src').some(e => e._classes.has('has'))),
   'working image set and shown in the source slot');
+// No second input bypasses silently: the run goes out single-reference,
+// no warning, no input_image2 on the wire.
 q('genfab').dispatch('click');
-await sleep(40);
-assert.match(jobbar.innerHTML, /needs Reference 2/, 'no Reference 2 -> refused');
-assert.equal(generates.length, 0, 'nothing was sent');
+assert.ok(await waitFor(() => generates.length >= 1 && /done —/.test(jobbar.innerHTML)),
+  'no Reference 2 -> single-reference run, not a refusal');
+assert.equal(generates.length, 1);
+assert.equal(generates[0].input_image, 'ref1.png');
+assert.ok(!('input_image2' in generates[0]), 'no second input sent');
+assert.doesNotMatch(jobbar.innerHTML, /Reference 2/, 'no warning about the missing slot');
 
 // Reference 2 upload: the slot's ＋ opens its own picker; the picked file
 // lands in the slot (never the working-image store)
@@ -505,10 +510,10 @@ assert.equal(studioState().get().path, 'studio/ref1.png', 'picking Reference 2 n
 
 // ── Generate: what the backend receives ───────────────────────────────────
 q('genfab').dispatch('click');
-assert.ok(await waitFor(() => generates.length >= 1), 'a generate request went out');
+assert.ok(await waitFor(() => generates.length >= 2), 'a generate request went out');
 assert.ok(await waitFor(() => /done —/.test(jobbar.innerHTML)), `run finished (job bar: ${jobbar.innerHTML.slice(0, 200)}`);
-assert.equal(generates.length, 1, 'one generate request');
-const body = generates[0];
+assert.equal(generates.length, 2, 'one more generate request');
+const body = generates[1];
 assert.equal(body.workflow, 'klein_9b_v2');
 assert.equal(body.prompt, 'a fox wearing a bright red scarf');
 assert.equal(body.scale_mode, 'resize');
@@ -523,17 +528,43 @@ assert.ok(uploads.every(u => u.overwrite === 'true'), 'overwrite sent, as for th
 
 // the next run reuses both prepared inputs (no re-upload)
 q('genfab').dispatch('click');
-assert.ok(await waitFor(() => generates.length >= 2 && /done —/.test(jobbar.innerHTML)), 'second run finished');
+assert.ok(await waitFor(() => generates.length >= 3 && /done —/.test(jobbar.innerHTML)), 'second two-reference run finished');
 assert.equal(uploads.length, 2, 'prepared inputs cached per image');
-assert.equal(generates[1].input_image2, 'ee_ref2_style_ref.png');
+assert.equal(generates[2].input_image2, 'ee_ref2_style_ref.png');
 
-// clearing Reference 2 stops the run again
+// ── blur-and-fire (2026-12-19): prompt focused, ONE press on Generate
+// fires exactly once — pointerdown blurs + captures, pointerup fires,
+// the trailing click is suppressed (no double run).
+{
+  let blurred = false;
+  q('prompt').blur = () => { blurred = true; document.activeElement = null; };
+  document.activeElement = q('prompt');
+  q('runbtn').dispatch('pointerdown', { pointerId: 7, clientX: 10, clientY: 10 });
+  assert.equal(blurred, true, 'pointerdown blurred the prompt itself');
+  q('runbtn').dispatch('pointerup', { pointerId: 7, clientX: 10, clientY: 10 });
+  q('runbtn').dispatch('click');   // trailing click: must be suppressed
+  assert.ok(await waitFor(() => generates.length >= 4 && /done —/.test(jobbar.innerHTML)),
+    'one press, one run');
+  await sleep(40);
+  assert.equal(generates.length, 4, 'trailing click did not double-fire');
+  // Drag off the button before release: no fire, click still suppressed.
+  document.activeElement = q('prompt');
+  q('runbtn').dispatch('pointerdown', { pointerId: 8, clientX: 10, clientY: 10 });
+  q('runbtn').dispatch('pointerup', { pointerId: 8, clientX: 5000, clientY: 10 });
+  q('runbtn').dispatch('click');
+  await sleep(40);
+  assert.equal(generates.length, 4, 'drag-off release never fires');
+  document.activeElement = null;
+}
+
+// clearing Reference 2 returns to the silent single-reference bypass
 byClass(slot(), 'st-src-x')[0].dispatch('click');
 assert.ok(!slot()._classes.has('has'));
 q('genfab').dispatch('click');
-await sleep(40);
-assert.match(jobbar.innerHTML, /needs Reference 2/);
-assert.equal(generates.length, 2, 'nothing was sent');
+assert.ok(await waitFor(() => generates.length >= 5 && /done —/.test(jobbar.innerHTML)),
+  'cleared Reference 2 -> single-reference run again');
+assert.ok(!('input_image2' in generates[4]), 'no second input after clearing');
+assert.doesNotMatch(jobbar.innerHTML, /needs Reference 2/);
 
 // ── back on 9B: both controls disappear again ─────────────────────────────
 clickModel('9b');
@@ -542,4 +573,4 @@ assert.equal(byClass(q('cands'), 'st-ref2').length, 0);
 
 assert.deepEqual(reported.filter(e => /modules\/studio\.js/.test(e)), [], 'no studio.js error during the run');
 console.log('PASS studio-caps (Studio mounts; capability controls follow the composed workflow; '
-  + 'guards + two-reference request)');
+  + 'guard + optional-Reference-2 requests)');

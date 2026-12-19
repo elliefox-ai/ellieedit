@@ -126,7 +126,8 @@ test('setTags: propagates write failure', async () => {
 
 // ── work queues (2026-12-16): sticky, toggle, context, completion ──────
 
-import { normalizeTagName, togglePlan, stickyPlan, getLastTag, setLastTag,
+import { normalizeTagName, togglePlan, stickyPlan, quickTagPlan, rollbackToggle,
+         getLastTag, setLastTag, getLastTagSet, setLastTagSet,
          queueContextApplies, planQueueCompletion, nextQueueItem,
          itemKey } from '../../frontend/js/modules/work-tags.js';
 
@@ -154,6 +155,41 @@ test('stickyPlan: last tag applies, already is a no-op, sticky advances', () => 
     { action: 'apply', tag: 'Faces', advance: true });
   assert.deepEqual(stickyPlan({ lastTag: 'Faces', current: ['Faces'], sticky: true }),
     { action: 'already', tag: 'Faces', advance: true });
+});
+
+test('rollbackToggle undoes only the failed toggle, never a later tap', () => {
+  assert.deepEqual(rollbackToggle(['Faces', 'Fix Hands'], 'Faces', 'add'), ['Fix Hands']);
+  assert.deepEqual(rollbackToggle(['Fix Hands'], 'Faces', 'remove'), ['Fix Hands', 'Faces']);
+  // Later tap already reversed the optimistic add: failure is a no-op.
+  assert.deepEqual(rollbackToggle(['Fix Hands'], 'Faces', 'add'), ['Fix Hands']);
+  // Later tap re-added after an optimistic remove: failure is a no-op.
+  assert.deepEqual(rollbackToggle(['Faces'], 'Faces', 'remove'), ['Faces']);
+});
+
+test('quickTagPlan: last added SET applies, partial adds missing only', () => {
+  assert.deepEqual(quickTagPlan({ lastTags: [], current: [], sticky: true }),
+    { action: 'none', tags: [], missing: [], advance: false });
+  assert.deepEqual(quickTagPlan({ lastTags: ['Faces', 'Fix Hands'], current: [], sticky: true }),
+    { action: 'apply', tags: ['Faces', 'Fix Hands'],
+      missing: ['Faces', 'Fix Hands'], advance: true });
+  assert.deepEqual(quickTagPlan({ lastTags: ['Faces', 'Fix Hands'], current: ['Faces'], sticky: false }),
+    { action: 'apply', tags: ['Faces', 'Fix Hands'], missing: ['Fix Hands'], advance: false });
+  assert.equal(quickTagPlan({ lastTags: ['Faces'], current: ['Faces'], sticky: true }).action,
+    'already');
+});
+
+test('last tag set persists; legacy single tag reads as a set of one', () => {
+  const m = new Map();
+  const storage = { getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, v),
+                    removeItem: k => m.delete(k) };
+  assert.deepEqual(getLastTagSet(storage), []);
+  setLastTag('Faces', storage);               // pre-set storage shape
+  assert.deepEqual(getLastTagSet(storage), ['Faces']);
+  setLastTagSet(['Faces', 'Fix Hands', 'Faces'], storage);
+  assert.deepEqual(getLastTagSet(storage), ['Faces', 'Fix Hands']);
+  assert.equal(getLastTag(storage), 'Fix Hands', 'single-tag key tracks the set tail');
+  setLastTagSet([], storage);
+  assert.deepEqual(getLastTagSet(storage), []);
 });
 
 test('last tag persists through injected storage', () => {
@@ -220,6 +256,47 @@ test('sleeve gone: no permanent chip row in Gallery/Library', () => {
   assert.doesNotMatch(src('library.js'), /lib-worktag-bar|createTagFilterRow/);
   assert.match(src('gallery.js'), /data-act="toggle-queues"/);
   assert.match(src('gallery.js'), /renderQueuePanel/);
+});
+
+test('optimistic tagging: UI first, async resolve, visible rollback (2026-12-19)', () => {
+  const wt = src('work-tags.js');
+  const toggle = wt.slice(wt.indexOf("b.addEventListener('click', async () => {"));
+  assert.ok(toggle.indexOf('have = new Set(plan.next);') < toggle.indexOf('await removeTag'),
+    'picker renders before the write is awaited');
+  assert.match(wt, /showError\(`tag failed: \$\{err\.message\}`\)/);
+  assert.match(wt, /if \(dirty\) return;   \/\/ a tap already landed/);
+  for (const f of ['gallery.js', 'library.js']) {
+    const g = src(f);
+    assert.match(g, /tag failed — rolled back:/, `${f} rolls back visibly`);
+    assert.doesNotMatch(g, /await fetchTagsOne/, `${f} quick-tag has no pre-read wait`);
+    const apply = g.slice(g.indexOf('async applyTagToItem'));
+    assert.ok(apply.indexOf('this.wtByPath.set(') < apply.indexOf('await setTags'),
+      `${f} cache updates before the write resolves`);
+    assert.ok(apply.indexOf('plan.advance') < apply.indexOf('await setTags'),
+      `${f} sticky advance does not wait on the server`);
+  }
+});
+
+test('picker session accumulates the last set; quick-tag applies it whole', () => {
+  const wt = src('work-tags.js');
+  assert.match(wt, /let sessionAdded = \[\];/);
+  assert.match(wt, /sessionAdded = sessionAdded\.filter\(t => t !== name\);/);
+  assert.match(wt, /const isLast = lastSet\.includes\(name\);/,
+    'every set member gets the yellow highlight');
+  for (const f of ['gallery.js', 'library.js']) {
+    const g = src(f);
+    assert.match(g, /quickTagPlan\(\{ lastTags: getLastTagSet\(\)/);
+    assert.match(g, /plan\.tags\.join\(' \+ '\)/);
+  }
+});
+
+test('last indicator: yellow highlight, no text change (2026-12-19)', () => {
+  const wt = src('work-tags.js');
+  assert.doesNotMatch(wt, /' · last'/, 'no width-changing suffix');
+  assert.match(wt, /b\.textContent = `\$\{on \? '✓ ' : '\+ '\}\$\{name\}`;/);
+  assert.match(wt, /border-color:#ffd23f;box-shadow:inset 0 0 0 2px #ffd23f;/,
+    'yellow ring is inset shadow + same-width border: layout-neutral');
+  assert.match(wt, /b\.dataset\.last = isLast \? '1' : '';/);
 });
 
 test('sticky T + picker keys in both viewers', () => {

@@ -1369,7 +1369,7 @@ def test_stage4_fullscreen_chrome_pins():
     assert 'data-id="edgetab"' in studio and "RAIL ▸" in studio
     assert 'data-id="genfab"' in studio and "conic-gradient" in studio   # progress ring
     assert "setFabProgress" in studio
-    assert "el.genfab.addEventListener('click'" in studio                 # FAB fires generate
+    assert "wireRunButton(el.genfab," in studio                          # FAB fires generate (blur-and-fire wiring, 2026-12-19)
     assert 'data-id="bottomhandle"' in studio and "CANDIDATES ▴" in studio
     assert 'data-id="candoverlay"' in studio
     assert "showToast" in studio
@@ -2020,7 +2020,7 @@ def test_studio_reapply_last_mask_pins():
     studio = (base / "studio.js").read_text()
     pure = (base / "studio-mask.js").read_text()
     assert 'data-id="mask-last"' in studio
-    assert "import { captureLast, lastMaskNote, planReapply, maskAlpha } from './studio-mask.js'" in studio
+    assert "import { captureLast, lastMaskNote, planReapply, maskAlpha, maskRestoreOnStroke } from './studio-mask.js'" in studio
     # captured at every site that drops the painted mask + when a run starts
     assert studio.count("captureLastMask(); maskCanvas = null; maskPainted = false; maskUndoStack = [];") == 4
     assert "captureLastMask(maskUrl);" in studio

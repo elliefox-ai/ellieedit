@@ -26,8 +26,9 @@ import { copyImageToClipboard } from './image-clipboard.js';
 import { openReplaceSheet, refreshReplacedImage, isReplaceSheetOpen } from './image-replace.js';
 import { loadImageMetadata, renderPromptSection } from './image-metadata.js';
 import { loadProvenance, renderProvenanceSearch, renderProvenanceSection } from './provenance.js';
-import { fetchNames, fetchQueues, openTagPicker, renderQueuePanel, getLastTag, getSticky, setTags, stickyPlan, fetchTagsOne } from './work-tags.js';
+import { fetchNames, fetchQueues, openTagPicker, renderQueuePanel, getLastTagSet, getSticky, setTags, quickTagPlan, rollbackToggle } from './work-tags.js';
 import { createMoreButton } from './ee-more.js';
+import { saveWorkflow } from './workflow-save.js';
 import { planGalleryInsert, announceGalleryFiles, announceLibraryFiles, nameOf }
   from './listing-sync.js';
 
@@ -125,10 +126,11 @@ ${SIMILAR_CSS}
       padding: 1px 6px; border-radius: 8px; font-weight: 700; margin-left: 4px; }
     .gal-provdrawer { border-top: 1px solid #2a2a44; background: #12121f; }
     .gal-provdrawer[hidden] { display: none; }
-    /* Work queues (2026-12-16): drawer default closed — no permanent
-       sleeve height; the header button carries the total count. */
-    .gal-queuedrawer { border-top: 1px solid #2a2a44; background: #12121f;
-      max-height: 60dvh; overflow-y: auto; }
+    /* Work queues (2026-12-16; fullscreen 2026-12-19): takeover owns
+       the viewport — internal scroll only, grid never scrolls beneath. */
+    .gal-queuedrawer { position: fixed; inset: 0; z-index: 150;
+      background: #12121f; overflow-y: auto; overscroll-behavior: contain;
+      padding-top: env(safe-area-inset-top); }
     .gal-queuedrawer[hidden] { display: none; }
     .gal-cell .gal-tagbtn { position: absolute; top: 4px; left: 4px;
       width: 44px; height: 44px; border-radius: 50%; border: none;
@@ -428,7 +430,8 @@ ${SIMILAR_CSS}
       <span class="fname" data-id="viewer-name"></span>
       <button class="ee-btn primary" data-act="viewer-promote" title="Promote to Library (P)">⬆ Promote</button>
       <button class="ee-btn" data-act="viewer-worktag" title="Work tags — tag into a queue, create a tag, sticky mode (Shift+T)">🏷 Tag…</button>
-      <button class="ee-btn" data-act="viewer-worktag-repeat" title="Apply the last-used tag (T); in sticky mode also advances" hidden></button>
+      <button class="ee-btn" data-act="viewer-worktag-repeat" title="Apply the last added tag set (T); in sticky mode also advances" hidden></button>
+      <button class="ee-btn" data-act="viewer-workflow-save" title="Save this image + its embedded Comfy workflow to the Workflow tab">🧩 Save workflow</button>
       <button class="ee-btn" data-act="viewer-copy" title="Copy this image to the clipboard (downloads if clipboard is unavailable)">⧉ Copy</button>
       <button class="ee-btn" data-act="set-working" title="Set as the Studio working image — stays loaded across tabs and reloads">📌 Working</button>
       <button class="ee-btn" data-act="to-update" title="Set as the Studio working image and open Studio (Refine view)">🎨 Studio</button>
@@ -819,6 +822,15 @@ export class Gallery {
       this.refreshQueueBadge();
     });
     window.addEventListener('ellieedit:pending-changed', () => this.syncManifest());
+    // Tag rename (Settings): names + cached assignments are stale
+    // under the old spelling — refetch names, drop the tag cache,
+    // refresh badge + repeat button.
+    window.addEventListener('ellieedit:worktags-renamed', () => {
+      this.wtByPath.clear();
+      this.refreshWorkTagNames();
+      this.refreshQueueBadge();
+      this.syncTagRepeatBtn();
+    });
     // Dupe zoom 'back to source folder' (2026-12-11): reuse the
     // provenance-result navigation (bank + folder + page-walk to file).
     window.addEventListener('ellieedit:gallery-open', e => {
@@ -1017,8 +1029,8 @@ export class Gallery {
     } catch { /* badge is advisory */ }
   }
 
-  toggleQueues() {
-    const open = this.el.queueDrawer.hidden;
+  toggleQueues(force) {
+    const open = force != null ? force : this.el.queueDrawer.hidden;
     this.el.queueDrawer.hidden = !open;
     this.panel.querySelector('[data-act="toggle-queues"]')
       .classList.toggle('toggled', open);
@@ -1029,6 +1041,10 @@ export class Gallery {
           this.wtByPath.clear();   // cache invalidation on queue change
           this.refreshQueueBadge();
         },
+        onClose: () => this.toggleQueues(false),
+      });
+      this.el.queueDrawer.addEventListener('keydown', e => {
+        if (e.key === 'Escape') this.toggleQueues(false);
       });
     } else {
       this.queuePanel.refresh();
@@ -1058,44 +1074,55 @@ export class Gallery {
   syncTagRepeatBtn() {
     const btn = this.panel.querySelector('[data-act="viewer-worktag-repeat"]');
     if (!btn) return;
-    const last = getLastTag();
-    btn.hidden = !last;
-    if (last) btn.textContent = `🏷+ ${last}${getSticky() ? ' ▸' : ''}`;
+    const lastSet = getLastTagSet();
+    btn.hidden = !lastSet.length;
+    if (lastSet.length) btn.textContent = `🏷+ ${lastSet.join(' + ')}${getSticky() ? ' ▸' : ''}`;
   }
 
-  // T / repeat button: apply last tag without the picker; sticky mode
+  // T / repeat button: apply the last added tag SET without the picker;
   // advances to the next image (no wrap at the end of the listing).
   async applyLastTag() {
     await this.applyTagToItem(this.items[this.viewIdx], { advance: getSticky() });
   }
 
   // W-3 (UX audit 2026-12-17): grid cell 🏷 shares the viewer's sticky
-  // plan — tap applies the last tag (1 tap instead of picker+2), a
-  // carried tag is a friendly no-op, no last tag opens the picker.
+  // plan — tap applies the last added tag set (1 tap instead of
+  // picker+2), fully-carried is a friendly no-op, no set opens the picker.
   async applyTagToItem(item, { advance = false } = {}) {
     if (!item) return;
     const bank = item.bank && item.bank !== 'primary' ? item.bank : null;
-    let current = this.wtByPath.get(keyOf(item));
-    if (!current) {
-      try { current = await fetchTagsOne(relOf(item), bank, 'gallery'); }
-      catch { current = []; }
-    }
-    const plan = stickyPlan({ lastTag: getLastTag(), current,
-                              sticky: advance });
+    // Optimistic (2026-12-19): cache + toast + sticky advance land
+    // instantly, the write resolves behind them, a failure rolls
+    // the cache back and says so. No pre-read on a cache miss —
+    // setTags merge-on-write is the backstop for tags we haven't
+    // seen, so an unseen carried tag is a harmless union write.
+    const key = keyOf(item);
+    const hadCache = this.wtByPath.has(key);
+    const current = this.wtByPath.get(key) || [];
+    const plan = quickTagPlan({ lastTags: getLastTagSet(), current,
+                                sticky: advance });
     if (plan.action === 'none') { this.openWorkTagPicker(item); return; }
-    try {
-      if (plan.action === 'apply') {
-        await setTags(relOf(item), [plan.tag], bank, 'gallery');
-        this.wtByPath.set(keyOf(item), [...new Set([...current, plan.tag])]);
-        this.toast(`🏷 ${plan.tag} → ${item.name}`);
-        this.refreshQueueBadge();
-      } else {
-        this.toast(`${item.name} already in the ${plan.tag} queue`);
-      }
-    } catch (err) { this.toast(`tag failed: ${err.message}`, true); return; }
+    if (plan.action === 'apply') {
+      this.wtByPath.set(key, [...new Set([...current, ...plan.tags])]);
+      this.toast(`🏷 ${plan.tags.join(' + ')} → ${item.name}`);
+      this.refreshQueueBadge();
+    } else {
+      this.toast(`${item.name} already carries ${plan.tags.join(' + ')}`);
+    }
     if (plan.advance) {
       if (this.viewIdx + 1 < this.items.length) this.openViewer(this.viewIdx + 1);
       else this.toast('Last image in this listing — sticky tagging done here');
+    }
+    if (plan.action !== 'apply') return;
+    try {
+      await setTags(relOf(item), plan.tags, bank, 'gallery');
+    } catch (err) {
+      let rolled = this.wtByPath.get(key) || [];
+      for (const t of plan.missing) rolled = rollbackToggle(rolled, t, 'add');
+      if (rolled.length || hadCache) this.wtByPath.set(key, rolled);
+      else this.wtByPath.delete(key);
+      this.refreshQueueBadge();
+      this.toast(`tag failed — rolled back: ${err.message}`, true);
     }
   }
 
@@ -1329,7 +1356,11 @@ export class Gallery {
       return;
     }
     try {
-      await mod[bridge](relOf(a), relOf(b));
+      const ok = await mod[bridge](relOf(a), relOf(b));
+      if (ok === false) {
+        this.toast('Send 2 failed — no two-image workflow available; both images stay selected here', true);
+        return;
+      }
     } catch (err) {
       this.toast(`Studio handoff failed: ${err.message}`, true);
       return;
@@ -2151,7 +2182,7 @@ export class Gallery {
     tagBtn.setAttribute('aria-label', `Work tags for ${item.name}`);
     tagBtn.addEventListener('click', e => {
       e.stopPropagation();
-      // W-3: sticky — applies the last tag in one tap; picker when none.
+      // W-3: sticky — applies the last added tag set in one tap; picker when none.
       this.applyTagToItem(item);
     });
     cell.append(img, check, name, ret, tagBtn);
@@ -2584,6 +2615,11 @@ export class Gallery {
       if (!item) return;
       studioState().set(relOf(item), 'gallery', { name: item.name });
       toast(`working image: ${item.name}`);
+    });
+    act('viewer-workflow-save').addEventListener('click', () => {
+      const item = this.items[this.viewIdx];
+      if (item) saveWorkflow({ root: 'gallery', path: relOf(item), bank: item.bank || 'primary' },
+        (m, err) => toast(m, err));
     });
     act('viewer-delete').addEventListener('click', () => this.armViewerDelete());
     // v1.4 "Send to ▸": Puppet Theater (layer / background) and FoxDen

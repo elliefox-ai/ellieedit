@@ -11,8 +11,9 @@
 // P-promote here — library items are already promoted.
 import { registerModule } from '../shell.js';
 import { createSendMenu } from '../components/send-menu.js';
-import { fetchNames, openTagPicker, getLastTag, getSticky, setTags, stickyPlan, fetchTagsOne } from './work-tags.js';
+import { fetchNames, openTagPicker, getLastTagSet, getSticky, setTags, quickTagPlan, rollbackToggle } from './work-tags.js';
 import { createMoreButton } from './ee-more.js';
+import { saveWorkflow } from './workflow-save.js';
 import { isTypingTarget } from '../key-guards.js';
 import { askTag, recordTags } from '../components/tag-picker.js';
 import { buildListParams, countLine, sortParam } from './library-core.js';
@@ -308,7 +309,8 @@ ${SIMILAR_CSS}
         <span class="fname" id="libv-name"></span>
         <button class="ee-btn" id="libv-retag" title="Retag">🏷 Retag</button>
         <button class="ee-btn" id="libv-worktag" title="Work tags — tag into a queue, create a tag, sticky mode (Shift+T)">🏷 Tag…</button>
-        <button class="ee-btn" id="libv-worktag-repeat" title="Apply the last-used tag (T); in sticky mode also advances" hidden></button>
+        <button class="ee-btn" id="libv-worktag-repeat" title="Apply the last added tag set (T); in sticky mode also advances" hidden></button>
+        <button class="ee-btn" id="libv-workflow-save" title="Save this image + its embedded Comfy workflow to the Workflow tab">🧩 Save workflow</button>
         <button class="ee-btn" id="libv-meta" title="Subject / shot metadata">🎬 Meta</button>
         <button class="ee-btn" id="libv-family" style="display:none" title="Show this final's original (Update version family)">⧉ Original</button>
         <span id="libv-sendwrap"></span>
@@ -525,6 +527,11 @@ class LibraryView {
         : (d.path ? [{ path: d.path }] : []);
       this.applyLibraryFilesChanged({ added, updated: d.updated || [],
                                       removed: d.removed || [] });
+    });
+    window.addEventListener('ellieedit:worktags-renamed', () => {
+      this.wtByPath.clear();
+      this.refreshWorkTagNames();
+      this.syncTagRepeatBtn();
     });
     this.bindViewer();
   }
@@ -866,9 +873,9 @@ class LibraryView {
   syncTagRepeatBtn() {
     const btn = this.el.vWorktagRepeat;
     if (!btn) return;
-    const last = getLastTag();
-    btn.hidden = !last;
-    if (last) btn.textContent = `🏷+ ${last}${getSticky() ? ' ▸' : ''}`;
+    const lastSet = getLastTagSet();
+    btn.hidden = !lastSet.length;
+    if (lastSet.length) btn.textContent = `🏷+ ${lastSet.join(' + ')}${getSticky() ? ' ▸' : ''}`;
   }
 
   async applyLastTag() {
@@ -876,30 +883,38 @@ class LibraryView {
   }
 
   // W-3 (UX audit 2026-12-17): grid cell 🏷 shares the viewer's sticky
-  // plan — one tap applies the last tag, carried is a friendly no-op,
-  // no last tag opens the picker.
+  // plan — one tap applies the last added tag set, fully-carried is a
+  // friendly no-op, no set opens the picker.
   async applyTagToItem(item, { advance = false } = {}) {
     if (!item) return;
-    let current = this.wtByPath.get(item.path);
-    if (!current) {
-      try { current = await fetchTagsOne(item.path, null, 'library'); }
-      catch { current = []; }
-    }
-    const plan = stickyPlan({ lastTag: getLastTag(), current,
-                              sticky: advance });
+    // Optimistic (2026-12-19), same shape as Gallery: cache + toast
+    // + sticky advance instantly, write resolves behind, failure
+    // rolls the cache back visibly. Merge-on-write covers unseen
+    // tags on a cache miss.
+    const hadCache = this.wtByPath.has(item.path);
+    const current = this.wtByPath.get(item.path) || [];
+    const plan = quickTagPlan({ lastTags: getLastTagSet(), current,
+                                sticky: advance });
     if (plan.action === 'none') { this.openWorkTagPicker(item); return; }
-    try {
-      if (plan.action === 'apply') {
-        await setTags(item.path, [plan.tag], null, 'library');
-        this.wtByPath.set(item.path, [...new Set([...current, plan.tag])]);
-        this.toast(`🏷 ${plan.tag} → ${item.name}`);
-      } else {
-        this.toast(`${item.name} already in the ${plan.tag} queue`);
-      }
-    } catch (err) { this.toast(`tag failed: ${err.message}`, true); return; }
+    if (plan.action === 'apply') {
+      this.wtByPath.set(item.path, [...new Set([...current, ...plan.tags])]);
+      this.toast(`🏷 ${plan.tags.join(' + ')} → ${item.name}`);
+    } else {
+      this.toast(`${item.name} already carries ${plan.tags.join(' + ')}`);
+    }
     if (plan.advance) {
       if (this.viewIdx + 1 < this.items.length) this.openViewer(this.viewIdx + 1);
       else this.toast('Last image in this listing — sticky tagging done here');
+    }
+    if (plan.action !== 'apply') return;
+    try {
+      await setTags(item.path, plan.tags, null, 'library');
+    } catch (err) {
+      let rolled = this.wtByPath.get(item.path) || [];
+      for (const t of plan.missing) rolled = rollbackToggle(rolled, t, 'add');
+      if (rolled.length || hadCache) this.wtByPath.set(item.path, rolled);
+      else this.wtByPath.delete(item.path);
+      this.toast(`tag failed — rolled back: ${err.message}`, true);
     }
   }
 
@@ -1351,7 +1366,7 @@ class LibraryView {
       'font-size:17px;cursor:pointer;z-index:2;';
     tagBtn.addEventListener('click', e => {
       e.stopPropagation();
-      // W-3: sticky — applies the last tag in one tap; picker when none.
+      // W-3: sticky — applies the last added tag set in one tap; picker when none.
       this.applyTagToItem(item);
     });
     cell.appendChild(tagBtn);
@@ -1706,6 +1721,11 @@ class LibraryView {
     });
     this.el.vSendWrap.appendChild(sendMenu.el);
     this.sendMenu = sendMenu;
+    this.panel.querySelector('#libv-workflow-save').addEventListener('click', () => {
+      const item = this.items[this.viewIdx];
+      if (item) saveWorkflow({ root: 'library', path: item.path },
+        (m, err) => this.toast(m, err));
+    });
     this.el.vDelete.addEventListener('click', () => this.armDelete());
     // Find similar from a Library final (2026-12-12): shared overlay
     // over this viewer; the final is query-only (lib:<rel> cache-key

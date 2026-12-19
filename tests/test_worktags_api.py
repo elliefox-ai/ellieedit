@@ -353,3 +353,86 @@ def test_batch_unresolved_path_and_write_rejection(client):
     assert client.post("/api/worktags",
                        json={"path": "later.png",
                              "tags": ["FaceCycle"]}).status_code == 400
+
+
+# ── rename (2026-12-19): append-only registry fold ─────────────────────
+
+def _rename(client, frm, to, merge=None):
+    body = {"from": frm, "to": to}
+    if merge is not None:
+        body["merge"] = merge
+    return client.post("/api/worktags/names/rename", json=body)
+
+
+def test_rename_assignments_follow_and_counts(client):
+    client.post("/api/worktags", json={"path": "a.png", "tags": ["Fix Hands"]})
+    r = _rename(client, "Fix Hands", "Hands")
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert (d["from"], d["to"], d["merged"], d["renamed"]) == \
+        ("Fix Hands", "Hands", False, True)
+    assert "Hands" in d["names"] and "Fix Hands" not in d["names"]
+    assert d["counts"]["Hands"] == 1
+    # Assignment surfaces under the new name everywhere.
+    assert client.get("/api/worktags",
+                      params={"path": "a.png"}).json()["tags"] == ["Hands"]
+    q = client.get("/api/worktags/queue", params={"tag": "Hands"}).json()
+    assert q["count"] == 1 and q["items"][0]["tags"] == ["Hands"]
+    names = client.get("/api/worktags/names").json()
+    assert names["counts"]["Hands"] == 1
+    # A stale client sending the old name lands on the current tag.
+    r = client.post("/api/worktags",
+                    json={"path": "a.png", "tags": ["Fix Hands"]})
+    assert r.status_code == 200 and r.json()["tags"] == ["Hands"]
+    # Adding the renamed-away alias returns the canonical, no fork.
+    r = client.post("/api/worktags/names", json={"name": "fix hands"})
+    assert r.json()["name"] == "Hands" and r.json()["created"] is False
+
+
+def test_rename_to_existing_is_merge_and_needs_opt_in(client):
+    client.post("/api/worktags", json={"path": "a.png", "tags": ["Fix Hands"]})
+    client.post("/api/worktags",
+                json={"path": "b.png", "root": "library",
+                      "tags": ["FaceCycle"]})
+    r = _rename(client, "Fix Hands", "FaceCycle")
+    assert r.status_code == 409
+    # Nothing changed without the opt-in.
+    assert client.get("/api/worktags",
+                      params={"path": "a.png"}).json()["tags"] == ["Fix Hands"]
+    r = _rename(client, "Fix Hands", "facecycle", merge=True)
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["merged"] is True and d["to"] == "FaceCycle"
+    assert "Fix Hands" not in d["names"] and d["counts"]["FaceCycle"] == 2
+    assert client.get("/api/worktags",
+                      params={"path": "a.png"}).json()["tags"] == ["FaceCycle"]
+
+
+def test_rename_chain_rename_back_and_alias_reserved(client):
+    client.post("/api/worktags", json={"path": "a.png", "tags": ["Fix Hands"]})
+    assert _rename(client, "Fix Hands", "Hands").status_code == 200
+    assert _rename(client, "Hands", "Mitts").status_code == 200
+    assert client.get("/api/worktags",
+                      params={"path": "a.png"}).json()["tags"] == ["Mitts"]
+    # Another tag may not take a renamed-away alias.
+    r = _rename(client, "FaceCycle", "Hands")
+    assert r.status_code == 400
+    # Renaming the same tag back onto its own alias is allowed.
+    assert _rename(client, "Mitts", "Fix Hands").status_code == 200
+    assert client.get("/api/worktags",
+                      params={"path": "a.png"}).json()["tags"] == ["Fix Hands"]
+
+
+def test_rename_case_only_noop_and_unknown(client):
+    client.post("/api/worktags", json={"path": "a.png", "tags": ["FaceCycle"]})
+    r = _rename(client, "FaceCycle", "facecycle")
+    assert r.status_code == 200 and r.json()["renamed"] is True
+    assert client.get("/api/worktags",
+                      params={"path": "a.png"}).json()["tags"] == ["facecycle"]
+    # Case-insensitive dedupe preserved after a case-only rename.
+    r = client.post("/api/worktags/names", json={"name": "FaceCycle"})
+    assert r.json()["name"] == "facecycle" and r.json()["created"] is False
+    r = _rename(client, "facecycle", "facecycle")
+    assert r.status_code == 200 and r.json()["renamed"] is False
+    assert _rename(client, "Nope", "Yep").status_code == 404
+    assert _rename(client, "facecycle", "../escape").status_code == 400

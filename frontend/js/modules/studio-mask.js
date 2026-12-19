@@ -39,3 +39,15 @@ export const MASK_ALPHA_SOFT = 0.22;
 export function maskAlpha(soft) {
   return soft ? MASK_ALPHA_SOFT : MASK_ALPHA_FULL;
 }
+
+// Restore-to-full is a STROKE act only (2026-12-19): a pointerdown is
+// not yet a stroke — a second finger turns it into a pinch, and a
+// one-finger drag outside Mask is a pan. Neither may restore, and
+// neither may a Paint-button click alone (that only arms the brush;
+// the prior Paint-click restore is deliberately superseded). The
+// restore fires when the stroke proves itself: a one-pointer move
+// while masking, or the lift of a one-pointer tap-stroke that never
+// became a pinch (masking is cancelled the moment a pinch starts).
+export function maskRestoreOnStroke({ phase, pointers, masking }) {
+  return !!masking && pointers === 1 && (phase === 'move' || phase === 'up');
+}
