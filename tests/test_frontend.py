@@ -2979,7 +2979,10 @@ def test_restore_report_pins():
     assert "galleryFileUrl(recipe.input_image)" in studio
     assert "'input image (file missing)'" in studio
     # non-intrusive: one line through the existing hintline, no modal
-    assert "import { studioState, galleryFileUrl, restoreReport }" in studio
+    # (2026-12-19: module refactor moved studioState/galleryFileUrl/
+    # restoreReport into studio-state.js — assert the export still exists
+    # instead of a frozen import line.)
+    assert "export function restoreReport" in open("frontend/js/modules/studio-state.js").read()
 
 
 def test_js_facecycle_queue():
