@@ -9,8 +9,11 @@ never resolve existence-first into a same-rel file in another root
 (the bank-blind batch bug, 2026-12-16 eval item 1).
 
 Tag names: config seeds + the writable registry (operator adds a name
-on the fly from the picker) + names already in use in the ledger.
-Assignments stay in the append-only ledger, shapes unchanged.
+on the fly from the picker; Settings renames via an append-only
+registry rename event, 2026-12-19) + names already in use in the
+ledger. Assignment entries keep their original spelling; reads fold
+names through renames so assignments follow. Renaming onto an
+existing tag is a merge and needs explicit merge=true (409 without).
 
 Queues (2026-12-16): a queue is one tag, UNIVERSAL across folders,
 banks and roots, answered server-side from the ledger fold
@@ -22,7 +25,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ..media_io import registry as _registry
 from ..media_io import tags as _tags
@@ -128,11 +131,28 @@ def _effective_names() -> list[str]:
 
 
 def _validate_names(names: list[str]) -> list[str]:
+    """Canonicalize (rename-alias fold) + validate against the
+    effective set. Callers MUST use the returned list: a stale client
+    sending a renamed-away name lands on the current tag."""
     allowed = set(_effective_names())
-    bad = [n for n in names if n not in allowed]
+    folder = _registry.name_folder()
+    canonical = []
+    for n in names:
+        folded = folder(n)
+        if folded not in canonical:
+            canonical.append(folded)
+    bad = [n for n in canonical if n not in allowed]
     if bad:
         raise HTTPException(400, f"unknown work tag(s): {', '.join(bad)}")
-    return list(names)
+    return canonical
+
+
+def _counts() -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in _tags.all_tagged():
+        for t in row["tags"]:
+            counts[t] = counts.get(t, 0) + 1
+    return counts
 
 
 class TagSetBody(BaseModel):
@@ -180,8 +200,12 @@ class NameBody(BaseModel):
 @router.get("/names")
 def tag_names():
     """The effective named set: config seeds + writable registry +
-    names already in use (drives picker + queue list)."""
-    return {"names": _effective_names()}
+    names already in use (drives picker + queue list), with queue
+    counts for the Settings tag list."""
+    names = _effective_names()
+    counts = _counts()
+    return {"names": names,
+            "counts": {n: counts.get(n, 0) for n in names}}
 
 
 @router.post("/names")
@@ -195,6 +219,38 @@ def add_tag_name(body: NameBody):
     except ValueError as e:
         raise HTTPException(400, str(e))
     return {"name": canonical, "created": created, "names": names}
+
+
+class RenameBody(BaseModel):
+    from_name: str = Field(alias="from")
+    to: str
+    # Renaming onto an existing tag merges the two queues; that
+    # needs this explicit opt-in (409 without it).
+    merge: bool = False
+
+    model_config = {"populate_by_name": True}
+
+
+@router.post("/names/rename")
+def rename_tag_name(body: RenameBody):
+    """Rename a work tag (Settings, 2026-12-19): appends ONE rename
+    event to the registry; assignments follow via the read fold, no
+    ledger entry is rewritten. Unknown source 404, merge without
+    opt-in 409, invalid/reserved-alias name 400."""
+    try:
+        canonical_from, target, merged, renamed, names = _registry.rename(
+            body.from_name, body.to, work_tag_names(),
+            _tags.names_in_use(), merge=body.merge)
+    except _registry.UnknownTag as e:
+        raise HTTPException(404, str(e))
+    except _registry.MergeRequired as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    counts = _counts()
+    return {"from": canonical_from, "to": target, "merged": merged,
+            "renamed": renamed, "names": names,
+            "counts": {n: counts.get(n, 0) for n in names}}
 
 
 @router.get("")
@@ -235,7 +291,7 @@ def batch_tag(body: BatchTagBody):
     media_io.tags.set REPLACES the whole set, so each path carries its
     current tags +/− the one tag. Unresolvable paths are reported in
     `failed`, not fatal — one stray row never blanks the whole action."""
-    _validate_names([body.tag])
+    body.tag = _validate_names([body.tag])[0]
     results, failed = [], []
     for p in body.paths:
         try:
@@ -258,7 +314,7 @@ def set_tags(body: TagSetBody):
     failed batch read followed by 'current + one change') can no longer
     silently erase the operator's real tags (live erasure, 2026-12-12).
     replace=True keeps explicit replace semantics for callers that mean it."""
-    _validate_names(body.tags)
+    body.tags = _validate_names(body.tags)
     abs_path = str(_resolve_anywhere(body.path, body.bank, body.root))
     if body.replace:
         intended = body.tags
@@ -271,7 +327,7 @@ def set_tags(body: TagSetBody):
 
 @router.delete("")
 def remove_tag(body: TagRemoveBody):
-    _validate_names([body.tag])
+    body.tag = _validate_names([body.tag])[0]
     abs_path = str(_resolve_anywhere(body.path, body.bank, body.root))
     out = _tags.remove(abs_path, body.tag)
     return {"path": body.path, "bank": body.bank, "tags": out["tags"]}
@@ -389,10 +445,7 @@ def queues():
     """Every queue with its count — one per named tag, including empty
     ones, so the queue drawer can show 'Fix Hands (0)'. Counts are the
     universal server-side fold, identical to the queue view's rows."""
-    counts: dict[str, int] = {}
-    for row in _tags.all_tagged():
-        for t in row["tags"]:
-            counts[t] = counts.get(t, 0) + 1
+    counts = _counts()
     names = _effective_names()
     return {"queues": [{"tag": n, "count": counts.get(n, 0)}
                        for n in names],
@@ -404,7 +457,7 @@ def queue(tag: str = Query(...)):
     """One queue, universal: every image carrying `tag`, across all
     folders, banks and roots, newest first. Missing files list with
     exists:false (manually clearable, not openable)."""
-    _validate_names([tag])
+    tag = _validate_names([tag])[0]
     items = _queue_items(tag)
     return {"tag": tag, "count": len(items), "items": items}
 
@@ -437,7 +490,7 @@ def _abs_for_ref(ref: QueueRef) -> str:
 def queue_clear(body: QueueClearBody):
     """Manual clear: remove one queue tag from one item, wherever it
     lives (missing/outside items included). Sibling tags untouched."""
-    _validate_names([body.tag])
+    body.tag = _validate_names([body.tag])[0]
     abs_path = _abs_for_ref(body)
     out = _tags.remove(abs_path, body.tag)
     return {"tag": body.tag, "path": body.path, "tags": out["tags"],
@@ -496,7 +549,9 @@ def queue_complete(body: QueueCompleteBody):
     resolve_tags = ([body.tag] if body.resolve_tags is None
                     else list(dict.fromkeys(body.resolve_tags)))
     keep_tags = list(dict.fromkeys(body.keep_tags))
-    _validate_names([body.tag] + resolve_tags + keep_tags)
+    body.tag = _validate_names([body.tag])[0]
+    resolve_tags = _validate_names(resolve_tags)
+    keep_tags = _validate_names(keep_tags)
     overlap = sorted(set(resolve_tags) & set(keep_tags))
     if overlap:
         raise HTTPException(

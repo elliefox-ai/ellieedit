@@ -36,6 +36,7 @@ export const TAG_CHIPS_HIDDEN = true;
 export const FALLBACK_NAMES = ['FaceCycle', 'Needs Cleanup', 'Needs Regen', 'Fix Hands'];
 
 const LAST_TAG_KEY = 'ellieedit.worktag.last';
+const LAST_SET_KEY = 'ellieedit.worktag.lastSet';
 const STICKY_KEY = 'ellieedit.worktag.sticky';
 const CTX_KEY = 'ellieedit.workqueue.ctx';
 const DEST_KEY = 'ellieedit.workqueue.destination';
@@ -106,11 +107,69 @@ export function stickyPlan({ lastTag, current, sticky }) {
            advance: !!sticky };
 }
 
+// Optimistic tagging rollback (2026-12-19): the UI applies first and
+// the server resolves async; on failure only THIS toggle is undone,
+// and only if the state still shows the optimistic result — a later
+// tap that already reversed it is the operator's newer intent and
+// is never clobbered by an older failure landing late.
+export function rollbackToggle(current, name, action) {
+  const have = [...(current || [])];
+  if (action === 'add') return have.filter(t => t !== name);
+  if (action === 'remove' && !have.includes(name)) return [...have, name];
+  return have;
+}
+
+// Quick tagging applies the last added tag SET (2026-12-19), not a
+// single tag: the set is what one picker session added (taps
+// accumulate within the sheet; a new sheet starts a new set;
+// removing a just-added tag shrinks it). Applying the set never
+// changes it. Partially-carried applies only the missing tags;
+// fully-carried is a friendly no-op; no set opens the picker.
+export function quickTagPlan({ lastTags, current, sticky }) {
+  const tags = [...new Set((lastTags || []).filter(Boolean))];
+  if (!tags.length) return { action: 'none', tags: [], missing: [], advance: false };
+  const have = new Set(current || []);
+  const missing = tags.filter(t => !have.has(t));
+  return { action: missing.length ? 'apply' : 'already',
+           tags, missing, advance: !!sticky };
+}
+
+export function getLastTagSet(storage = store('local')) {
+  try {
+    const raw = storage?.getItem(LAST_SET_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const tags = [...new Set(parsed.filter(t => typeof t === 'string' && t))];
+        if (tags.length) return tags;
+      }
+    }
+  } catch { /* fall through to the legacy single tag */ }
+  const single = getLastTag(storage);
+  return single ? [single] : [];
+}
+export function setLastTagSet(tags, storage = store('local')) {
+  const clean = [...new Set((tags || []).filter(Boolean))];
+  try {
+    if (clean.length) {
+      storage?.setItem(LAST_SET_KEY, JSON.stringify(clean));
+      storage?.setItem(LAST_TAG_KEY, clean[clean.length - 1]);
+    } else {
+      storage?.removeItem(LAST_SET_KEY);
+      storage?.removeItem(LAST_TAG_KEY);
+    }
+  } catch { /* private mode */ }
+  return clean;
+}
+
 export function getLastTag(storage = store('local')) {
   try { return storage?.getItem(LAST_TAG_KEY) || null; } catch { return null; }
 }
 export function setLastTag(name, storage = store('local')) {
-  try { if (name) storage?.setItem(LAST_TAG_KEY, name); } catch { /* private mode */ }
+  try {
+    if (name) storage?.setItem(LAST_TAG_KEY, name);
+    else storage?.removeItem(LAST_TAG_KEY);   // rollback to no-last
+  } catch { /* private mode */ }
 }
 export function getSticky(storage = store('local')) {
   try { return storage?.getItem(STICKY_KEY) === '1'; } catch { return false; }
@@ -347,6 +406,41 @@ export async function removeTag(path, tag, bank, root) {
   if (!r.ok) throw new Error(((await r.json().catch(() => ({}))).detail) || `remove failed: ${r.status}`);
 }
 
+// Rename a tag (Settings, 2026-12-19). merge=true is the explicit
+// opt-in for renaming onto an existing tag (the two queues merge);
+// without it the server answers 409 and nothing changes.
+export async function renameTagName(from, to, merge = false) {
+  const r = await fetch('/api/worktags/names/rename', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ from, to, merge }) });
+  if (!r.ok) {
+    const err = new Error(((await r.json().catch(() => ({}))).detail)
+      || `rename failed: ${r.status}`);
+    err.status = r.status;
+    throw err;
+  }
+  return r.json();   // {from, to, merged, renamed, names, counts}
+}
+
+// Local state follows a rename: the last added set and any live
+// queue context (tag + chip-state keys) remap in place, so quick
+// tagging and an in-progress queue keep pointing at the same tag.
+export function applyTagRenameLocal(from, to) {
+  const set = getLastTagSet();
+  if (set.includes(from)) {
+    setLastTagSet(set.map(t => (t === from ? to : t)));
+  }
+  const ctx = getQueueContext();
+  if (ctx && (ctx.tag === from
+      || Object.prototype.hasOwnProperty.call(ctx.tagStates || {}, from))) {
+    const tagStates = {};
+    for (const [t, state] of Object.entries(ctx.tagStates || {})) {
+      tagStates[t === from ? to : t] = state;
+    }
+    setQueueContext({ ...ctx, tag: ctx.tag === from ? to : ctx.tag, tagStates });
+  }
+}
+
 export async function fetchQueues() {
   const r = await fetch('/api/worktags/queues');
   if (!r.ok) throw new Error(`queues failed: ${r.status}`);
@@ -535,14 +629,32 @@ export async function openTagPicker({ path, bank, root, names, current,
   title.textContent = `🏷 Work tags — ${String(path).split('/').pop()}`;
   title.style.cssText = 'font-size:15px;font-weight:600;margin-bottom:4px;color:#e0e0f0;';
   const hint = document.createElement('div');
-  hint.textContent = 'Tap a tag to add it to its queue; tap again to remove. ' +
-    'T applies the last tag without opening this sheet.';
+  const hintBase = 'Tap a tag to add it to its queue; tap again to remove. ' +
+    'T applies the last added tag set without opening this sheet.';
+  hint.textContent = hintBase;
   hint.style.cssText = 'font-size:12px;color:#8a8aaa;margin-bottom:12px;';
   const pickerRow = document.createElement('div');
   pickerRow.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
+  // Optimistic UI (2026-12-19): taps render instantly, the server
+  // resolves async, failures roll back visibly in the hint. `dirty`
+  // stops the open-time fresh read from overwriting a tap that
+  // landed before it answered.
+  let dirty = false;
+  // Last-set accumulation for THIS sheet (see quickTagPlan): adds
+  // accumulate, removing a just-added tag shrinks the set, and an
+  // emptied set restores whatever was last before the sheet opened.
+  const prevLastSet = getLastTagSet();
+  let sessionAdded = [];
+  const syncLastSet = () => setLastTagSet(
+    sessionAdded.length ? sessionAdded : prevLastSet);
+  const showError = msg => {
+    hint.textContent = `⚠ ${msg} — rolled back.`;
+    hint.style.color = '#ff9a9a';
+  };
+  const clearError = () => { hint.textContent = hintBase; hint.style.color = '#8a8aaa'; };
 
   const render = () => {
-    const last = getLastTag();
+    const lastSet = getLastTagSet();
     pickerRow.replaceChildren();
     for (const name of nameList) {
       const on = have.has(name);
@@ -550,26 +662,53 @@ export async function openTagPicker({ path, bank, root, names, current,
       b.type = 'button';
       b.dataset.tag = name;
       b.setAttribute('aria-pressed', String(on));
-      b.textContent = `${on ? '✓ ' : '+ '}${name}${name === last ? ' · last' : ''}`;
+      // "Last" indicator (2026-12-19): a yellow highlight, NO text
+      // change — the old last-suffix changed the button's width
+      // and made the row jump whenever the last tag moved. Border
+      // stays 1px and the ring is an inset shadow, so highlighting
+      // is layout-neutral in both states.
+      const isLast = lastSet.includes(name);
+      b.dataset.last = isLast ? '1' : '';
+      b.title = isLast ? `${name} — in the last added set (T applies the set)` : name;
+      b.textContent = `${on ? '✓ ' : '+ '}${name}`;
       b.style.cssText = 'min-height:48px;min-width:48px;font-size:14px;cursor:pointer;' +
         'border-radius:10px;padding:8px 14px;' + (on
           ? 'background:#5b4a8a;border:1px solid #9a7adf;color:#fff;'
-          : 'background:#22223a;border:1px solid #4a4a6c;color:#e0e0f0;');
+          : 'background:#22223a;border:1px solid #4a4a6c;color:#e0e0f0;')
+        + (isLast ? 'border-color:#ffd23f;box-shadow:inset 0 0 0 2px #ffd23f;' : '');
       b.addEventListener('click', async () => {
         const plan = togglePlan([...have], name);
+        // Instant UI first; the write resolves behind it.
+        dirty = true;
+        have = new Set(plan.next);
+        if (plan.action === 'add') {
+          if (!sessionAdded.includes(name)) sessionAdded.push(name);
+        } else {
+          sessionAdded = sessionAdded.filter(t => t !== name);
+        }
+        syncLastSet();
+        render();
+        if (onChanged) onChanged([...have]);
         try {
           if (plan.action === 'remove') {
             // No confirm (Alexander, 2026-12-11): removal is one tap.
             await removeTag(path, name, bank, root);
-            have.delete(name);
           } else {
             await setTags(path, plan.next, bank, root);
-            have.add(name);
-            setLastTag(name);
           }
+          clearError();
+        } catch (err) {
+          have = new Set(rollbackToggle([...have], name, plan.action));
+          if (plan.action === 'add') {
+            sessionAdded = sessionAdded.filter(t => t !== name);
+          } else if (have.has(name) && !sessionAdded.includes(name)) {
+            sessionAdded.push(name);
+          }
+          syncLastSet();
           render();
           if (onChanged) onChanged([...have]);
-        } catch (err) { alert(`tag failed: ${err.message}`); }
+          showError(`tag failed: ${err.message}`);
+        }
       });
       pickerRow.appendChild(b);
     }
@@ -578,9 +717,10 @@ export async function openTagPicker({ path, bank, root, names, current,
   // Fresh toggle state, root/bank-qualified; a failed read keeps the
   // caller's state and says so in the hint rather than lying empty.
   fetchTagsOne(path, bank, root).then(tags => {
+    if (dirty) return;   // a tap already landed; its state wins
     have = new Set(tags); render();
     if (onChanged) onChanged([...have]);
-  }).catch(() => { hint.textContent += ' (could not re-read current tags)'; });
+  }).catch(() => { if (!dirty) hint.textContent += ' (could not re-read current tags)'; });
 
   // Type-to-create: new name -> registry -> applied to this image.
   const createRow = document.createElement('div');
@@ -598,26 +738,66 @@ export async function openTagPicker({ path, bank, root, names, current,
   const create = async () => {
     const v = normalizeTagName(input.value);
     if (!v.ok) { alert(v.error); return; }
+    // Optimistic: the chip appears + applies instantly under the
+    // typed spelling; the registry's canonical spelling (case-
+    // insensitive dedupe) swaps in when it answers. Rollback
+    // removes the chip/assignment and restores the typed text.
+    const existing = nameList.find(n => n.toLowerCase() === v.name.toLowerCase());
+    const optimisticName = existing || v.name;
+    const wasCarried = have.has(optimisticName);
+    dirty = true;
+    if (!existing) {
+      nameList = [...nameList, v.name];
+      if (onNamesChanged) onNamesChanged(nameList);
+    }
+    have.add(optimisticName);
+    if (!sessionAdded.includes(optimisticName)) sessionAdded.push(optimisticName);
+    syncLastSet();
+    input.value = '';
+    render();
+    if (onChanged) onChanged([...have]);
+    let createdNames = null;
     try {
       const d = await addTagName(v.name);
+      createdNames = d.names;
       nameList = d.names;
       if (onNamesChanged) onNamesChanged(nameList);
-      if (!have.has(d.name)) {
-        await setTags(path, [...have, d.name], bank, root);
+      if (d.name !== optimisticName) {
+        have.delete(optimisticName);
         have.add(d.name);
+        sessionAdded = sessionAdded.map(t => (t === optimisticName ? d.name : t));
+        syncLastSet();
       }
-      setLastTag(d.name);
-      input.value = '';
+      if (!wasCarried) await setTags(path, [...have], bank, root);
       render();
       if (onChanged) onChanged([...have]);
-    } catch (err) { alert(`create tag failed: ${err.message}`); }
+      clearError();
+    } catch (err) {
+      // A name the registry did create stays listed; only the
+      // assignment (and a never-created optimistic chip) rolls back.
+      nameList = createdNames || nameList.filter(n => n !== v.name);
+      if (onNamesChanged) onNamesChanged(nameList);
+      if (!wasCarried) {
+        have.delete(optimisticName);
+        for (const n of [...have]) {
+          if (n.toLowerCase() === v.name.toLowerCase()) have.delete(n);
+        }
+      }
+      sessionAdded = sessionAdded.filter(
+        t => t.toLowerCase() !== v.name.toLowerCase());
+      syncLastSet();
+      input.value = v.name;
+      render();
+      if (onChanged) onChanged([...have]);
+      showError(`create tag failed: ${err.message}`);
+    }
   };
   addBtn.addEventListener('click', create);
   input.addEventListener('keydown', e => { if (e.key === 'Enter') create(); });
   createRow.append(input, addBtn);
 
   // Sticky switch: while on, T / the viewer repeat button applies the
-  // last tag AND advances to the next image (succession tagging).
+  // last added tag set AND advances to the next image (succession).
   const stickyRow = document.createElement('label');
   stickyRow.style.cssText = 'display:flex;align-items:center;gap:10px;min-height:48px;' +
     'font-size:13px;color:#e0e0f0;cursor:pointer;margin-top:6px;';
@@ -627,7 +807,7 @@ export async function openTagPicker({ path, bank, root, names, current,
   stickyBox.style.cssText = 'width:22px;height:22px;';
   stickyBox.addEventListener('change', () => setSticky(stickyBox.checked));
   stickyRow.append(stickyBox,
-    document.createTextNode('Sticky: T applies the last tag and advances to the next image'));
+    document.createTextNode('Sticky: T applies the last added tag set and advances to the next image'));
 
   const closeBar = document.createElement('div');
   closeBar.style.cssText = 'display:flex;justify-content:flex-end;margin-top:8px;';
@@ -654,7 +834,7 @@ export async function openTagPicker({ path, bank, root, names, current,
 // Studio / FaceCycle open buttons and a manual ✕ clear. Universal —
 // the server fold, not the loaded grid. onChanged() fires after a
 // clear so the host can refresh badges/caches.
-export function renderQueuePanel(host, { onChanged } = {}) {
+export function renderQueuePanel(host, { onChanged, onClose } = {}) {
   let selected = null;
   host.innerHTML = '';
   const wrap = document.createElement('div');
@@ -673,6 +853,15 @@ export function renderQueuePanel(host, { onChanged } = {}) {
   refreshBtn.textContent = '↻ Refresh';
   refreshBtn.style.cssText = 'min-height:44px;margin-left:auto;';
   head.append(title, sub, refreshBtn);
+  if (onClose) {
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button'; closeBtn.className = 'ee-btn';
+    closeBtn.textContent = '✕ Close';
+    closeBtn.title = 'Close queues — back to Gallery';
+    closeBtn.style.cssText = 'min-height:44px;min-width:44px;';
+    closeBtn.addEventListener('click', onClose);
+    head.appendChild(closeBtn);
+  }
   const chips = document.createElement('div');
   chips.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
   const list = document.createElement('div');

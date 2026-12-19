@@ -12,6 +12,7 @@ const BUILD = '2026-12-16y';
 import { planSend } from './send-to.js';
 import { studioState } from './modules/studio-state.js';
 import { resolveHash } from './modules/studio-tabs.js';
+import { openSettingsPanel } from './modules/settings.js';
 
 const registry = [];
 const mounted = new Map(); // name -> { panelEl }
@@ -113,6 +114,19 @@ function buildTabs() {
   };
   studioState().subscribe(syncChip);
   syncChip(studioState().restore());
+  // Settings gear (2026-12-19): fixed top-right, always reachable —
+  // the tabbar scrolls horizontally on a phone, so a gear in its
+  // flow could sit off-screen. The build marker + working chip
+  // shift left of it (tabbar padding-right in index.html). v1 panel
+  // is tag management only.
+  const gear = document.createElement('button');
+  gear.id = 'settings-gear';
+  gear.type = 'button';
+  gear.textContent = '⚙';
+  gear.title = 'Settings — work-tag management';
+  gear.setAttribute('aria-label', 'Settings');
+  gear.addEventListener('click', () => openSettingsPanel());
+  document.body.appendChild(gear);
 }
 
 function mountAll() {
@@ -170,6 +184,7 @@ Promise.all([
   // release as the rollback path (design §5) — their exported register
   // helpers restore the old tabs if ever re-imported.
   import(`./modules/studio.js?v=${BUILD}`),
+  import(`./modules/workflow-vault.js?v=${BUILD}`),
 ]).then(() => {
   buildTabs();
   mountAll();

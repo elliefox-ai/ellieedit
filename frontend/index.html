@@ -25,7 +25,7 @@
     display: flex;
     background: #161628;
     border-bottom: 1px solid #2a2a44;
-    padding: 6px 10px 0;
+    padding: 6px 58px 0 10px;  /* right room for the fixed settings gear */
     gap: 4px;
     flex-shrink: 0;
     overflow-x: auto;
@@ -48,6 +48,21 @@
     white-space: nowrap;
   }
   .tab.active { background: #0f0f1a; color: #e0e0f0; border-color: #4a4a6c; }
+  /* Settings gear (2026-12-19): fixed top-right over the tabbar's
+     reserved right padding; build marker + working chip sit left
+     of it. 44px target on phone, compact on desktop. */
+  #settings-gear {
+    position: fixed; z-index: 300;
+    top: calc(2px + env(safe-area-inset-top, 0px));
+    right: calc(6px + env(safe-area-inset-right, 0px));
+    width: 44px; height: 38px; min-width: 44px;
+    display: grid; place-items: center;
+    background: #2d2d44; color: #e0e0f0; font-size: 18px;
+    border: 1px solid #5a5a7a; border-radius: 10px; cursor: pointer;
+  }
+  @media (max-width: 900px) {
+    #settings-gear { height: 44px; min-height: 44px; }
+  }
   .tab .icon { font-size: 15px; }
   #module-host { flex: 1; min-height: 0; position: relative; }
   .module-panel { position: absolute; inset: 0; display: none; flex-direction: column; }

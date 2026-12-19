@@ -276,3 +276,46 @@ export function studioState() {
   });
   return _singleton;
 }
+
+// Send-2 workflow selection (2026-12-19): nearest two-input workflow.
+// Rule, in order: (1) current composed workflow already refs>=2 and
+// available — keep; (2) same family + same model, other mode;
+// (3) same family, other models in declared order; (4) other families
+// by workflow config order. Returns {family, model, edit, keep} or
+// null when no available two-input workflow exists (caller reports
+// honestly, never silently drops the second image).
+export function pickTwoInputWorkflow({ family, model, edit, families, wfDefs } = {}) {
+  const defs = new Map((wfDefs || []).map(w => [w.id, w]));
+  const two = id => {
+    const d = id && defs.get(id);
+    return !!(d && d.available && ((d.caps && d.caps.refs) || 0) >= 2);
+  };
+  const modelsOf = fam => ((families || {})[fam] || {}).models || null;
+  const cur = modelsOf(family);
+  const curM = cur && (cur[model] || Object.values(cur)[0]);
+  const curId = curM ? ((edit && curM.edit) ? curM.edit : curM.gen) : family;
+  if (two(curId)) return { family, model: model || null, edit: !!edit, keep: true };
+  if (curM) {  // same model, other mode
+    const altEdit = !edit;
+    const altId = altEdit ? curM.edit : curM.gen;
+    if (two(altId)) return { family, model, edit: altEdit, keep: false };
+  }
+  if (cur) {  // same family, other models
+    for (const [m, mv] of Object.entries(cur)) {
+      if (m === model) continue;
+      if (two(mv.gen)) return { family, model: m, edit: false, keep: false };
+      if (two(mv.edit)) return { family, model: m, edit: true, keep: false };
+    }
+  }
+  for (const w of wfDefs || []) {  // config order, other families
+    if (!two(w.id)) continue;
+    for (const [fam, fd] of Object.entries(families || {})) {
+      for (const [m, mv] of Object.entries((fd && fd.models) || {})) {
+        if (mv && mv.gen === w.id) return { family: fam, model: m, edit: false, keep: false };
+        if (mv && mv.edit === w.id) return { family: fam, model: m, edit: true, keep: false };
+      }
+    }
+    return { family: w.family || w.id, model: null, edit: false, keep: false };
+  }
+  return null;
+}

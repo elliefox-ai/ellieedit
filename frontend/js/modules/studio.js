@@ -16,10 +16,11 @@
 // the previous layout for one release.
 import { registerModule, registerReceiver, toast } from '../shell.js';
 import { createMoreButton } from './ee-more.js';
+import { saveWorkflow } from './workflow-save.js';
 import { announceGalleryFiles, announceLibraryFiles } from './listing-sync.js';
-import { studioState, galleryFileUrl, restoreReport } from './studio-state.js';
+import { studioState, galleryFileUrl, restoreReport, pickTwoInputWorkflow } from './studio-state.js';
 import { createCandidates, pathFromViewUrl, candDrawerOpen } from './studio-candidates.js';
-import { captureLast, lastMaskNote, planReapply, maskAlpha } from './studio-mask.js';
+import { captureLast, lastMaskNote, planReapply, maskAlpha, maskRestoreOnStroke } from './studio-mask.js';
 import { askTag, loadTagMemory, recordTag } from '../components/tag-picker.js';
 import { fetchTagsBatch, collectLineageTags, setTags, removeTag, createQueueSavePanel, maybeCompleteQueue, getQueueContext, setQueueContext, queueContextApplies, splitTagStates } from './work-tags.js';
 import { buildSnapshot, validSnapshot, snapshotDiffers, markMissing } from './studio-session.js';
@@ -674,6 +675,7 @@ function panelHTML() {
       <button data-id="pinbase" title="Pin the current image as the Before baseline for this workflow" hidden>📌 Pin</button>
       <button data-id="history" title="Generation history — view, re-base, or step back through the stack">🕘 History</button>
       <button data-id="paste" title="Paste an image from the clipboard as the working image">📋 Paste</button>
+      <button data-id="workflow-save" title="Save the canvas image + its embedded Comfy workflow to the Workflow tab">🧩 Workflow</button>
       <button data-id="copy" title="Copy the working image to the clipboard (downloads if clipboard is unavailable)">⧉ Copy</button>
       <button class="st-clear" data-id="clear" title="Clear working image" hidden>✕ clear</button>
       <button data-id="fit" title="Reset zoom to fit" hidden>⤢ Fit</button>
@@ -972,7 +974,7 @@ export function mountStudio(panel, jobbar) {
   const root = panel.querySelector('.st-root');
   const $ = id => panel.querySelector(`[data-id="${id}"]`);
   const el = Object.fromEntries(['chip', 'chip-name', 'chip-res', 'clear', 'fit', 'imm',
-    'history', 'paste', 'copy', 'hist-strip', 'hist-view', 'hist-prev', 'hist-next', 'hist-label', 'hist-base', 'hist-set', 'hist-close',
+    'history', 'paste', 'copy', 'workflow-save', 'hist-strip', 'hist-view', 'hist-prev', 'hist-next', 'hist-label', 'hist-base', 'hist-set', 'hist-close',
     'pinbase', 'restorepin',
     'canvasarea', 'frame', 'img-a', 'wrap-b', 'img-b', 'maskview', 'cmpbar', 'cmpdiv',
     'strip', 'cands', 'cand-toggle', 'cand-minis', 'push-canvas', 'save-drop', 'save-toggle', 'save-menu', 'wf', 'segrow', 'seg-model', 'seg-model-lab', 'seg-edit', 'prompt', 'promptmode', 'prompt-wrap', 'motley-wrap',
@@ -1896,7 +1898,9 @@ export function mountStudio(panel, jobbar) {
       // the signal they want the mask visible again. (The pinch path
       // above still cancels a stroke outright.)
       showMask();
-      setMaskSoft(false);   // begin draw = fuller strength
+      // No opacity restore here: pointerdown is not yet a stroke —
+      // a second finger makes it a pinch (2026-12-19). The restore
+      // waits for maskRestoreOnStroke (move / tap-stroke lift).
       masking = true; _maskLastPt = null;
       pushMaskUndo();
       el.canvasarea.setPointerCapture(e.pointerId);
@@ -1919,12 +1923,19 @@ export function mountStudio(panel, jobbar) {
       zoomTx += dx; zoomTy += dy;
       clampZoomPan(); applyZoom();
     } else if (zPointers.size === 1 && masking) {
+      if (maskRestoreOnStroke({ phase: 'move', pointers: zPointers.size, masking })) {
+        setMaskSoft(false);   // proven stroke = fuller strength
+      }
       maskStroke(e);
     }
   });
   const zUp = e => {
+    const restore = maskRestoreOnStroke(
+      { phase: 'up', pointers: zPointers.size, masking });
     zPointers.delete(e.pointerId);
     // A stroke ends when its pointer lifts (update.js endMask).
+    // A tap-stroke (down+up, never a pinch/pan) restores on lift.
+    if (restore) setMaskSoft(false);
     masking = false; _maskLastPt = null;
     if (zPointers.size < 2) { zPinch = null; if (zoomScale <= 1.05) { zoomScale = 1; zoomTx = 0; zoomTy = 0; applyZoom(); } }
   };
@@ -2049,7 +2060,10 @@ export function mountStudio(panel, jobbar) {
     maskSoft = soft;
     drawMaskView();
   }
-  el['mask-paint'].addEventListener('click', () => { maskMode = 'paint'; setMaskSoft(false); });
+  // Paint click alone does NOT restore opacity (2026-12-19): it only
+  // arms the brush. The next actual stroke restores (see above) —
+  // this deliberately supersedes the 2026-12-18 Paint-click restore.
+  el['mask-paint'].addEventListener('click', () => { maskMode = 'paint'; });
   el['mask-erase'].addEventListener('click', () => { maskMode = 'erase'; });
   // Hide-mask toggle: hides only the overlay canvas — the mask data is
   // never cleared. Paint/Erase are disabled while hidden (clear
@@ -2180,7 +2194,48 @@ export function mountStudio(panel, jobbar) {
     const b = e.target.closest('[data-verb]');
     if (b) showVerb(b.dataset.verb);
   });
-  el.runbtn.addEventListener('click', () => {
+  // Blur-and-fire (2026-12-19 prompt-focus hitbox): with a prompt
+  // box focused, the first tap on Generate was spent blurring /
+  // dismissing the keyboard; the dvh-sized rail + prompt drawer
+  // shift as it goes, so the button moves between pointerdown and
+  // pointerup and the click synthesizes elsewhere (or nowhere) —
+  // Generate only fired on a second tap, after a click elsewhere
+  // had already blurred the prompt. Fix: when a prompt field holds
+  // focus, capture the pointer on the button at pointerdown, blur
+  // the prompt ourselves, and fire on pointerup (still inside the
+  // button) in the same motion; the trailing click is suppressed
+  // so it can never double-fire. Unfocused taps and keyboard
+  // activation keep the plain click path untouched.
+  function wireRunButton(btn, action) {
+    let armedPointer = null, suppressClick = false;
+    btn.addEventListener('pointerdown', e => {
+      suppressClick = false;   // a fresh press is never the trailing click
+      const ae = document.activeElement;
+      if (btn.disabled || !ae
+          || ![el.prompt, el.mprompt, el['promptdrawer-text']].includes(ae)) return;
+      armedPointer = e.pointerId;
+      try { btn.setPointerCapture(e.pointerId); } catch { /* capture is best-effort */ }
+      if (ae === el['promptdrawer-text']) el.promptdrawer.classList.remove('open');
+      ae.blur();
+    });
+    btn.addEventListener('pointerup', e => {
+      if (armedPointer === null || e.pointerId !== armedPointer) return;
+      armedPointer = null;
+      suppressClick = true;
+      const r = btn.getBoundingClientRect();
+      const inside = !r.width || (e.clientX >= r.left && e.clientX <= r.right
+        && e.clientY >= r.top && e.clientY <= r.bottom);
+      if (inside && !btn.disabled) action();
+    });
+    btn.addEventListener('pointercancel', e => {
+      if (e.pointerId === armedPointer) armedPointer = null;
+    });
+    btn.addEventListener('click', () => {
+      if (suppressClick) { suppressClick = false; return; }
+      action();
+    });
+  }
+  wireRunButton(el.runbtn, () => {
     if (verb === 'generate') generate();
     else if (verb === 'mask') runMask();
     else showVerb('provenance');
@@ -2831,16 +2886,17 @@ Uncheck any that are addressed; the save keeps the rest.`;
         say('edit workflows need a working image — set one from Gallery or a candidate first', true);
         return;
       }
-      // Reference-slot guards (2026-12-03): on a workflow whose caps keep
-      // references in every mode (or carry two slots), the working image IS
-      // Reference 1 and Reference 2 must be set — the graph's baked
-      // LoadImage defaults are never what the operator meant to render.
+      // Reference-slot guard (2026-12-03, narrowed 2026-12-19): on a
+      // workflow whose caps keep references in every mode (or carry
+      // two slots), the working image IS Reference 1 and must be set
+      // — the graph's baked LoadImage defaults are never what the
+      // operator meant to render. Reference 2 is OPTIONAL by
+      // default: no second input bypasses silently, no warning —
+      // the backend rewires past the second ReferenceLatent hop and
+      // reference 1 drives a single-reference render (the
+      // 2026-12-04 backend rule this guard used to contradict).
       if ((alwaysRef || twoRef) && !st0.path) {
         say('this workflow uses the working image as Reference 1 — set one from Gallery or a candidate first', true);
-        return;
-      }
-      if (twoRef && !ref2) {
-        say('this workflow needs Reference 2 — upload one in the slot beside the source', true);
         return;
       }
       // edit graphs consume the reference at any denoise — always inject.
@@ -4479,7 +4535,17 @@ Uncheck any that are addressed; the save keeps the rest.`;
       else say('clipboard unavailable — downloaded the file instead', true);
     } catch (err) { say(`copy failed: ${err.message}`, true); }
   });
-  el.genfab.addEventListener('click', () => {
+  // Save workflow (2026-12-19): rescue the canvas image's embedded
+  // Comfy workflow into the Workflow tab vault — previewed candidate
+  // first (what's on canvas), else viewed stack entry, else working.
+  el['workflow-save'].addEventListener('click', () => {
+    const path = (previewed && previewed.path)
+      || (stack && current(stack) && current(stack).path)
+      || studioState().get().path;
+    if (!path) { say('no image on canvas to save a workflow from', true); return; }
+    saveWorkflow({ root: 'studio', path }, (m, err) => say(m, err));
+  });
+  wireRunButton(el.genfab, () => {
     if (busy) return;
     // The fab runs the ACTIVE tab: Generate generates, Mask runs the
     // mask edit, Provenance has nothing to run — go generate instead.
@@ -4559,42 +4625,26 @@ Uncheck any that are addressed; the save keeps the rest.`;
   // like a picked File).
   async function acceptPairFromGallery(path1, path2) {
     if (!path1) return false;
-    const twoOf = id => ((capsOf(id).refs || 0) >= 2) ? id : null;
-    let target = null;
-    if (twoOf(composeWorkflow())) {
-      target = { keep: true };                                  // (a)
-    } else {
-      const v = familyVariants() || {};
-      for (const [model, mv] of Object.entries(v)) {            // (b) same family
-        if (twoOf(mv.gen) || twoOf(mv.edit)) { target = { family: el.wf.value, model }; break; }
-      }
-      if (!target) {
-        for (const w of wfDefs) {                               // (c) config order
-          if (!w.available || !twoOf(w.id)) continue;
-          let found = null;                                     // resolve id → family+model
-          for (const [fam, fd] of Object.entries(FAMILY_MODELS)) {
-            for (const [model, mv] of Object.entries((fd && fd.models) || {})) {
-              if (mv && (mv.gen === w.id || mv.edit === w.id)) { found = { family: fam, model }; break; }
-            }
-            if (found) break;
-          }
-          target = found || { family: w.family || w.id, model: null };
-          break;
-        }
-      }
-      if (!target) { toast('no two-image workflow available for the pair', true); return false; }
-      if ([...el.wf.options].some(o => o.value === target.family && !o.disabled)) {
-        el.wf.value = target.family;
-        restoreFamilyState();
-        const v2 = familyVariants();
-        if (target.model && v2 && v2[target.model]) wfModel = target.model;
-        saveFamilyState(); renderVariants();
-        if (loraUI.auto) loraUI.openRoot = null;
-        renderLoras();
-      } else {
+    // Nearest two-input workflow (2026-12-19): keep current, else same
+    // model other mode, same family, then config order. No candidate =
+    // honest refusal, second image never silently dropped.
+    const target = pickTwoInputWorkflow({
+      family: el.wf.value, model: wfModel, edit: wfEdit,
+      families: FAMILY_MODELS, wfDefs });
+    if (!target) { toast('no two-image workflow available for the pair', true); return false; }
+    if (!target.keep) {
+      if (![...el.wf.options].some(o => o.value === target.family && !o.disabled)) {
         toast(`cannot switch to ${target.family} — unavailable`, true);
         return false;
       }
+      el.wf.value = target.family;
+      restoreFamilyState();
+      const v2 = familyVariants();
+      if (target.model && v2 && v2[target.model]) wfModel = target.model;
+      wfEdit = !!target.edit;
+      saveFamilyState(); renderVariants();
+      if (loraUI.auto) loraUI.openRoot = null;
+      renderLoras();
     }
     // Slots: image 1 becomes the working image (reference 1), image 2 the
     // Reference 2 slot.
