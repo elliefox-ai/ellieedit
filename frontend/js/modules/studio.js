@@ -4674,6 +4674,13 @@ Uncheck any that are addressed; the save keeps the rest.`;
     return true;
   }
   _pairBridge = acceptPairFromGallery;
+  // Drain a pair that arrived before the bridge existed (2026-12-19
+  // field report: Send 2 degraded to first-image-only when the pair
+  // landed mid-mount — now queued above, processed here).
+  if (_pendingPair) {
+    const pp = _pendingPair; _pendingPair = null;
+    acceptPairFromGallery(pp[0], pp[1]);
+  }
 
   // ── first paint: everything configures exactly ONCE, at mount. No
   // activation-event config reload — the store + session state survive
@@ -4723,6 +4730,7 @@ registerModule({
 //
 // Both return false when Studio is not mounted (nothing to bridge into).
 let _pairBridge = null;   // set by mountStudio: async (path1, path2) => boolean
+let _pendingPair = null;  // pair received before mount — processed on bridge set
 export async function sendImageToStudio(path, name) {
   if (!path) return false;
   window.dispatchEvent(new CustomEvent('ellieedit:studio-set-working',
@@ -4731,7 +4739,11 @@ export async function sendImageToStudio(path, name) {
 }
 export async function sendPairToStudio(path1, path2) {
   if (_pairBridge) return _pairBridge(path1, path2);
-  // Studio not mounted (or pre-bridge build): degrade to the single-image
-  // send — the first image becomes the working image, the second is lost.
-  return sendImageToStudio(path1);
+  // Bridge not wired yet (pre-bridge build, or mount still in flight when
+  // the pair landed — 2026-12-19 field report: silent single-image drop
+  // with no workflow switch). Never silently drop the second image:
+  // queue the pair; mountStudio drains it the moment the bridge is set.
+  _pendingPair = [path1, path2];
+  toast('send 2: studio still mounting — pair queued, will land together');
+  return true;
 }
