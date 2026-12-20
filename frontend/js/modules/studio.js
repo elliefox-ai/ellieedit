@@ -4631,14 +4631,22 @@ Uncheck any that are addressed; the save keeps the rest.`;
     }
   });
 
-  // ── Gallery pair bridge (G11, 2026-12-09) ── registered into the
-  // module-level export sendPairToStudio. Precedence: (a) current composed
+  // ── Gallery pair bridge (G11, 2026-12-09; event-based 2026-12-19f)
+  // ── pairs arrive via the ellieedit:studio-send-pair window event —
+  // the SAME mechanism as the set-working listener above, which is
+  // proven to work on every device (the module-state bridge kept
+  // failing to wire in the field). acceptPairFromGallery is hoisted.
   // workflow already two-image (caps.refs >= 2) → keep it; (b) the current
   // family has a two-image variant → switch the model toggle; (c) first
   // available two-image workflow in config order wins. Slots: image1 →
   // working image (reference 1) via the existing send-to mechanism,
   // image2 → the Reference 2 slot (a gallery path, fetched into the slot
   // like a picked File).
+  window.addEventListener('ellieedit:studio-send-pair', e => {
+    const d = e.detail || {};
+    if (!d.path1 || !d.path2) return;
+    acceptPairFromGallery(d.path1, d.path2).catch(err => toast(`send 2 failed: ${err.message}`, true));
+  });
   async function acceptPairFromGallery(path1, path2) {
     if (!path1) return false;
     // Nearest two-input workflow (2026-12-19): keep current, else same
@@ -4673,13 +4681,10 @@ Uncheck any that are addressed; the save keeps the rest.`;
     say(`pair received: working + ref2 → keep=${!!target.keep} composed=${composeWorkflow()} refs=${(curCaps().refs || 0)} (${target.keep ? 'workflow kept' : 'switched'})`);
     return true;
   }
-  _pairBridge = acceptPairFromGallery;
-  // NOTE: the queued-pair DRAIN lives at the END of the first-paint IIFE
-  // below, NOT here (2026-12-19 field bug): draining here ran the pair
-  // against an empty config (FAMILY_MODELS/wfDefs load in the IIFE), so
-  // pickTwoInputWorkflow found nothing and the pair died silently — and
-  // the later session-restore clobbered whatever the pair had set.
-  // Config + session state must exist before a pair processes.
+  // (2026-12-19f: the old module-state pair bridge was removed — its
+  // wiring never completed on one device in the field, silently
+  // dropping pairs forever. Pairs now arrive via the window event
+  // above, the same proven path as single-image sends.)
 
   // ── first paint: everything configures exactly ONCE, at mount. No
   // activation-event config reload — the store + session state survive
@@ -4691,15 +4696,6 @@ Uncheck any that are addressed; the save keeps the rest.`;
     const last = await loadPresets();
     if (last) applyState(last);
     restored = true;
-    // Drain a pair that arrived before config/session were ready (the
-    // bridge is wired above, long before this line — the queue is the
-    // only safe place for early pairs). Drain LAST: config, session
-    // restore and initial renders all exist now.
-    if (_pendingPair) {
-      const pp = _pendingPair; _pendingPair = null;
-      try { await acceptPairFromGallery(pp[0], pp[1]); }
-      catch (err) { toast(`send 2 failed: ${err.message}`, true); }
-    }
   })();
   studioState().restore();
   showVerb('generate');
@@ -4737,8 +4733,6 @@ registerModule({
 //     2 accepts a gallery path by fetching its bytes into the slot.
 //
 // Both return false when Studio is not mounted (nothing to bridge into).
-let _pairBridge = null;   // set by mountStudio: async (path1, path2) => boolean
-let _pendingPair = null;  // pair received before mount — processed on bridge set
 export async function sendImageToStudio(path, name) {
   if (!path) return false;
   window.dispatchEvent(new CustomEvent('ellieedit:studio-set-working',
@@ -4746,12 +4740,14 @@ export async function sendImageToStudio(path, name) {
   return true;
 }
 export async function sendPairToStudio(path1, path2) {
-  if (_pairBridge) return _pairBridge(path1, path2);
-  // Bridge not wired yet (pre-bridge build, or mount still in flight when
-  // the pair landed — 2026-12-19 field report: silent single-image drop
-  // with no workflow switch). Never silently drop the second image:
-  // queue the pair; mountStudio drains it the moment the bridge is set.
-  _pendingPair = [path1, path2];
-  toast('send 2: studio still mounting — pair queued, will land together');
+  // Event-based (2026-12-19f): the pair travels the SAME window-event
+  // path as the single-image send above — Studio's mounted listener
+  // (registered with the set-working listener at mount) picks it up.
+  // The previous module-state bridge kept failing to wire on one device
+  // (queue toast forever) while single sends worked — same mechanism,
+  // no module-state dependency, no instance mismatch, no queue needed.
+  if (!path1 || !path2) return false;
+  window.dispatchEvent(new CustomEvent('ellieedit:studio-send-pair',
+    { detail: { path1, path2 } }));
   return true;
 }
