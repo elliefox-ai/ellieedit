@@ -676,6 +676,7 @@ function panelHTML() {
       <button data-id="history" title="Generation history — view, re-base, or step back through the stack">🕘 History</button>
       <button data-id="paste" title="Paste an image from the clipboard as the working image">📋 Paste</button>
       <button data-id="workflow-save" title="Save the canvas image + its embedded Comfy workflow to the Workflow tab">🧩 Workflow</button>
+      <button data-id="separate-figure" title="Separate the figure from the canvas image into a Puppet Theater project (figure layer + original background)">✂ Separate</button>
       <button data-id="copy" title="Copy the working image to the clipboard (downloads if clipboard is unavailable)">⧉ Copy</button>
       <button class="st-clear" data-id="clear" title="Clear working image" hidden>✕ clear</button>
       <button data-id="fit" title="Reset zoom to fit" hidden>⤢ Fit</button>
@@ -974,7 +975,7 @@ export function mountStudio(panel, jobbar) {
   const root = panel.querySelector('.st-root');
   const $ = id => panel.querySelector(`[data-id="${id}"]`);
   const el = Object.fromEntries(['chip', 'chip-name', 'chip-res', 'clear', 'fit', 'imm',
-    'history', 'paste', 'copy', 'workflow-save', 'hist-strip', 'hist-view', 'hist-prev', 'hist-next', 'hist-label', 'hist-base', 'hist-set', 'hist-close',
+    'history', 'paste', 'copy', 'workflow-save', 'separate-figure', 'hist-strip', 'hist-view', 'hist-prev', 'hist-next', 'hist-label', 'hist-base', 'hist-set', 'hist-close',
     'pinbase', 'restorepin',
     'canvasarea', 'frame', 'img-a', 'wrap-b', 'img-b', 'maskview', 'cmpbar', 'cmpdiv',
     'strip', 'cands', 'cand-toggle', 'cand-minis', 'push-canvas', 'save-drop', 'save-toggle', 'save-menu', 'wf', 'segrow', 'seg-model', 'seg-model-lab', 'seg-edit', 'prompt', 'promptmode', 'prompt-wrap', 'motley-wrap',
@@ -4544,6 +4545,21 @@ Uncheck any that are addressed; the save keeps the rest.`;
       || studioState().get().path;
     if (!path) { say('no image on canvas to save a workflow from', true); return; }
     saveWorkflow({ root: 'studio', path }, (m, err) => say(m, err));
+  });
+  // Separate figure (2026-12-19): the canvas image (previewed candidate,
+  // else viewed stack entry, else working image — same choice as Save
+  // workflow) goes to Puppet Theater as a one-action separation. The
+  // original file is untouched; Puppet builds a new project from a copy.
+  el['separate-figure'].addEventListener('click', () => {
+    const path = (previewed && previewed.path)
+      || (stack && current(stack) && current(stack).path)
+      || studioState().get().path;
+    if (!path) { say('no image on canvas to separate', true); return; }
+    window.dispatchEvent(new CustomEvent('ellieedit:send-to', { detail: {
+      target: 'puppet', as: 'separate',
+      urls: [galleryFileUrl(path)],
+      names: [path.split('/').pop() || 'image.png'],
+      source: 'Studio' } }));
   });
   wireRunButton(el.genfab, () => {
     if (busy) return;

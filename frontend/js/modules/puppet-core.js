@@ -83,7 +83,54 @@ export function normalizeState(raw) {
     // the per-layer erase/cutout masks and the canvas rendermask are three
     // separate channels and must never alias (v1.1 spec item 4).
     rendermask: assetName(r.rendermask),
+    separation: normalizeSeparation(r.separation),
   };
+}
+
+/** Figure-separation metadata (2026-12-19), mirror of puppet.py's
+ * _validate_separation: figure layer id, the untouched original
+ * background asset (kept for undo/restore after a hole inpaint swaps
+ * the background), the segmentation engine that made the cut, and the
+ * figure's frame fraction. Junk collapses to null. */
+export function normalizeSeparation(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const figure_id = String(raw.figure_id || '').slice(0, 64) || null;
+  const original_background = assetName(raw.original_background);
+  if (!figure_id && !original_background) return null;
+  const f = Number(raw.figure_fraction);
+  return {
+    figure_id,
+    original_background,
+    engine: String(raw.engine || '').slice(0, 64) || null,
+    figure_fraction: Number.isFinite(f) ? Math.min(1, Math.max(0, f)) : null,
+  };
+}
+
+/** The separated project's state (mirror of build_separate_state):
+ * canvas = image size, background = original, ONE merged figure layer
+ * = original pixels + cutout mask, identity-placed. Multiple figures
+ * arrive merged into that single layer (u2net has no instance notion;
+ * per-figure layers are deferred). */
+export const SEPARATE_SINGLE_FIGURE_NOTE =
+  'All figures land as ONE merged figure layer — per-figure layers are deferred.';
+
+export function makeSeparateState({ name, width, height, originalAsset,
+    cutoutAsset, engine, figureFraction } = {}) {
+  const base = String(name || '').replace(/\.[^.]+$/, '').trim() || 'Separated figure';
+  return normalizeState({
+    name: `${base} — separated`.slice(0, 120),
+    canvas: { width, height,
+      background: { type: 'image', asset: originalAsset } },
+    layers: [{ id: 'figure-1', name: 'Figure (merged)',
+      asset: originalAsset, source: originalAsset,
+      mask: null, cutout: cutoutAsset,
+      x: 0, y: 0, w: width, h: height, rotation: 0, visible: true,
+      natural_w: width, natural_h: height }],
+    rendermask: null,
+    separation: { figure_id: 'figure-1',
+      original_background: originalAsset, engine,
+      figure_fraction: figureFraction },
+  });
 }
 
 /** A grayscale mask (one byte per pixel) is EMPTY when every byte is 0 —
@@ -455,4 +502,174 @@ export class History {
   }
   get canUndo() { return this.past.length > 0; }
   get canRedo() { return this.future.length > 0; }
+}
+
+// ------------------------------------------------------- hole inpaint
+// The hole mask derivation, client mirror of puppet.py's
+// derive_hole_mask (the server derives authoritatively at inpaint
+// time; this mirror powers the fraction/warning preview and tests).
+// Polarity: cutout white = figure keep; repaint white = regenerate
+// (Fill Area / composite_back convention) — so the hole is the figure
+// footprint DILATED, i.e. the inverse of the background-keep mask. A
+// literal invert of the cutout would repaint everything except the
+// figure: exactly backwards.
+
+export const HOLE_DILATE_DEFAULT = 12;
+export const HOLE_DILATE_MAX = 64;
+export const HOLE_WARN_FRACTION = 0.5;
+
+export function clampHoleDilate(v) {
+  const d = Math.trunc(Number(v));
+  if (!Number.isFinite(d)) return HOLE_DILATE_DEFAULT;
+  return Math.min(HOLE_DILATE_MAX, Math.max(0, d));
+}
+
+/** Separable square dilation of a grayscale mask (one byte per pixel):
+ * horizontal max-filter then vertical — same footprint as the
+ * backend's PIL MaxFilter(2r+1). Returns a NEW Uint8Array. */
+export function dilateMaskGray(gray, w, h, radius) {
+  const r = clampHoleDilate(radius);
+  const src = Uint8Array.from(gray || []);
+  if (!r || src.length < w * h) return src;
+  const tmp = new Uint8Array(w * h);
+  const out = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let m = 0;
+      for (let k = Math.max(0, x - r); k <= Math.min(w - 1, x + r); k++) {
+        m = Math.max(m, src[y * w + k]);
+      }
+      tmp[y * w + x] = m;
+    }
+  }
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let m = 0;
+      for (let k = Math.max(0, y - r); k <= Math.min(h - 1, y + r); k++) {
+        m = Math.max(m, tmp[k * w + x]);
+      }
+      out[y * w + x] = m;
+    }
+  }
+  return out;
+}
+
+/** Cutout gray (white = figure) -> hole repaint mask (white =
+ * regenerate): the dilated figure footprint. */
+export function deriveHoleMaskGray(cutoutGray, w, h, dilatePx = HOLE_DILATE_DEFAULT) {
+  return dilateMaskGray(cutoutGray, w, h, clampHoleDilate(dilatePx));
+}
+
+/** Mean of a grayscale mask as a 0..1 frame fraction. */
+export function maskFraction(gray) {
+  if (!gray || !gray.length) return 0;
+  let sum = 0;
+  for (let i = 0; i < gray.length; i++) sum += gray[i];
+  return sum / (255 * gray.length);
+}
+
+/** Honest large-hole warning (mirror of puppet.py hole_warning):
+ * past half the frame the fill is generation, not inpainting. */
+export function holeWarning(fraction) {
+  if (!Number.isFinite(fraction) || fraction < HOLE_WARN_FRACTION) return null;
+  return `large hole: ~${Math.round(fraction * 100)}% of the frame is ` +
+    'figure footprint — at this size the fill is generation, not ' +
+    'inpainting, and quality can cliff. It still runs; judge the ' +
+    'preview before accepting.';
+}
+
+// --------------------------------------------------------- mask polish
+// Erode/feather for the cutout mask (2026-12-19): u2net on illustrated
+// work can eat the outline or carry a background fringe; on rescale a
+// 2px fringe shows. Erode shaves the mask edge, feather softens it.
+// Both are pure gray-mask ops; the UI applies them to the selected
+// layer's cut channel only (erase mask and rendermask untouched),
+// undoably via the normal history snapshot.
+
+export const MASK_ERODE_MAX = 6;
+export const MASK_FEATHER_MAX = 8;
+
+const clampRadius = (v, max) => {
+  const d = Math.trunc(Number(v));
+  return Number.isFinite(d) ? Math.min(max, Math.max(0, d)) : 0;
+};
+
+/** Separable square erosion (min-filter): a pixel survives only if
+ * its whole (2r+1)^2 neighbourhood does. Returns a NEW Uint8Array. */
+export function erodeMaskGray(gray, w, h, radius) {
+  const r = clampRadius(radius, MASK_ERODE_MAX);
+  const src = Uint8Array.from(gray || []);
+  if (!r || src.length < w * h) return src;
+  const tmp = new Uint8Array(w * h);
+  const out = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let m = 255;
+      for (let k = Math.max(0, x - r); k <= Math.min(w - 1, x + r); k++) {
+        m = Math.min(m, src[y * w + k]);
+      }
+      tmp[y * w + x] = m;
+    }
+  }
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let m = 255;
+      for (let k = Math.max(0, y - r); k <= Math.min(h - 1, y + r); k++) {
+        m = Math.min(m, tmp[k * w + x]);
+      }
+      out[y * w + x] = m;
+    }
+  }
+  return out;
+}
+
+/** Separable box-blur feather (prefix sums, edge-replicated so a
+ * figure touching the frame edge does not darken at the border).
+ * Radius 0 = identity. Returns a NEW Uint8Array. */
+export function featherMaskGray(gray, w, h, radius) {
+  const r = clampRadius(radius, MASK_FEATHER_MAX);
+  const src = Uint8Array.from(gray || []);
+  if (!r || src.length < w * h) return src;
+  const blurLine = (get, set, n) => {
+    const prefix = new Float64Array(n + 1);
+    for (let i = 0; i < n; i++) prefix[i + 1] = prefix[i] + get(i);
+    const span = 2 * r + 1;
+    for (let i = 0; i < n; i++) {
+      const lo = Math.max(0, i - r), hi = Math.min(n - 1, i + r);
+      let sum = prefix[hi + 1] - prefix[lo];
+      sum += get(0) * Math.max(0, r - i);              // replicate left edge
+      sum += get(n - 1) * Math.max(0, i + r - (n - 1)); // replicate right
+      set(i, Math.round(sum / span));
+    }
+  };
+  const tmp = new Uint8Array(w * h);
+  const out = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    blurLine(i => src[y * w + i], (i, v) => { tmp[y * w + i] = v; }, w);
+  }
+  for (let x = 0; x < w; x++) {
+    blurLine(i => tmp[i * w + x], (i, v) => { out[i * w + x] = v; }, h);
+  }
+  return out;
+}
+
+/** Erode then feather — shave the fringe first, then soften what
+ * remains (feathering first would just blur the fringe inward). */
+export function polishMaskGray(gray, w, h, { erode = 0, feather = 0 } = {}) {
+  return featherMaskGray(erodeMaskGray(gray, w, h, erode), w, h, feather);
+}
+
+/** Red-overlay RGBA for grading a mask edge: figure area tinted red
+ * at alpha proportional to mask strength, background untouched. */
+export function maskOverlayRgba(gray, strength = 0.55) {
+  const n = gray ? gray.length : 0;
+  const out = new Uint8ClampedArray(n * 4);
+  const s = Math.min(1, Math.max(0, Number(strength) || 0));
+  for (let i = 0; i < n; i++) {
+    out[i * 4] = 255;
+    out[i * 4 + 1] = 32;
+    out[i * 4 + 2] = 32;
+    out[i * 4 + 3] = Math.round(gray[i] * s);
+  }
+  return out;
 }

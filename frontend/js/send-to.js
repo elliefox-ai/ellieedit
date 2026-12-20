@@ -14,8 +14,9 @@
 
 export const SEND_TARGETS = ['facecycle', 'update', 'puppet', 'foxden', 'filters', 'studio'];
 
-// Puppet accepts a new puppet layer or the stage background.
-export const PUPPET_AS = ['layer', 'background'];
+// Puppet accepts a new puppet layer, the stage background, or a
+// one-action figure separation (image -> new separated project).
+export const PUPPET_AS = ['layer', 'background', 'separate'];
 
 export const FACECYCLE_MAX = 8;       // mirrors handoff.js (thumb strip cap)
 
@@ -143,6 +144,7 @@ export function routeSend(detail) {
 export function receiptText(count, source, as) {
   const src = source || 'another tab';
   if (as === 'background') return `→ background from ${src}`;
+  if (as === 'separate') return `→ separate figure from ${src}`;
   return `→ ${count} image${count !== 1 ? 's' : ''} from ${src}`;
 }
 

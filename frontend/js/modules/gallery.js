@@ -2633,6 +2633,7 @@ export class Gallery {
       entries: [
         { label: '🎭 Puppet Theater — new layer', target: 'puppet', as: 'layer' },
         { label: '🎭 Puppet Theater — as background', target: 'puppet', as: 'background' },
+        { label: '✂ Puppet Theater — separate figure', target: 'puppet', as: 'separate' },
         { label: '🎨 Studio — set as working image', target: 'studio' },
         { label: '→ FaceCycle', target: 'facecycle' },
         { label: '🎛 Filters', target: 'filters' },

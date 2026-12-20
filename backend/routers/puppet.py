@@ -38,6 +38,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import threading
 import time
 import uuid
@@ -45,7 +46,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, Response
-from PIL import Image, ImageChops, ImageOps
+from PIL import Image, ImageChops, ImageFilter, ImageOps
 from pydantic import BaseModel
 
 from .. import comfy
@@ -70,7 +71,7 @@ MAX_LAYERS = 64
 STATE_MAX_BYTES = 256 * 1024          # layer stack JSON; images are assets
 ASSET_MAX_BYTES = 25 * 1024 * 1024    # same upload ceiling as foxden
 ASSET_KINDS = {"source", "cutout", "mask", "background", "render",
-               "rendermask"}
+               "rendermask", "holemask"}
 IMG_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
 _lock = threading.Lock()
@@ -165,6 +166,32 @@ def _num(v, default=0.0):
     return f if f == f else default
 
 
+def _validate_separation(raw):
+    """Figure-separation metadata (2026-12-19): which layer is the merged
+    figure, which asset is the untouched original background (kept for
+    undo/restore after a hole inpaint swaps the background), which
+    segmentation engine made the cut, and the figure's frame fraction.
+    Asset refs go through the same bare-filename jail as every channel;
+    junk collapses to None rather than inventing a separation."""
+    if not isinstance(raw, dict):
+        return None
+    figure_id = str(raw.get("figure_id") or "")[:64] or None
+    original = _asset_name(raw.get("original_background"))
+    if not figure_id and not original:
+        return None
+    try:
+        frac = float(raw.get("figure_fraction"))
+    except (TypeError, ValueError):
+        frac = None
+    if frac is not None and frac != frac:
+        frac = None
+    return {"figure_id": figure_id,
+            "original_background": original,
+            "engine": str(raw.get("engine") or "")[:64] or None,
+            "figure_fraction": (min(1.0, max(0.0, frac))
+                                if frac is not None else None)}
+
+
 def validate_state(raw) -> dict:
     """Normalize a layer-stack state dict. Unknown layer keys are dropped;
     asset references must be bare filenames (the jail); canvas is bounded.
@@ -216,7 +243,8 @@ def validate_state(raw) -> dict:
     return {"name": name,
             "canvas": {"width": w, "height": h, "background": background},
             "layers": layers,
-            "rendermask": _asset_name(raw.get("rendermask"))}
+            "rendermask": _asset_name(raw.get("rendermask")),
+            "separation": _validate_separation(raw.get("separation"))}
 
 
 def default_state(name: str = "") -> dict:
@@ -370,24 +398,49 @@ def rmbg_model_path() -> Path:
     return home / "u2net.onnx"
 
 
+# ------------------------------------------------------- segmentation seam
+# THE swappable seam (2026-12-19): every foreground cut in Puppet Theater
+# (Cut Out and figure separation alike) goes through segment_foreground(),
+# and SEGMENTATION_ENGINE names the engine behind it. Today that is
+# rembg/u2net — chosen because it was already wired and its model already
+# cached on the box, NOT on a verified quality/performance comparison
+# (Alexander does not recall why u2net originally; do not invent a reason).
+# A BiRefNet (or SAM) replacement lands HERE, after a mask grade on real
+# images and an inventory check of the box: implement its branch in
+# segment_foreground(), point SEGMENTATION_ENGINE (or the
+# PUPPET_SEGMENTATION_ENGINE env) at it, and nothing else changes — the
+# contract is bytes in -> RGBA PNG bytes out, alpha = figure.
+SEGMENTATION_ENGINE = (os.environ.get("PUPPET_SEGMENTATION_ENGINE", "u2net")
+                       .strip().lower() or "u2net")
+
+
+def segmentation_engine() -> str:
+    return SEGMENTATION_ENGINE
+
+
 def rmbg_status() -> dict:
     """Availability WITHOUT triggering a download: rembg importable AND the
-    u2net model already cached. The test suite skips on exactly this."""
+    u2net model already cached. The test suite skips on exactly this.
+    A non-u2net engine name is reported unavailable until its branch is
+    implemented in segment_foreground() — naming an engine never pretends
+    the box has it."""
     try:
         import rembg  # noqa: F401
         importable = True
     except Exception:
         importable = False
     cached = rmbg_model_path().is_file()
+    engine = segmentation_engine()
     return {"importable": importable, "model_cached": cached,
-            "available": bool(importable and cached),
-            "model_path": str(rmbg_model_path())}
+            "available": bool(engine == "u2net" and importable and cached),
+            "model_path": str(rmbg_model_path()),
+            "engine": engine}
 
 
 _rmbg_session = None
 
 
-def _rmbg_remove(raw: bytes) -> bytes:
+def _u2net_remove(raw: bytes) -> bytes:
     """remove() with a cached session — remove() alone rebuilds the onnx
     session (~10-30s) on EVERY call, which made every puppet drop crawl."""
     global _rmbg_session
@@ -397,19 +450,39 @@ def _rmbg_remove(raw: bytes) -> bytes:
     return remove(raw, session=_rmbg_session)
 
 
+def segment_foreground(raw: bytes, engine: str | None = None) -> bytes:
+    """Segment the foreground figure(s) out of an image: bytes in, RGBA
+    PNG bytes out, alpha = figure (one merged mask — u2net has no notion
+    of separate figures; multi-figure layers are deferred). This is the
+    ONE seam a future BiRefNet/SAM engine replaces; callers (Cut Out,
+    figure separation) must never call an engine directly."""
+    engine = (engine or segmentation_engine()).strip().lower()
+    if engine != "u2net":
+        raise RuntimeError(
+            f"segmentation engine {engine!r} is not wired — the seam is "
+            "segment_foreground() in backend/routers/puppet.py; implement "
+            "its branch there after checking the box actually has it")
+    st = rmbg_status()
+    if not st["importable"]:
+        raise RuntimeError("rembg is not installed on the server")
+    if not st["model_cached"] and \
+            os.environ.get("PUPPET_RMBG_ALLOW_DOWNLOAD") != "1":
+        raise RuntimeError(
+            "u2net model not cached and downloads are off "
+            "(set PUPPET_RMBG_ALLOW_DOWNLOAD=1 to allow a first-run download)")
+    out = _u2net_remove(raw)                 # bytes in -> PNG bytes out
+    if isinstance(out, Image.Image):
+        out = _png_bytes(out)
+    return out
+
+
+# Back-compat alias: the pre-seam name.
+_rmbg_remove = segment_foreground
+
+
 def _run_rmbg(job_id: str, raw: bytes) -> None:
     try:
-        st = rmbg_status()
-        if not st["importable"]:
-            raise RuntimeError("rembg is not installed on the server")
-        if not st["model_cached"] and \
-                os.environ.get("PUPPET_RMBG_ALLOW_DOWNLOAD") != "1":
-            raise RuntimeError(
-                "u2net model not cached and downloads are off "
-                "(set PUPPET_RMBG_ALLOW_DOWNLOAD=1 to allow a first-run download)")
-        out = _rmbg_remove(raw)              # bytes in -> PNG bytes out
-        if isinstance(out, Image.Image):
-            out = _png_bytes(out)
+        out = segment_foreground(raw)
         with Image.open(io.BytesIO(out)) as im:
             w, h = im.size
             has_alpha = im.mode in ("RGBA", "LA") or "transparency" in im.info
@@ -442,7 +515,7 @@ def rmbg_submit(body: RmbgBody):
         _prune_jobs_locked()
         if len(_jobs) >= JOB_MAX:
             _jobs.pop(next(iter(_jobs)))
-        _jobs[job_id] = {"state": "running"}
+        _jobs[job_id] = {"state": "running", "kind": "rmbg"}
     threading.Thread(target=_run_rmbg, args=(job_id, raw), daemon=True,
                      name=f"puppet-rmbg-{job_id}").start()
     return {"job_id": job_id, "state": "running"}
@@ -469,16 +542,155 @@ def rmbg_poll(job_id: str):
     return response
 
 
+
+# ------------------------------------------------------- figure separation
+# One action (2026-12-19): an image -> a NEW theater project whose canvas
+# IS the image, background = the original, and one figure layer = the
+# original pixels + the segmentation cutout mask, identity-placed
+# (x=y=0, w/h = image size, unrotated). Nondestructive: the source file
+# is never touched; inside the project the original asset is shared by
+# the background and the figure layer's source, and the mask is the only
+# new truth. u2net yields ONE merged foreground mask, so multiple
+# figures arrive as a single merged figure layer — per-figure layers
+# (instance segmentation) are deferred, and the UI says so.
+
+def build_separate_state(name: str, width: int, height: int,
+                         original_asset: str, cutout_asset: str,
+                         engine: str, figure_fraction) -> dict:
+    """The separated project's state, pure: identity placement is the
+    contract — the composite of this state reproduces the original."""
+    base = re.sub(r"\.[^.]+$", "", (name or "").strip()) or "Separated figure"
+    return validate_state({
+        "name": f"{base} — separated"[:120],
+        "canvas": {"width": width, "height": height,
+                   "background": {"type": "image", "asset": original_asset}},
+        "layers": [{"id": "figure-1",
+                    "name": "Figure (merged)",
+                    "asset": original_asset, "source": original_asset,
+                    "mask": None, "cutout": cutout_asset,
+                    "x": 0, "y": 0, "w": width, "h": height,
+                    "rotation": 0, "visible": True,
+                    "natural_w": width, "natural_h": height}],
+        "rendermask": None,
+        "separation": {"figure_id": "figure-1",
+                       "original_background": original_asset,
+                       "engine": engine,
+                       "figure_fraction": figure_fraction}})
+
+
+def mask_fraction(gray: Image.Image) -> float:
+    """Mean of a grayscale mask as a 0..1 frame fraction (soft edges
+    count fractionally — an honest area estimate, not a threshold)."""
+    hist = gray.convert("L").histogram()
+    total = sum(hist)
+    if not total:
+        return 0.0
+    return sum(i * n for i, n in enumerate(hist)) / (255.0 * total)
+
+
+def create_separate_project(raw: bytes, name: str = "") -> dict:
+    """Segment + build the project. Segmentation runs BEFORE anything is
+    written, so an unavailable engine leaves no half-project behind."""
+    with Image.open(io.BytesIO(raw)) as im:
+        width, height = im.size
+        original = im.convert("RGBA")
+    if width < 16 or height < 16 or width > MAX_CANVAS_DIM or height > MAX_CANVAS_DIM:
+        raise HTTPException(
+            400, f"separate needs an image between 16 and {MAX_CANVAS_DIM}px "
+                 f"per side (got {width}x{height})")
+    engine = segmentation_engine()
+    cut_png = segment_foreground(raw)        # the seam; may raise honestly
+    with Image.open(io.BytesIO(cut_png)) as cut_im:
+        if cut_im.mode not in ("RGBA", "LA") and "transparency" not in cut_im.info:
+            raise RuntimeError(
+                f"segmentation engine {engine!r} returned no alpha channel")
+        alpha = cut_im.convert("RGBA").getchannel("A")
+    if alpha.size != (width, height):
+        alpha = alpha.resize((width, height), Image.BILINEAR)
+    frac = mask_fraction(alpha)
+    pid = f"{_slug(name or 'separated')}-{uuid.uuid4().hex[:8]}"
+    d = project_dir(pid)
+    try:
+        (d / "assets").mkdir(parents=True, exist_ok=False)
+        original_asset = f"source-{uuid.uuid4().hex[:10]}.png"
+        cutout_asset = f"cutout-{uuid.uuid4().hex[:10]}.png"
+        (d / "assets" / original_asset).write_bytes(_png_bytes(original))
+        (d / "assets" / cutout_asset).write_bytes(_png_bytes(alpha))
+        state = build_separate_state(name, width, height, original_asset,
+                                     cutout_asset, engine, frac)
+        saved = save_project(pid, state)
+    except Exception:
+        shutil.rmtree(d, ignore_errors=True)   # no half-separated projects
+        raise
+    return {"id": pid, "state": saved, "engine": engine,
+            "figure_fraction": frac, "width": width, "height": height}
+
+
+def _run_separate(job_id: str, raw: bytes, name: str) -> None:
+    try:
+        result = create_separate_project(raw, name)
+        with _jobs_lock:
+            if job_id in _jobs:
+                _jobs[job_id].update(state="done", result=result,
+                                     finished_at=time.time())
+    except Exception as e:
+        log.warning("puppet separate job %s failed: %s", job_id, e)
+        with _jobs_lock:
+            if job_id in _jobs:
+                _jobs[job_id].update(state="error", error=str(e),
+                                     finished_at=time.time())
+    finally:
+        with _jobs_lock:
+            _prune_jobs_locked()
+
+
+class SeparateBody(BaseModel):
+    image_b64: str
+    name: str = ""
+
+
+@router.post("/separate", status_code=202)
+def separate_submit(body: SeparateBody):
+    """One-action separate, as a job on the rmbg machinery's discipline
+    (segmentation can take seconds; the stage stays usable). Poll
+    GET /separate/{job_id}; done carries {result: {id, state, ...}}."""
+    raw = _decode_image(body.image_b64, "separate input")
+    job_id = uuid.uuid4().hex[:16]
+    with _jobs_lock:
+        _prune_jobs_locked()
+        if len(_jobs) >= JOB_MAX:
+            _jobs.pop(next(iter(_jobs)))
+        _jobs[job_id] = {"state": "running", "kind": "separate"}
+    threading.Thread(target=_run_separate,
+                     args=(job_id, raw, body.name[:120]), daemon=True,
+                     name=f"puppet-separate-{job_id}").start()
+    return {"job_id": job_id, "state": "running"}
+
+
+@router.get("/separate/{job_id}")
+def separate_poll(job_id: str):
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if job is None or job.get("kind") != "separate":
+            raise HTTPException(404, "no such separate job")
+        response = dict(job)
+        _prune_jobs_locked()
+    return response
+
+
 # ------------------------------------------------------------------- config
 
 @router.get("/config")
 def config():
+    rm = rmbg_status()
     return {"denoise": {"min": DENOISE_MIN, "max": DENOISE_MAX,
                         "default": DENOISE_DEFAULT},
             "canvas_presets": {k: list(v) for k, v in CANVAS_PRESETS.items()},
             "max_layers": MAX_LAYERS,
             "engines": list(ENGINES), "default_engine": DEFAULT_ENGINE,
-            "rmbg": rmbg_status()}
+            "segmentation": {"engine": segmentation_engine(),
+                             "available": rm["available"]},
+            "rmbg": rm}
 
 
 # ----------------------------------------------------------------- projects
@@ -688,15 +900,19 @@ def render(pid: str, body: RenderBody):
             "render_asset": render_asset}
 
 
-def _store_render_asset(pid: str, png: bytes):
+def _store_asset(pid: str, png: bytes, kind: str):
     try:
         d = project_dir(pid) / "assets"
         d.mkdir(parents=True, exist_ok=True)
-        name = f"render-{uuid.uuid4().hex[:10]}.png"
+        name = f"{kind}-{uuid.uuid4().hex[:10]}.png"
         (d / name).write_bytes(png)
         return name
     except OSError:
         return None                           # preview still returns
+
+
+def _store_render_asset(pid: str, png: bytes):
+    return _store_asset(pid, png, "render")
 
 
 class FillBody(BaseModel):
@@ -764,3 +980,134 @@ def fill(pid: str, body: FillBody):
             "denoise": denoise, "engine": engine,
             "target": body.target, "target_name": target_name,
             "asset": _store_render_asset(pid, png)}
+
+# ------------------------------------------------- hole inpaint (separation)
+# Offered, never a gate (2026-12-19): after separating, the background
+# still contains the figure. This step repaints the figure's footprint
+# in the background alone, BEFORE rescale, so shrinking the figure
+# reveals clean background. Skip it when the figure will grow to cover
+# the hole anyway. The repaint graphs are the existing ones (Klein
+# masked inpaint default, Krea2 repaint alternative); only the mask is
+# new, derived from the cutout.
+
+HOLE_DILATE_DEFAULT = 12
+HOLE_DILATE_MAX = 64
+HOLE_WARN_FRACTION = 0.5
+
+
+def clamp_hole_dilate(v) -> int:
+    try:
+        d = int(float(v))
+    except (TypeError, ValueError):
+        return HOLE_DILATE_DEFAULT
+    return min(HOLE_DILATE_MAX, max(0, d))
+
+
+def derive_hole_mask(cutout_gray: Image.Image, dilate_px=HOLE_DILATE_DEFAULT) -> Image.Image:
+    """Cutout mask (white = figure keep) -> hole repaint mask
+    (white = regenerate, the Fill Area / composite_back convention):
+    the figure footprint, dilated to eat the fringe + contact-shadow
+    edge. NOTE the polarity: this is the dilated figure, i.e. the
+    inverse of the background-keep mask. A literal invert of the
+    cutout would repaint everything EXCEPT the figure and composite
+    the original figure footprint back — exactly backwards."""
+    mask = cutout_gray.convert("L")
+    r = clamp_hole_dilate(dilate_px)
+    if r > 0:
+        mask = mask.filter(ImageFilter.MaxFilter(2 * r + 1))
+    return mask
+
+
+def hole_warning(fraction: float):
+    """Honest large-hole warning: past half the frame this stops being
+    inpainting and becomes generation with a frame around it."""
+    if fraction is None:
+        return None
+    if fraction >= HOLE_WARN_FRACTION:
+        return (f"large hole: ~{round(fraction * 100)}% of the frame is "
+                "figure footprint — at this size the fill is generation, "
+                "not inpainting, and quality can cliff. It still runs; "
+                "judge the preview before accepting.")
+    return None
+
+
+class HoleBody(BaseModel):
+    prompt: str = ""
+    denoise: float | None = None
+    seed: int = 0
+    engine: str = "klein"
+    dilate_px: int | None = None
+    layer_id: str | None = None
+
+
+@router.post("/projects/{pid}/hole-inpaint")
+def hole_inpaint(pid: str, body: HoleBody):
+    """Repaint the separated figure's footprint in the background.
+
+    Input is the ORIGINAL background (separation.original_background
+    when present, so re-running never inpaints an already-inpainted
+    background) with layers excluded — the figure layer cannot be
+    changed by this. The hole mask derives from the figure layer's
+    saved cutout at its identity footprint (canvas space), so it stays
+    correct even if the layer has since been moved/rescaled. Result is
+    a preview + stored background asset; the client swaps the
+    background only on accept, and the original asset is kept either
+    way (undo / Restore original background)."""
+    state = validate_state(load_project(pid))
+    sep = state.get("separation") or {}
+    layer_id = body.layer_id or sep.get("figure_id")
+    layer = next((l for l in state["layers"] if l["id"] == layer_id), None)
+    if layer is None:
+        layer = next((l for l in state["layers"] if l.get("cutout")), None)
+    if layer is None or not layer.get("cutout"):
+        raise HTTPException(
+            400, "no figure cutout mask saved — Separate (or Cut Out) "
+                 "first, let the project save, then inpaint the hole")
+    bg_asset = sep.get("original_background") or (
+        state["canvas"]["background"].get("asset")
+        if state["canvas"]["background"].get("type") == "image" else None)
+    if not bg_asset:
+        raise HTTPException(400, "no background image to inpaint the hole in")
+    cw = int(state["canvas"]["width"])
+    ch = int(state["canvas"]["height"])
+    cutout = _open_asset(pid, layer["cutout"]).convert("L")
+    if cutout.size != (cw, ch):
+        cutout = cutout.resize((cw, ch), Image.BILINEAR)
+    dilate = clamp_hole_dilate(body.dilate_px)
+    hole = derive_hole_mask(cutout, dilate)
+    fraction = mask_fraction(hole)
+    if fraction <= 0:
+        raise HTTPException(400, "the cutout mask is empty — no hole to inpaint")
+    flat = composite_image(pid, {**state, "layers": [],
+                                 "canvas": {**state["canvas"],
+                                            "background": {"type": "image",
+                                                           "asset": bg_asset}}})
+    denoise = clamp_denoise(body.denoise if body.denoise is not None else 0.65)
+    engine = resolve_engine(body.engine)
+    run = comfy.comfy_inpaint_klein if engine == "klein" else comfy.comfy_repaint
+    try:
+        png = run(base64.b64encode(_png_bytes(flat)).decode(),
+                  base64.b64encode(_png_bytes(hole)).decode(),
+                  body.prompt or "",
+                  denoise=denoise, seed=int(body.seed or 0))
+    except Exception as e:
+        log.error("[puppet hole-inpaint] ERROR: %s", e)
+        raise HTTPException(status_code=502, detail=f"hole inpaint failed: {e}")
+    asset = _store_asset(pid, png, "background")
+    holemask_asset = _store_asset(pid, _png_bytes(hole), "holemask")
+    if asset:
+        _record_embedded(
+            project_dir(pid) / "assets" / asset,
+            f"projects/{pid}/assets/{asset}",
+            "puppet", prompt=body.prompt,
+            workflow=engine, seed=int(body.seed or 0),
+            width=cw, height=ch, denoise=denoise,
+            extra={"project": pid, "hole_inpaint": True,
+                   "hole_fraction": fraction, "dilate_px": dilate,
+                   "original_background": bg_asset})
+    return {"image_b64": base64.b64encode(png).decode(),
+            "asset": asset, "holemask_asset": holemask_asset,
+            "hole_fraction": fraction, "warning": hole_warning(fraction),
+            "denoise": denoise, "engine": engine, "dilate_px": dilate,
+            "original_background": bg_asset, "layer_id": layer["id"]}
+

@@ -12,7 +12,9 @@ import { clampDenoise, presetSize, normalizeState, defaultState, fitPlacement,
   rotationFromPointer, pointerAngle, History, CANVAS_PRESETS,
   planRestore, runRestore, grayMaskIsEmpty, resolveRenderMask,
   stageHintVisible, makeRenderLayer, hitLayer, topmostBoundsAt,
-  layerIsFullBounds } from './puppet-core.js';
+  layerIsFullBounds, SEPARATE_SINGLE_FIGURE_NOTE,
+  clampHoleDilate, holeWarning, HOLE_DILATE_DEFAULT,
+  polishMaskGray, maskOverlayRgba } from './puppet-core.js';
 
 const API = '/api/puppet';
 const FOX = '/api/foxden';
@@ -71,6 +73,29 @@ registerModule({
         <div class="pt-hint">…or drop images straight onto the stage — they place
           instantly, exactly as dropped. Background removal is a separate,
           reversible step: ✂ Cut Out in Tools, with a layer selected.</div>
+        <div class="pt-sec">Separate figure</div>
+        <button class="ee-btn primary pt-go" data-id="sepgo">✂ Separate an image…</button>
+        <input type="file" accept="image/*" data-id="sepfile" style="display:none">
+        <div class="pt-hint">One action: the image becomes a new project —
+          canvas = image size, background = the original, figure layer =
+          original pixels + cutout mask, identity-placed. The source file
+          is never touched. Also in Gallery / Library / Studio
+          (Send to ▸ ✂ separate figure). ${SEPARATE_SINGLE_FIGURE_NOTE}</div>
+        <div class="pt-hint" data-id="sepnote"></div>
+        <div><label>Background continuation prompt (hole inpaint, optional)</label>
+          <input type="text" data-id="holeprompt" placeholder="empty = continue the background…"></div>
+        <div><label>Hole denoise <span data-id="hole-dval">0.65</span> — fenced 0.20–0.80</label>
+          <input type="range" data-id="holedenoise" min="0.2" max="0.8" step="0.01" value="0.65" aria-label="Hole inpaint denoise"></div>
+        <div><label>Hole dilate <span data-id="hole-dilval">12</span>px — eats fringe + shadow edge</label>
+          <input type="range" data-id="holedilate" min="0" max="32" step="1" value="12" aria-label="Hole mask dilation in pixels"></div>
+        <button class="ee-btn pt-btn" data-id="holego">🕳 Inpaint background hole</button>
+        <div class="pt-hint">Offered, not a gate: inpaint the figure's
+          footprint out of the background BEFORE rescaling, so shrinking
+          reveals clean background. Skip it if the figure will grow to
+          cover the hole. Accepting swaps the background; the original
+          is kept (undo, or Restore below).</div>
+        <div class="pt-status err" data-id="holewarn" style="display:none"></div>
+        <button class="ee-btn pt-btn" data-id="holeundo" style="display:none">↩ Restore original background</button>
         <div class="pt-sec">Stage step</div>
         <div class="pt-row" data-id="steps">
           <button class="ee-btn pt-btn on" data-step="place">🧩 Place</button>
@@ -103,6 +128,18 @@ registerModule({
         <div class="pt-hint">Cut Out runs rmbg on the selected layer into its
           own mask channel — the original pixels are never touched, and Undo
           cut drops the mask at any time.</div>
+        <div><label>Mask polish — erode <span data-id="polerode-val">0</span>px · feather <span data-id="polfeather-val">0</span>px</label>
+          <div class="pt-row">
+            <input type="range" data-id="polerode" min="0" max="6" step="1" value="0" style="flex:1" aria-label="Cutout mask erode in pixels">
+            <input type="range" data-id="polfeather" min="0" max="8" step="1" value="0" style="flex:1" aria-label="Cutout mask feather in pixels">
+          </div></div>
+        <div class="pt-row">
+          <button class="ee-btn pt-btn" data-id="polgo">Apply polish</button>
+          <button class="ee-btn pt-btn" data-id="maskovtoggle" aria-pressed="false">🔴 Mask overlay</button>
+        </div>
+        <div class="pt-hint">Polish shaves (erode) then softens (feather)
+          the selected layer's cutout mask — the fringe fix. Undoable.
+          Mask overlay tints the figure area red for grading edges.</div>
         <div class="pt-row">
           <button class="ee-btn pt-btn" data-id="maskreset">Reset mask</button>
           <button class="ee-btn pt-btn" data-id="undo">↩ Undo</button>
@@ -136,6 +173,7 @@ registerModule({
           <div class="pt-stage" data-id="stage">
             <img class="pt-bg" data-id="bgimg" alt="">
             <canvas class="pt-fillov" data-id="fillov"></canvas>
+            <canvas class="pt-maskov" data-id="maskov"></canvas>
             <div class="pt-empty" data-id="empty">Drop puppet images here — poses stay exactly as placed.</div>
           </div>
           <div class="pt-dropind" data-id="dropind"></div>
@@ -162,10 +200,10 @@ registerModule({
     const $ = id => panel.querySelector(`[data-id="${id}"]`);
     const ids = ['conn', 'pname', 'popen', 'pnew', 'psave', 'savestat', 'preset', 'cw', 'ch',
       'apply-size', 'bgprompt', 'bggen', 'bgup', 'bgclear', 'bgfile', 'add', 'afile',
-      'steps', 'fillclear', 'fillhint', 'fillgo', 'fillnote',
-      'tools', 'bsize', 'bsize-val', 'bhard', 'bhard-val', 'cutgo', 'restorecut', 'maskreset', 'undo', 'redo',
+      'sepgo', 'sepfile', 'sepnote', 'holeprompt', 'holedenoise', 'hole-dval', 'holedilate', 'hole-dilval', 'holego', 'holewarn', 'holeundo', 'steps', 'fillclear', 'fillhint', 'fillgo', 'fillnote',
+      'tools', 'bsize', 'bsize-val', 'bhard', 'bhard-val', 'cutgo', 'restorecut', 'polerode', 'polerode-val', 'polfeather', 'polfeather-val', 'polgo', 'maskovtoggle', 'maskreset', 'undo', 'redo',
       'rprompt', 'denoise', 'dval', 'engines', 'rmodes', 'rmnote', 'render', 'expng', 'exjson', 'tofox', 'receipt', 'status',
-      'stagewrap', 'stage', 'bgimg', 'fillov', 'dropind', 'empty', 'preview', 'previewimg', 'pvnote', 'pvaccept',
+      'stagewrap', 'stage', 'bgimg', 'fillov', 'maskov', 'dropind', 'empty', 'preview', 'previewimg', 'pvnote', 'pvaccept',
       'pvdiscard', 'lcount', 'llist'];
     const el = Object.fromEntries(ids.map(k => [k, $(k)]));
 
@@ -190,6 +228,7 @@ registerModule({
     let renderMode = 'fill';
     let engine = 'klein';                    // v1.2: Klein default final pass
     let dragOver = false;                    // v1.2: drop-hint predicate input
+    let maskOverlayOn = false;               // red mask-overlay preview (polish)
     const cutPending = new Set();
     const fillCv = document.createElement('canvas');
     const fillCx = fillCv.getContext('2d', { willReadFrequently: true });
@@ -253,7 +292,7 @@ registerModule({
             cut, cctx: cut.getContext('2d'),   // rmbg Cut Out mask (v1.1 D)
             baseUrl: '', sourceDataUrl: '',
             maskTouched: false, maskDirty: false,
-            cutTouched: false, cutDirty: false };
+            cutTouched: false, cutDirty: false, cutVersion: 0, maskTint: null, maskTintKey: '' };
       rt.set(layer.id, r);
       el.stage.appendChild(wrap);
       return r;
@@ -282,6 +321,7 @@ registerModule({
       r.cctx.clearRect(0, 0, r.cut.width, r.cut.height);
       r.cctx.restore();
       r.cutTouched = false;
+      r.cutVersion = (r.cutVersion || 0) + 1;
     }
 
     function refreshDisplay(layer) {
@@ -341,6 +381,7 @@ registerModule({
       r.wrap.style.display = layer.visible === false ? 'none' : '';
       r.wrap.classList.toggle('sel', layer.id === selectedId);
       r.wrap.style.zIndex = String(state.layers.indexOf(layer) + 1);
+      if (maskOverlayOn && layer.id === selectedId) refreshMaskOverlay();
     }
 
     // The drop hint (v1.2 item 1) shows only on a truly empty stage or
@@ -375,6 +416,8 @@ registerModule({
       updateFillHint();
       updateFillUI();
       updateCutUI();
+      updateSepNote();
+      refreshMaskOverlay();
       renderLayerList();
     }
 
@@ -461,6 +504,13 @@ registerModule({
         const { state: st, masks, cuts, fill: fillData } = JSON.parse(snap);
         state = normalizeState(st);
         selectedId = state.layers.some(l => l.id === selectedId) ? selectedId : null;
+        // Undo/redo of a background swap (hole inpaint accept, merge
+        // down) must re-point the stage image, not just the state.
+        if (state.canvas.background.type === 'image' && state.canvas.background.asset && projectId) {
+          bgUrl = assetUrl(state.canvas.background.asset);
+        } else if (state.canvas.background.type !== 'image') {
+          bgUrl = '';
+        }
         renderStage();
         for (const layer of state.layers) {
           const r = runtimeFor(layer);
@@ -560,7 +610,9 @@ registerModule({
         r.cctx.drawImage(t, 0, 0, nw, nh);
         r.cctx.restore();
         r.cutTouched = true;
+        r.cutVersion = (r.cutVersion || 0) + 1;
         refreshDisplay(layer);
+        updateCutUI(); refreshMaskOverlay();
       };
       img.src = dataUrl;
     }
@@ -570,7 +622,9 @@ registerModule({
       r.cut.width = nw; r.cut.height = nh;
       paintGrayIntoMask(img, r.cut, r.cctx);
       r.cutTouched = true;
+      r.cutVersion = (r.cutVersion || 0) + 1;
       refreshDisplay(layer);
+      updateCutUI(); refreshMaskOverlay();
     }
     function loadMaskDataURL(layer, r, dataUrl) {
       const img = new Image();
@@ -980,9 +1034,204 @@ registerModule({
       const r = sel ? runtimeFor(sel) : null;
       el.restorecut.disabled = !(sel && (sel.cutout || (r && r.cutTouched)));
       el.restorecut.title = sel ? `drop “${sel.name}”'s Cut Out mask` : 'select a layer first';
+      el.polgo.disabled = !(sel && r && r.cutTouched);
+      el.polgo.title = el.polgo.disabled ? 'select a layer with a cutout mask first (Separate or Cut Out)' : `erode/feather “${sel.name}”'s cutout mask`;
     }
     el.cutgo.addEventListener('click', () => { const s = selected(); if (s) cutOut(s); });
     el.restorecut.addEventListener('click', () => { const s = selected(); if (s) restoreCut(s); });
+
+    // ------------------------------------------------------ mask polish
+    // Erode/feather on the selected layer's CUT channel only (erase
+    // mask + rendermask untouched), plus a red overlay preview for
+    // grading the edge. Apply is one undoable commit; the original
+    // pixels are never touched, only the mask alpha.
+    function cutAlphaGray(r) {
+      const w = r.cut.width, h = r.cut.height;
+      const d = r.cctx.getImageData(0, 0, w, h).data;
+      const gray = new Uint8Array(w * h);
+      for (let i = 0, j = 0; i < d.length; i += 4, j++) gray[j] = d[i + 3];
+      return { gray, w, h };
+    }
+    function writeCutAlphaGray(r, gray, w, h) {
+      const img = r.cctx.createImageData(w, h);
+      for (let i = 0, j = 0; i < img.data.length; i += 4, j++) {
+        img.data[i] = 255; img.data[i + 1] = 255; img.data[i + 2] = 255;
+        img.data[i + 3] = gray[j];
+      }
+      r.cctx.save();
+      r.cctx.globalCompositeOperation = 'source-over';
+      r.cctx.clearRect(0, 0, w, h);
+      r.cctx.putImageData(img, 0, 0);
+      r.cctx.restore();
+      r.cutTouched = true;
+      r.cutDirty = true;
+      r.cutVersion = (r.cutVersion || 0) + 1;
+    }
+    el.polerode.addEventListener('input', () => { el['polerode-val'].textContent = el.polerode.value; });
+    el.polfeather.addEventListener('input', () => { el['polfeather-val'].textContent = el.polfeather.value; });
+    el.polgo.addEventListener('click', () => {
+      const layer = selected();
+      const r = layer && runtimeFor(layer);
+      if (!layer || !r.cutTouched) {
+        say('Select a layer with a cutout mask first (Separate or ✂ Cut Out).', 'err');
+        return;
+      }
+      const erode = parseInt(el.polerode.value) || 0;
+      const feather = parseInt(el.polfeather.value) || 0;
+      if (!erode && !feather) { say('Polish is at 0/0 — move erode or feather first.'); return; }
+      const { gray, w, h } = cutAlphaGray(r);
+      writeCutAlphaGray(r, polishMaskGray(gray, w, h, { erode, feather }), w, h);
+      refreshDisplay(layer);
+      commit(); renderStage();
+      say(`Polished “${layer.name}” cutout mask — erode ${erode}px, feather ${feather}px. Undo brings the old edge back.`, 'ok');
+    });
+    function refreshMaskOverlay() {
+      const layer = selected();
+      const r = layer && rt.get(layer.id);
+      if (!maskOverlayOn || !layer || !r || !r.cutTouched) {
+        el.maskov.style.display = 'none';
+        return;
+      }
+      const W = state.canvas.width, H = state.canvas.height;
+      if (el.maskov.width !== W || el.maskov.height !== H) {
+        el.maskov.width = W; el.maskov.height = H;
+      }
+      // Tint canvas cached per cut version; redrawn at the layer's
+      // current transform so the overlay follows drags/resizes.
+      const key = `${r.cutVersion}:${r.cut.width}x${r.cut.height}`;
+      if (r.maskTintKey !== key || !r.maskTint) {
+        const { gray, w, h } = cutAlphaGray(r);
+        const tint = document.createElement('canvas');
+        tint.width = w; tint.height = h;
+        tint.getContext('2d').putImageData(
+          new ImageData(maskOverlayRgba(gray), w, h), 0, 0);
+        r.maskTint = tint;
+        r.maskTintKey = key;
+      }
+      const c = el.maskov.getContext('2d');
+      c.clearRect(0, 0, W, H);
+      c.save();
+      c.translate(layer.x + layer.w / 2, layer.y + layer.h / 2);
+      c.rotate((layer.rotation || 0) * Math.PI / 180);
+      c.drawImage(r.maskTint, -layer.w / 2, -layer.h / 2, layer.w, layer.h);
+      c.restore();
+      el.maskov.style.display = 'block';
+    }
+    el.maskovtoggle.addEventListener('click', () => {
+      maskOverlayOn = !maskOverlayOn;
+      el.maskovtoggle.classList.toggle('on', maskOverlayOn);
+      el.maskovtoggle.setAttribute('aria-pressed', String(maskOverlayOn));
+      refreshMaskOverlay();
+      if (maskOverlayOn && !(selected() && rt.get(selectedId) && rt.get(selectedId).cutTouched)) {
+        say('Mask overlay on — select a layer with a cutout mask to see it tinted red.');
+      }
+    });
+
+    // ------------------------------------------------ figure separation
+    // One action (2026-12-19): image -> NEW project (canvas = image,
+    // background = original, figure layer identity-placed with the
+    // segmentation mask). The server builds it as a job on the rmbg
+    // discipline; we poll, then open the project through the normal
+    // pixel-verified restore path. Rescale/settle are the existing
+    // handles + final pass — separation only sets the stage.
+    function updateSepNote() {
+      const sep = state.separation;
+      if (!sep) { el.sepnote.textContent = ''; el.holewarn.style.display = 'none'; el.holeundo.style.display = 'none'; return; }
+      const pct = sep.figure_fraction != null
+        ? ` Figure covers ~${Math.round(sep.figure_fraction * 100)}% of the frame.` : '';
+      el.sepnote.textContent =
+        `Separated with ${sep.engine || 'segmentation'} — figure layer over the original background.${pct} ${SEPARATE_SINGLE_FIGURE_NOTE}`;
+      const warn = holeWarning(sep.figure_fraction);
+      el.holewarn.textContent = warn ? '⚠ ' + warn : '';
+      el.holewarn.style.display = warn ? '' : 'none';
+      const bg = state.canvas.background;
+      el.holeundo.style.display =
+        (sep.original_background && bg.asset !== sep.original_background) ? '' : 'none';
+    }
+    async function separateImageFile(f, source) {
+      if (passBusy) { say('Puppet Theater is mid-pass — separate again when it finishes.', 'err'); return; }
+      passBusy = true;
+      setBusy(el.sepgo, true, '✂ Separating…');
+      try {
+        say(`separating figure from “${f.name}”…`);
+        const dataUrl = await fileToDataURL(f);
+        const j = await jsonPost('/separate', {
+          image_b64: dataUrl.split(',')[1] || '', name: f.name });
+        const t0 = Date.now();
+        let result = null;
+        while (Date.now() - t0 < 180 * 1000) {
+          const st = await api(`/separate/${j.job_id}`);
+          if (st.state === 'done') { result = st.result; break; }
+          if (st.state === 'error') throw new Error(st.error || 'separation failed');
+          await new Promise(res => setTimeout(res, 800));
+        }
+        if (!result) throw new Error('separation timed out');
+        await openProject(result.id);
+        const figId = state.separation && state.separation.figure_id;
+        if (figId && state.layers.some(l => l.id === figId)) {
+          selectedId = figId;
+          renderStage();
+        }
+        showReceipt(receiptText(1, source, 'separate'));
+        say(`Separated “${f.name}” — figure layer identity-placed over the original background. ` +
+            '🕳 Inpaint background hole is offered next (before rescaling); then rescale with the handles and settle with the final pass.', 'ok');
+      } catch (e) {
+        say('Separate failed: ' + e.message, 'err');
+      } finally {
+        passBusy = false;
+        setBusy(el.sepgo, false);
+      }
+    }
+    el.sepgo.addEventListener('click', () => el.sepfile.click());
+    el.sepfile.addEventListener('change', () => {
+      const f = el.sepfile.files[0]; el.sepfile.value = '';
+      if (f) separateImageFile(f, 'Puppet Theater');
+    });
+    el.holedenoise.addEventListener('input', () => {
+      el['hole-dval'].textContent = clampDenoise(parseFloat(el.holedenoise.value)).toFixed(2);
+    });
+    el.holedilate.addEventListener('input', () => {
+      el['hole-dilval'].textContent = String(clampHoleDilate(el.holedilate.value));
+    });
+    el.holego.addEventListener('click', async () => {
+      if (passBusy) return;
+      setBusy(el.holego, true, '🕳 Inpainting hole…');
+      passBusy = true;
+      try {
+        say('saving, then inpainting the background hole…');
+        await save();
+        if (!projectId) throw new Error('separate an image first — no project yet');
+        const j = await jsonPost(`/projects/${projectId}/hole-inpaint`, {
+          prompt: el.holeprompt.value.trim(),
+          denoise: clampDenoise(parseFloat(el.holedenoise.value)),
+          dilate_px: clampHoleDilate(el.holedilate.value),
+          engine,
+          layer_id: (state.separation && state.separation.figure_id) || selectedId,
+          seed: Math.floor(Math.random() * 2 ** 31) });
+        pvMode = 'hole';
+        pvTarget = 'background';
+        previewAsset = j.asset || null;
+        el.previewimg.src = 'data:image/png;base64,' + j.image_b64;
+        el.pvaccept.textContent = '✓ Accept hole-inpainted background';
+        el.pvnote.textContent =
+          `Hole inpaint preview — hole was ~${Math.round(j.hole_fraction * 100)}% of the frame ` +
+          `(dilated ${j.dilate_px}px). Accepting swaps the background only; the figure layer ` +
+          'and the original background are kept.' +
+          (j.warning ? ' ⚠ ' + j.warning : '');
+        el.preview.style.display = 'flex';
+        say(`Hole inpaint done — ${j.engine === 'krea2' ? 'Krea2' : 'Klein inpaint'} at denoise ` +
+            `${Number(j.denoise).toFixed(2)}. Accept swaps the background; discard keeps the original.`, 'ok');
+      } catch (e) { say('Hole inpaint failed: ' + e.message, 'err'); }
+      finally { passBusy = false; setBusy(el.holego, false); }
+    });
+    el.holeundo.addEventListener('click', () => {
+      const sep = state.separation;
+      if (!sep || !sep.original_background) return;
+      state.canvas.background = { type: 'image', asset: sep.original_background };
+      bgUrl = assetUrl(sep.original_background);
+      commit(); renderStage();
+      say('Original background restored — the hole-inpainted background asset is still in the project.', 'ok');
+    });
 
     // ------------------------------------------------ v1.3 layer operations
     // Extend a layer's canvas to full project bounds — PERMANENT (the
@@ -1707,6 +1956,24 @@ registerModule({
     el.pvaccept.addEventListener('click', async () => {
       setBusy(el.pvaccept, true, '✓ Accepting…');
       try {
+        if (pvMode === 'hole') {
+          // Hole inpaint lands on the BACKGROUND only; the original
+          // background asset stays referenced by state.separation for
+          // undo / Restore, and the figure layer is untouched.
+          let file = previewAsset;
+          if (!file) {
+            if (!el.previewimg.src) throw new Error('no hole inpaint to accept');
+            file = (await uploadAsset('background', el.previewimg.src)).file;
+          }
+          state.canvas.background = { type: 'image', asset: file };
+          bgUrl = projectId ? assetUrl(file) : el.previewimg.src;
+          previewAsset = null;
+          pvMode = 'render';
+          el.preview.style.display = 'none';
+          commit(); renderStage();
+          say('Hole-inpainted background accepted — original kept (↩ Restore original background, or undo). Now rescale the figure.', 'ok');
+          return;
+        }
         if (pvMode === 'fill') {
           // v1.3: a fill lands on its TARGET and nowhere else — a layer
           // target keeps the result on that layer (never stamped onto
@@ -1817,9 +2084,20 @@ registerModule({
       const { urls, names, as, source } = e.detail || {};
       if (!Array.isArray(urls) || !urls.length) return;
       if (passBusy) { say('Puppet Theater is mid-render — send again when it finishes.', 'err'); return; }
-      const mode = as === 'background' ? 'background' : 'layer';
+      const mode = as === 'background' ? 'background'
+        : as === 'separate' ? 'separate' : 'layer';
       try {
         say(`receiving from ${source || 'another tab'}…`);
+        if (mode === 'separate') {
+          // One image, one new separated project (first url wins).
+          const r = await fetch(urls[0]);
+          if (!r.ok) throw new Error(`${(names && names[0]) || urls[0]}: HTTP ${r.status}`);
+          const blob = await r.blob();
+          const fname = (names && names[0]) || nameFromUrl(urls[0]);
+          await separateImageFile(
+            new File([blob], fname, { type: blob.type || 'image/png' }), source);
+          return;
+        }
         // Background takes one image; layers take them all, in order.
         const take = mode === 'background' ? [0] : urls.map((_, i) => i);
         let placed = 0;

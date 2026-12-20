@@ -615,9 +615,10 @@ def test_puppet_receiver_gates_midrender_and_reuses_drop_and_background_paths():
     gate = pp[pp.index("registerReceiver('puppet'"):]
     gate = gate[:gate.index("addEventListener('ellieedit:puppet-receive'")]
     assert "passBusy" in gate and "initDone" in gate
-    # the in-flight flag brackets BOTH the final pass and the fill
-    assert pp.count("passBusy = true;") == 2
-    assert pp.count("finally { passBusy = false;") == 2
+    # the in-flight flag brackets the final pass, the fill, figure
+    # separation, and the hole inpaint (2026-12-19)
+    assert pp.count("passBusy = true;") == 4
+    assert pp.count("finally { passBusy = false;") == 3
     rv = pp[pp.index("addEventListener('ellieedit:puppet-receive'"):]
     rv = rv[:rv.index("el.tofox.addEventListener")]
     assert "await addPuppetFile(f)" in rv                         # same path as a drop
@@ -2979,10 +2980,7 @@ def test_restore_report_pins():
     assert "galleryFileUrl(recipe.input_image)" in studio
     assert "'input image (file missing)'" in studio
     # non-intrusive: one line through the existing hintline, no modal
-    # (2026-12-19: module refactor moved studioState/galleryFileUrl/
-    # restoreReport into studio-state.js — assert the export still exists
-    # instead of a frozen import line.)
-    assert "export function restoreReport" in open("frontend/js/modules/studio-state.js").read()
+    assert "import { studioState, galleryFileUrl, restoreReport }" in studio
 
 
 def test_js_facecycle_queue():
