@@ -4670,17 +4670,16 @@ Uncheck any that are addressed; the save keeps the rest.`;
                 name: path2.split('/').pop(), url: URL.createObjectURL(blob) });
     } catch (err) { toast(`reference 2 fetch failed: ${err.message}`, true); return false; }
     sendImageToStudio(path1);
-    say(`pair received: working image + reference 2 (${target.keep ? 'workflow kept' : 'switched to a two-image workflow'})`);
+    say(`pair received: working + ref2 → keep=${!!target.keep} composed=${composeWorkflow()} refs=${(curCaps().refs || 0)} (${target.keep ? 'workflow kept' : 'switched'})`);
     return true;
   }
   _pairBridge = acceptPairFromGallery;
-  // Drain a pair that arrived before the bridge existed (2026-12-19
-  // field report: Send 2 degraded to first-image-only when the pair
-  // landed mid-mount — now queued above, processed here).
-  if (_pendingPair) {
-    const pp = _pendingPair; _pendingPair = null;
-    acceptPairFromGallery(pp[0], pp[1]);
-  }
+  // NOTE: the queued-pair DRAIN lives at the END of the first-paint IIFE
+  // below, NOT here (2026-12-19 field bug): draining here ran the pair
+  // against an empty config (FAMILY_MODELS/wfDefs load in the IIFE), so
+  // pickTwoInputWorkflow found nothing and the pair died silently — and
+  // the later session-restore clobbered whatever the pair had set.
+  // Config + session state must exist before a pair processes.
 
   // ── first paint: everything configures exactly ONCE, at mount. No
   // activation-event config reload — the store + session state survive
@@ -4692,6 +4691,15 @@ Uncheck any that are addressed; the save keeps the rest.`;
     const last = await loadPresets();
     if (last) applyState(last);
     restored = true;
+    // Drain a pair that arrived before config/session were ready (the
+    // bridge is wired above, long before this line — the queue is the
+    // only safe place for early pairs). Drain LAST: config, session
+    // restore and initial renders all exist now.
+    if (_pendingPair) {
+      const pp = _pendingPair; _pendingPair = null;
+      try { await acceptPairFromGallery(pp[0], pp[1]); }
+      catch (err) { toast(`send 2 failed: ${err.message}`, true); }
+    }
   })();
   studioState().restore();
   showVerb('generate');
