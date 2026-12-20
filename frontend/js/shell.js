@@ -7,7 +7,7 @@
 
 // Bump on every deploy — shown in the job bar so a stale-cache client is
 // instantly visible.
-const BUILD = '2026-12-19c';
+const BUILD = '2026-12-19d';
 
 import { planSend } from './send-to.js';
 import { studioState } from './modules/studio-state.js';
@@ -138,7 +138,15 @@ function mountAll() {
     host.appendChild(panel);
     mounted.set(desc.name, { panelEl: panel });
     // Module fills its panel; jobbar shared for job status.
-    desc.mount(panel, jobbar);
+    // A throwing mount must never die silently (2026-12-19: Studio's
+    // mount failed partway in the field — UI partially worked, pair
+    // bridge never wired, and nothing anywhere said why). Surface it.
+    try {
+      desc.mount(panel, jobbar);
+    } catch (err) {
+      console.error(`[mount] ${desc.name} failed:`, err);
+      toast(`${desc.name} mount failed: ${err && err.message ? err.message : err}`, true);
+    }
   }
   if (registry.length) activate(registry[0].name);
   // Deep-link compatibility (Stage 3): #foxden / #update bookmarks land
