@@ -469,3 +469,58 @@ gather/gallery member.
   root (gallery bank / library / studio resolve_source). Cards:
   thumb, name/date/source, Export JSON download, Open image,
   arm-then-confirm delete. No ledger involvement.
+
+## Puppet Theater figure separation (2026-12-19)
+
+- One-action Separate (Gallery/Library Send-to, Studio header ✂, and
+  Puppet's own Separate section): image → NEW theater project, canvas =
+  image size, background = original, ONE merged figure layer = original
+  pixels + cutout mask, identity-placed (x=y=0, full size, unrotated);
+  the composite of that state reproduces the original. Source file never
+  touched; inside the project the original asset is shared by the
+  background and the figure layer's `source`, the mask is the only new
+  truth. Async job: `POST/GET /api/puppet/separate` on the rmbg job
+  discipline; segmentation runs before anything is written, so an
+  unavailable engine leaves no half-project.
+- **Segmentation seam:** every foreground cut (Cut Out and separation)
+  goes through `segment_foreground()` in `backend/routers/puppet.py`;
+  `SEGMENTATION_ENGINE` (env `PUPPET_SEGMENTATION_ENGINE`) names the
+  engine. Today rembg/u2net — because it was already wired and cached,
+  NOT on a verified quality/performance comparison (why u2net
+  originally is unrecorded; do not invent a reason). BiRefNet/SAM lands
+  as a branch in `segment_foreground()` after a mask grade on real
+  images + a box inventory check; contract is bytes in → RGBA PNG out,
+  alpha = figure. An unwired engine name refuses honestly, never
+  pretends the box has it. u2net gives ONE merged foreground mask:
+  multi-figure images arrive as a single merged figure layer
+  (per-figure/instance layers deferred, UI says so).
+- State gains `separation` (validated both sides, junk → null):
+  `{figure_id, original_background, engine, figure_fraction}`.
+  `original_background` is the untouched original asset, kept across a
+  hole-inpaint background swap for undo / Restore original background.
+  The three mask channels (cutout / erase / rendermask) still never
+  alias; the hole mask is its own `holemask` asset kind, referenced by
+  nothing in state.
+- Hole inpaint is OFFERED, never a gate (skip it when the figure will
+  grow to cover the hole): `POST /projects/{id}/hole-inpaint` repaints
+  the figure footprint in the ORIGINAL background (layers excluded;
+  re-runs never inpaint an already-inpainted background) through the
+  existing Klein inpaint (default) / Krea2 repaint graphs, prompt +
+  fenced denoise (default 0.65) + dilate (default 12px, clamp 0–64).
+  Mask derived server-side from the saved cutout at its identity
+  footprint, so it stays correct after the layer moves. **Polarity:**
+  white = regenerate (Fill Area / composite_back convention), so the
+  hole mask is the figure footprint DILATED — the inverse of
+  background-keep. A literal invert of the cutout (white = figure)
+  would repaint everything except the figure: exactly backwards; do
+  not "fix" it to match that phrasing. Preview-accept swaps the
+  background only. Hole fraction ≥ 50% warns honestly (generation, not
+  inpainting) and still runs.
+- Mask polish (Tools): erode (0–6px) then feather (0–8px) pure ops in
+  `puppet-core.js`, applied to the selected layer's cut channel only,
+  one undoable commit; red mask-overlay preview tints the figure area
+  at the layer's live transform for edge grading. Rescale (handles)
+  and settle (final pass) are the existing machinery, not rebuilt.
+- Unverified until Alexander/Ellie's box: u2net mask grade on
+  illustrated work, hole-inpaint quality at large fractions, whether
+  settle denoise invents a contact shadow, rmbg latency at full res.

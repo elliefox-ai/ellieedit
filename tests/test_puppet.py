@@ -750,3 +750,163 @@ def test_render_fill_mode_klein_uses_inpaint_graph(client, monkeypatch):
     r = client.post(f"/api/puppet/projects/{pid}/render", json={"mode": "all"})
     assert r.json()["mask_used"] == "full"
     assert len(calls["klein"]) == 1 and len(calls["inpaint"]) == 1
+
+
+# ------------------------------------------------ figure separation (2026-12-19)
+
+def _fake_segment(raw, engine=None):
+    """A figure rectangle (left half opaque) as an RGBA cutout PNG."""
+    with Image.open(io.BytesIO(raw)) as im:
+        w, h = im.size
+    cut = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    for x in range(w // 2):
+        for y in range(h):
+            cut.putpixel((x, y), (200, 30, 30, 255))
+    return png_bytes_rgba(cut)
+
+
+def png_bytes_rgba(im):
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def test_segmentation_seam_names_engine_and_refuses_unwired():
+    assert puppet.segmentation_engine() == puppet.SEGMENTATION_ENGINE
+    assert puppet.rmbg_status()["engine"] == puppet.SEGMENTATION_ENGINE
+    with pytest.raises(RuntimeError, match="not wired"):
+        puppet.segment_foreground(png_bytes(), engine="birefnet")
+
+
+def test_separate_project_identity_placed_original_shared(client, monkeypatch):
+    monkeypatch.setattr(puppet, "segment_foreground", _fake_segment)
+    raw = png_bytes((40, 30), (10, 20, 30, 255))
+    result = puppet.create_separate_project(raw, "hero.png")
+    st = result["state"]
+    assert st["name"] == "hero — separated"
+    assert st["canvas"]["width"] == 40 and st["canvas"]["height"] == 30
+    assert len(st["layers"]) == 1
+    fig = st["layers"][0]
+    assert (fig["x"], fig["y"], fig["w"], fig["h"], fig["rotation"]) == (0, 0, 40, 30, 0)
+    assert fig["natural_w"] == 40 and fig["natural_h"] == 30
+    # background and figure source are the SAME untouched-original asset;
+    # the cutout mask is the only new truth, in its own channel
+    assert st["canvas"]["background"] == {"type": "image", "asset": fig["source"]}
+    assert fig["asset"] == fig["source"]
+    assert fig["cutout"] and fig["cutout"] != fig["source"]
+    assert fig["mask"] is None and st["rendermask"] is None
+    assert st["separation"]["figure_id"] == fig["id"]
+    assert st["separation"]["original_background"] == fig["source"]
+    assert st["separation"]["engine"] == puppet.segmentation_engine()
+    assert result["figure_fraction"] == pytest.approx(0.5)
+    # composite of the identity state reproduces the original pixels
+    flat = puppet.composite_image(result["id"], puppet.validate_state(st))
+    assert flat.getpixel((5, 5)) == (10, 20, 30, 255)
+    assert flat.getpixel((35, 5)) == (10, 20, 30, 255)
+
+
+def test_separate_endpoint_job_round_trip(client, monkeypatch):
+    monkeypatch.setattr(puppet, "segment_foreground", _fake_segment)
+    r = client.post("/api/puppet/separate",
+                    json={"image_b64": b64(png_bytes((40, 30))), "name": "duo.png"})
+    assert r.status_code == 202, r.text
+    job = r.json()["job_id"]
+    for _ in range(100):
+        s = client.get(f"/api/puppet/separate/{job}").json()
+        if s["state"] != "running":
+            break
+        time.sleep(0.02)
+    assert s["state"] == "done", s
+    assert s["result"]["state"]["layers"][0]["name"] == "Figure (merged)"
+    # an rmbg poll must not answer a separate job and vice versa
+    assert client.get(f"/api/puppet/separate/{'0' * 16}").status_code == 404
+
+
+def test_separate_unavailable_engine_leaves_no_project(client, monkeypatch):
+    def boom(raw, engine=None):
+        raise RuntimeError("rembg is not installed on the server")
+    monkeypatch.setattr(puppet, "segment_foreground", boom)
+    before = client.get("/api/puppet/projects").json()["items"]
+    with pytest.raises(RuntimeError):
+        puppet.create_separate_project(png_bytes((40, 30)), "x.png")
+    after = client.get("/api/puppet/projects").json()["items"]
+    assert len(after) == len(before)
+
+
+def test_validate_state_separation_jail_and_junk():
+    st = puppet.validate_state({"separation": {
+        "figure_id": "figure-1", "original_background": "../evil.png",
+        "engine": "u2net", "figure_fraction": 7}})
+    assert st["separation"]["original_background"] is None
+    assert st["separation"]["figure_fraction"] == 1.0
+    assert puppet.validate_state({"separation": "junk"})["separation"] is None
+    assert puppet.validate_state({})["separation"] is None
+
+
+def test_derive_hole_mask_dilates_figure_footprint_white_regenerates():
+    # cutout: white = figure (a 4x4 block in a 20x20 frame)
+    cut = Image.new("L", (20, 20), 0)
+    for x in range(8, 12):
+        for y in range(8, 12):
+            cut.putpixel((x, y), 255)
+    hole = puppet.derive_hole_mask(cut, dilate_px=2)
+    assert hole.getpixel((10, 10)) == 255      # figure footprint regenerates
+    assert hole.getpixel((6, 6)) == 255        # dilated by 2
+    assert hole.getpixel((5, 5)) == 0          # beyond the dilation
+    assert hole.getpixel((0, 0)) == 0          # background stays locked
+    assert hole.getpixel((19, 19)) == 0
+    # zero dilation = the footprint itself, never the inverted background
+    bare = puppet.derive_hole_mask(cut, dilate_px=0)
+    assert bare.getpixel((10, 10)) == 255 and bare.getpixel((0, 0)) == 0
+    assert puppet.clamp_hole_dilate(999) == puppet.HOLE_DILATE_MAX
+    assert puppet.clamp_hole_dilate("junk") == puppet.HOLE_DILATE_DEFAULT
+
+
+def test_hole_warning_large_fraction_only():
+    assert puppet.hole_warning(0.2) is None
+    assert puppet.hole_warning(None) is None
+    assert "large hole" in puppet.hole_warning(0.6)
+    assert "60%" in puppet.hole_warning(0.6)
+
+
+def test_hole_inpaint_endpoint_preview_original_kept(client, monkeypatch):
+    monkeypatch.setattr(puppet, "segment_foreground", _fake_segment)
+    result = puppet.create_separate_project(png_bytes((40, 30), (10, 20, 30, 255)), "hero.png")
+    pid = result["id"]
+    seen = {}
+
+    def fake_inpaint(image_b64, mask_b64, prompt, denoise=0.45, seed=0):
+        seen.update(prompt=prompt, denoise=denoise)
+        with Image.open(io.BytesIO(base64.b64decode(mask_b64))) as m:
+            seen["mask"] = m.convert("L")
+        with Image.open(io.BytesIO(base64.b64decode(image_b64))) as im:
+            seen["input_size"] = im.size
+            seen["input_px"] = im.convert("RGBA").getpixel((35, 5))
+        return png_bytes((40, 30), (1, 2, 3, 255))
+
+    monkeypatch.setattr(puppet.comfy, "comfy_inpaint_klein", fake_inpaint)
+    r = client.post(f"/api/puppet/projects/{pid}/hole-inpaint",
+                    json={"prompt": "empty room", "denoise": 0.95, "dilate_px": 3})
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert seen["prompt"] == "empty room"
+    assert seen["denoise"] == 0.8              # fenced
+    assert seen["input_size"] == (40, 30)
+    assert seen["input_px"] == (10, 20, 30, 255)   # original bg, no figure layer
+    # mask: white over the figure (left half) + dilation, black far right
+    assert seen["mask"].getpixel((5, 15)) == 255
+    assert seen["mask"].getpixel((22, 15)) == 255   # 20 + dilate 3 reaches 22
+    assert seen["mask"].getpixel((30, 15)) == 0
+    assert j["asset"] and j["holemask_asset"]
+    assert j["original_background"] == result["state"]["separation"]["original_background"]
+    assert j["hole_fraction"] == pytest.approx(23 / 40, abs=0.02)
+    # preview discipline: server state background NOT swapped until accept
+    st = client.get(f"/api/puppet/projects/{pid}").json()["state"]
+    assert st["canvas"]["background"]["asset"] == j["original_background"]
+
+
+def test_hole_inpaint_refuses_without_cutout(client):
+    pid = make_project(client)
+    r = client.post(f"/api/puppet/projects/{pid}/hole-inpaint", json={})
+    assert r.status_code == 400
+    assert "cutout" in r.json()["detail"]
