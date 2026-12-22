@@ -397,6 +397,23 @@ def test_config_missing_lora_dir(client, monkeypatch, env):
     assert client.get("/api/foxden/config").json()["loras"] == []
 
 
+def test_scan_loras_nested_subfolders(tmp_path):
+    # 2026-12-22: nested LoRAs suspected missing — the walk is recursive
+    # at any depth; pin it so a future "optimization" can't flatten it.
+    lo = tmp_path / "loras"
+    deep = lo / "_Flux2Klein" / "Style" / "Deep" / "Deeper"
+    deep.mkdir(parents=True)
+    (deep / "nested.safetensors").write_bytes(b"x")
+    (lo / "_Flux2Klein" / "Style" / "mid.pt").write_bytes(b"x")
+    (lo / "_Flux2Klein" / "top.ckpt").write_bytes(b"x")
+    (deep / "notes.txt").write_text("no")
+    assert foxden._scan_loras_root(lo) == [
+        "_Flux2Klein\\Style\\Deep\\Deeper\\nested.safetensors",
+        "_Flux2Klein\\Style\\mid.pt",
+        "_Flux2Klein\\top.ckpt",
+    ]
+
+
 # ------------------------------------------------------ upload / view
 
 def test_upload_proxy_roundtrip(client, monkeypatch):

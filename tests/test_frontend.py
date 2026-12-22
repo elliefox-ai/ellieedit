@@ -1544,13 +1544,18 @@ def test_stage4_mask_turns_back_on_pins():
     promote = promote[:promote.index("\n  function renderCandidates()")]
     assert "showMask();" in promote
     assert promote.index("if (verb === 'mask') initMaskForSource();") < promote.index("showMask();")
-    # a canvas paint gesture turns it back on, then arms the stroke: the
-    # arming branch no longer requires the mask to be visible first
+    # a proven canvas stroke turns it back on (2026-12-22): pointerdown
+    # only arms — a second finger makes it a pinch, and pinch/pan must
+    # not change mask visibility. The arming branch does not require
+    # the mask to be visible first, and showMask lives in the gesture
+    # tracker's restore apply, not in the arming branch.
     arm = studio[studio.index("el.canvasarea.addEventListener('pointerdown'"):]
     arm = arm[:arm.index("el.canvasarea.addEventListener('pointermove'")]
     assert "} else if (verb === 'mask' && !!maskCanvas) {" in arm
     assert "maskVisible()" not in arm
-    assert arm.index("showMask();") < arm.index("masking = true; _maskLastPt = null;")
+    assert "showMask();" not in arm
+    assert "if (act.restore) { showMask(); setMaskSoft(false); }" in studio
+    assert "startMaskGesture({" in studio and "maskGestureEvent(maskGesture" in studio
     # the explicit Hide toggle still just flips the flag; the maskVisible
     # predicate itself is unchanged
     assert "el['mask-hide'].addEventListener('click', () => { maskHidden = !maskHidden; syncMaskHide(); });" in studio
@@ -2021,7 +2026,7 @@ def test_studio_reapply_last_mask_pins():
     studio = (base / "studio.js").read_text()
     pure = (base / "studio-mask.js").read_text()
     assert 'data-id="mask-last"' in studio
-    assert "import { captureLast, lastMaskNote, planReapply, maskAlpha, maskRestoreOnStroke } from './studio-mask.js'" in studio
+    assert "import { captureLast, lastMaskNote, planReapply, maskAlpha, startMaskGesture, maskGestureEvent } from './studio-mask.js'" in studio
     # captured at every site that drops the painted mask + when a run starts
     assert studio.count("captureLastMask(); maskCanvas = null; maskPainted = false; maskUndoStack = [];") == 4
     assert "captureLastMask(maskUrl);" in studio

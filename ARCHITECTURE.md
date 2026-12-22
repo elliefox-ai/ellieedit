@@ -390,7 +390,14 @@ gather/gallery member.
   never became a pinch — `maskRestoreOnStroke` in studio-mask.js).
   Pointerdown alone, pinch zoom, pan-drag, and a Paint-button click
   alone never restore. The stroke rule deliberately supersedes the
-  2026-12-18 Paint-click restore.
+  2026-12-18 Paint-click restore. (2026-12-22: that rule alone leaked
+  — a pinch's first finger moves before the second lands, restoring
+  and un-hiding. The gesture tracker in studio-mask.js snapshots
+  visibility at first finger, latches pinch/pan conversion for the
+  whole gesture incl. 2→1 lifts, and reverts visibility on
+  conversion; showing a hidden mask waits for the proven stroke.
+  Painting, the explicit Hide toggle, and the render dip are the
+  only mask-visibility acts.)
 - Generate hitbox, prompt-focus (2026-12-19): with a prompt box
   focused, the first tap on Generate was spent blurring /
   dismissing the keyboard and the dvh rail + drawer shifted under
@@ -524,3 +531,73 @@ gather/gallery member.
 - Unverified until Alexander/Ellie's box: u2net mask grade on
   illustrated work, hole-inpaint quality at large fractions, whether
   settle denoise invents a contact shadow, rmbg latency at full res.
+
+## LoRA library filtering (2026-12-22)
+
+- Model-folder filtering is deliberate (Alexander): Studio LoRA search
+  narrows WITHIN the focused workflow folder (`_Flux2Klein` etc.), never
+  across models. The placeholder says "search this folder…".
+- Count/chips/list are planned in ONE pure place
+  (`frontend/js/modules/studio-loras.js` `planLoraFolder`) so they can
+  never contradict. The bug it replaced: header counted root+search,
+  the list then applied a stale sub-folder chip — "_Flux2Klein, 1 loras"
+  over "no LoRAs match". Typing a search clears the sub chip; a sub chip
+  absent from the current results auto-drops in the planner (workflow
+  switch / config reload); a live sub narrows header and list together
+  ("3 of 156 loras") and its chip shows ✕ / clears on tap.
+- Row caps are expandable, never dead-end notes: tray 60/folder,
+  inspector overlay 100/folder, "show more (+N more)" reveals the next
+  page; paging resets on search/root/sub/status changes.
+- Nesting: backend `_scan_loras_root` walks recursively at any depth
+  (backslash-joined names); depth >2 groups under its first sub-folder
+  chip, the row directory line carries the remaining path, search
+  matches any path segment either separator, pins carry the full name.
+
+## LoRA architecture audit + Klein segregation (2026-12-22)
+
+- Settings gear section, explicit action only: the audit NEVER runs
+  on config/Studio load, and `/config` carries only the cached class
+  map (`lora_classes`, for tray badges/class filter) read from the
+  audit cache file — no loras-dir walk, no LoRA file opened at load.
+  The name-only stale-while-revalidate scan is unchanged.
+- Classification is header-only (`backend/lora_audit.py`): safetensors
+  8-byte LE header length + JSON tensor names/shapes, never tensor
+  data; `.pt/.ckpt/.pth` via zip central directory / bounded pickle
+  string scan, never unpickled. `__metadata__` is advisory evidence,
+  never the sole basis. Signatures: Klein 4B hidden 3072 5+20 blocks,
+  Klein 9B 4096 8+24, Flux.1 3072 19+38, Flux.2 dev 6144 8+48,
+  SDXL/SD1.5 by UNet context dim 2048/768. Partial LoRAs classify by
+  width + depth bounds/exact-depth; width fitting several families
+  with insufficient depth is `ambiguous` with candidates, families
+  without a repo-known signature (Qwen/Krea2/Moss/…) are `unknown`,
+  unparseable containers are `unknown-format`. Never guess.
+- Cache contract: `data/foxden/lora-audit-cache.json`
+  `{version, loras_dir, updated, entries: {rel: {size, mtime_ns,
+  class, candidates, confidence, evidence}}, last_report}`, atomic
+  replace. Incremental: size+mtime_ns hit = header not re-read.
+  Background job with progress polling (`POST /api/foxden/lora-audit/
+  start`, `GET .../{job_id}`); `GET .../report` serves the last
+  report from cache with no scan. Audit is report-only — it moves
+  nothing. Report: counts per class × folder, mismatches vs the
+  folder→expected-class map (Klein folder accepts 4B+9B; not in its
+  `4B/`/`9B/` subfolder = unsegregated, not a mismatch), unknowns.
+- Segregation moves only from a server-recomputed plan
+  (`POST .../move {froms}`; anything not in the current plan is
+  refused per-file — not a general rename API), arm-then-confirm in
+  Settings. Klein → `_Flux2Klein/4B|9B/<preserved subpath>` (known
+  model root and any existing 4B/9B segment stripped; already-correct
+  excluded). Other known classes → their model root only if that
+  root already exists in the tree, else reported with no move.
+  Ambiguous/unknown never move. Collision (destination on disk or
+  claimed twice) = skip + report, NEVER overwrite; paths jailed
+  inside `loras_dir`; symlink sources skipped; per-file results, no
+  silent drops.
+- References follow moves: server-side presets + `_last` +
+  session snapshot get exact-string name rewrites (either separator);
+  recent/provenance history is NOT rewritten (it records what was
+  used). The move response returns the old→new map and Settings
+  broadcasts `ellieedit:loras-moved`; Studio remaps live pins
+  (order/strength preserved), the name list, and the class map.
+  Audit cache entries follow their files; the scan cache is dropped
+  so the next `/config` lists the segregated tree. After segregation
+  the tray's 4B/9B sub-chips filter by folder as usual.
