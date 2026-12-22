@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { renamePlan } from '../../frontend/js/modules/settings.js';
+import { renamePlan, auditSummaryLines, readyMoves } from '../../frontend/js/modules/settings.js';
 
 const src = f => readFileSync(new URL(`../../frontend/js/${f}`, import.meta.url), 'utf8');
 
@@ -41,14 +41,20 @@ test('gear is fixed top-right; marker + working chip shift left of it', () => {
     'phone gear target is 44px');
 });
 
-test('panel is tag management only, merge arms before it confirms', () => {
+test('panel is tags + LoRA audit, merge arms before it confirms', () => {
   const settings = src('modules/settings.js');
   assert.match(settings, /fetchQueues\(\)/, 'list carries queue counts');
   assert.match(settings, /Merge into \$\{plan\.to\}\? ✓/, 'arm-then-confirm merge');
   assert.match(settings, /renameTagName\(q\.tag, plan\.to, plan\.needsMerge\)/);
   assert.match(settings, /min-height:48px/, 'rows compose at phone targets');
   assert.doesNotMatch(settings, /localStorage\.setItem/,
-    'no general prefs storage in v1');
+    'no general prefs storage');
+  // LoRA audit section: cached report on open (no scan), run+poll,
+  // arm-then-confirm move, renamed map broadcast for live pins.
+  assert.match(settings, /\/lora-audit\/report/);
+  assert.match(settings, /\/lora-audit\/start/);
+  assert.match(settings, /Really move \$\{froms\.length\}\? ✓/);
+  assert.match(settings, /ellieedit:loras-moved/);
   const wt = src('modules/work-tags.js');
   assert.match(wt, /\/api\/worktags\/names\/rename/);
   assert.match(wt, /export function applyTagRenameLocal/);
@@ -56,4 +62,21 @@ test('panel is tag management only, merge arms before it confirms', () => {
     assert.match(src(f), /ellieedit:worktags-renamed/,
       `${f} drops stale caches on rename`);
   }
+});
+
+test('auditSummaryLines + readyMoves', () => {
+  assert.match(auditSummaryLines(null)[0], /No audit yet/);
+  const report = {
+    total: 8, scanned: 3, reused: 5,
+    by_class: { 'klein-9b': 3, unknown: 1 },
+    mismatches: [{}], unsegregated: [{}, {}], unknowns: [{}],
+    plan: [{ from: 'a', status: 'ready' },
+           { from: 'b', status: 'collision' }],
+  };
+  const lines = auditSummaryLines(report).join('\n');
+  assert.match(lines, /8 LoRAs \(3 headers read, 5 from cache\)/);
+  assert.match(lines, /1 in the wrong model folder · 2 Klein not in 4B\/9B/);
+  assert.match(lines, /1 moves ready · 1 blocked/);
+  assert.deepEqual(readyMoves(report).map(m => m.from), ['a']);
+  assert.deepEqual(readyMoves(null), []);
 });

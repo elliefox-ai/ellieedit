@@ -51,4 +51,19 @@ assert.equal(q.suspended.size, 0);
 q.restoreFrom([{ name: 'a.safetensors', strength_model: 1 }], [{ name: 'a.safetensors', strength_model: 0.1 }]);
 assert.equal(q.suspended.size, 0);
 
+// segregation renameAll: order + strength preserved, dupes collapse
+const r = createPins();
+r.pin('_Flux2Klein\\a.safetensors', 0.8);
+r.pin('_Flux2Klein\\b.safetensors', 0.5);
+r.suspend('_Flux2Klein\\b.safetensors');
+r.pin('_Flux2Klein\\9B\\a.safetensors', 0.3);   // already at destination name
+assert.equal(r.renameAll({
+  '_Flux2Klein\\a.safetensors': '_Flux2Klein\\9B\\a.safetensors',
+  '_Flux2Klein\\b.safetensors': '_Flux2Klein\\4B\\b.safetensors',
+}), 2);
+assert.deepEqual(r.payload(), [
+  { name: '_Flux2Klein\\9B\\a.safetensors', strength_model: 0.8 }]);
+assert.deepEqual(r.suspendedPayload(), [
+  { name: '_Flux2Klein\\4B\\b.safetensors', strength_model: 0.5 }]);
+
 console.log('foxden-loras: all pin-state contracts hold');

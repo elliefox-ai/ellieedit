@@ -48,6 +48,51 @@ export function maskAlpha(soft) {
 // restore fires when the stroke proves itself: a one-pointer move
 // while masking, or the lift of a one-pointer tap-stroke that never
 // became a pinch (masking is cancelled the moment a pinch starts).
-export function maskRestoreOnStroke({ phase, pointers, masking }) {
-  return !!masking && pointers === 1 && (phase === 'move' || phase === 'up');
+export function maskRestoreOnStroke({ phase, pointers, masking, converted }) {
+  return !converted && !!masking && pointers === 1 &&
+    (phase === 'move' || phase === 'up');
+}
+
+// Gesture tracker (2026-12-22, Alexander: pinch zoom was changing mask
+// visibility). The stroke rule above was not enough: a pinch begins as
+// ONE finger in the Mask verb, so the first finger armed masking,
+// un-hid the overlay, and any move before the second finger landed
+// restored full opacity — cancelling masking when the second finger
+// arrived never undid the visibility change. So a gesture carries its
+// pre-gesture visibility snapshot, conversion to pinch/pan LATCHES for
+// the remainder of the gesture (including the 2→1 lift and the
+// remaining finger's moves/lift, which read as one-pointer events), and
+// conversion reverts visibility to the snapshot. Restore fires only
+// for a genuine one-pointer stroke that never converted. Panning,
+// pinch, and lifts change nothing; painting, the explicit Hide toggle,
+// and the render dip (soften on Generate) are the only visibility acts.
+//
+// pointers = count AFTER adding on 'down', current on 'move'/'pan',
+// BEFORE removing on 'up'. Actions: { restore } = show + full opacity;
+// { revert: {soft, hidden} } = put visibility back to the snapshot.
+export function startMaskGesture({ masking, soft, hidden }) {
+  return { masking: !!masking, soft: !!soft, hidden: !!hidden,
+           converted: false, restored: false };
+}
+
+export function maskGestureEvent(g, { phase, pointers, masking }) {
+  if (!g) return {};
+  if (phase === 'down' && pointers >= 2) return convertMaskGesture(g);
+  if (phase === 'pan') return convertMaskGesture(g);
+  if (maskRestoreOnStroke({ phase, pointers,
+                            masking: masking ?? g.masking,
+                            converted: g.converted })) {
+    g.restored = true;
+    return { restore: true };
+  }
+  return {};
+}
+
+function convertMaskGesture(g) {
+  if (g.converted) return {};
+  g.converted = true;
+  // Revert only if this gesture already changed visibility (a restore
+  // fired before the second finger landed); otherwise the snapshot IS
+  // the current state and there is nothing to put back.
+  return g.restored ? { revert: { soft: g.soft, hidden: g.hidden } } : {};
 }

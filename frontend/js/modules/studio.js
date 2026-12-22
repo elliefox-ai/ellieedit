@@ -20,7 +20,7 @@ import { saveWorkflow } from './workflow-save.js';
 import { announceGalleryFiles, announceLibraryFiles } from './listing-sync.js';
 import { studioState, galleryFileUrl, restoreReport, pickTwoInputWorkflow } from './studio-state.js';
 import { createCandidates, pathFromViewUrl, candDrawerOpen } from './studio-candidates.js';
-import { captureLast, lastMaskNote, planReapply, maskAlpha, maskRestoreOnStroke } from './studio-mask.js';
+import { captureLast, lastMaskNote, planReapply, maskAlpha, startMaskGesture, maskGestureEvent } from './studio-mask.js';
 import { askTag, loadTagMemory, recordTag } from '../components/tag-picker.js';
 import { fetchTagsBatch, collectLineageTags, setTags, removeTag, createQueueSavePanel, maybeCompleteQueue, getQueueContext, setQueueContext, queueContextApplies, splitTagStates } from './work-tags.js';
 import { buildSnapshot, validSnapshot, snapshotDiffers, markMissing } from './studio-session.js';
@@ -32,6 +32,7 @@ import {
 import { importImageAsWorking, copyImageToClipboard } from './image-clipboard.js';
 import { normalizeState, presetState, debounce, cleanName, nextSeed, sizeFor, rebuildSelectPreserving, matchSize, nearestAspect } from './foxden-state.js';
 import { createPins, clampMultiplier, effectiveStrength, formatStrength } from './foxden-loras.js';
+import { loraRootOf, loraDirPart, loraBaseName, loraMatchesQuery, planLoraFolder, pageLoraList, loraClassLabel, LORA_OVERLAY_PAGE } from './studio-loras.js';
 import { sliderPosToValue, valueToSliderPos } from './lora-slider-map.js';
 import { dist, pinchScale, clampPan, wheelScale } from './zoom-viewer.js';
 import { clampBatch, batchFromRockerDrag, BATCH_MAX } from './studio-pips.js';
@@ -220,6 +221,8 @@ function panelHTML() {
     .st-lsubs button { background: none; border: 1px solid #4a4a6c; color: #8a8aaa; border-radius: 14px;
       font-size: 11px; padding: 4px 10px; min-height: 30px; cursor: pointer; }
     .st-lsubs button.on { background: #b39ae033; color: #e6dbff; border-color: #b39ae0; }
+    .st-lmore { display: block; width: 100%; background: none; border: 0; color: #b39ae0;
+      font-size: 12px; padding: 10px 12px; min-height: 44px; cursor: pointer; text-align: left; }
     .st-lq { width: 100%; box-sizing: border-box; background: #12121f; border: 1px solid #2a2a44; color: #e0e0f0;
       border-radius: 8px; padding: 9px 12px; font-size: 16px; }
     .st-lwarn { font-size: 11px; padding: 6px 10px; border-radius: 6px; }
@@ -1056,6 +1059,7 @@ export function mountStudio(panel, jobbar) {
   let ref2 = null;               // { file, name, url } | null
   let scaleMode = 'rescale';     // caps scale_mode: 'rescale' | 'resize'
   let allLoras = [];
+  let loraClasses = {};   // cached audit classes from /config (badges/filter)
   let wfDefs = [];            // config workflow entries ({id, available, edit})
   const pins = createPins();
   let loraMult = 1;   // overall LoRA strength multiplier (2026-12-16)
@@ -1883,25 +1887,45 @@ export function mountStudio(panel, jobbar) {
   // ── canvas gestures: wheel zoom + pointer pinch/pan (zoom-viewer math) ──
   const zPointers = new Map();
   let zPinch = null;
+  // Mask-visibility gesture tracker (2026-12-22): snapshot at first
+  // finger, conversion to pinch/pan latches and reverts visibility.
+  let maskGesture = null;
+  const applyMaskGesture = act => {
+    if (act.restore) { showMask(); setMaskSoft(false); }
+    if (act.revert) {
+      // The gesture converted after a restore fired: visibility goes
+      // back to exactly what it was before the first finger landed.
+      setMaskSoft(act.revert.soft);
+      if (maskHidden !== act.revert.hidden) {
+        maskHidden = act.revert.hidden; syncMaskHide();
+      }
+    }
+  };
   el.canvasarea.addEventListener('pointerdown', e => {
+    const first = zPointers.size === 0;
     zPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (first) {
+      maskGesture = startMaskGesture({
+        masking: verb === 'mask' && !!maskCanvas,
+        soft: maskSoft, hidden: maskHidden });
+    }
     if (zPointers.size >= 2) {
       // Second finger: this is a pinch, never a stroke — cancel any stroke
-      // in progress so the second finger doesn't paint a dot (update.js).
+      // in progress so the second finger doesn't paint a dot (update.js),
+      // and revert any visibility change the first finger already made.
       masking = false; _maskLastPt = null;
+      applyMaskGesture(maskGestureEvent(maskGesture,
+        { phase: 'down', pointers: zPointers.size }));
       const [a, b] = [...zPointers.values()];
       zPinch = { d0: dist(a, b), mid0: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
                  scale0: zoomScale, tx0: zoomTx, ty0: zoomTy };
     } else if (verb === 'mask' && !!maskCanvas) {
       // Mask arming, ported from update.js: one pointer, mask section open.
-      // A paint gesture turns the mask back on first (2026-11-29): the
-      // user can't paint what they can't see, and the gesture itself is
-      // the signal they want the mask visible again. (The pinch path
-      // above still cancels a stroke outright.)
-      showMask();
-      // No opacity restore here: pointerdown is not yet a stroke —
-      // a second finger makes it a pinch (2026-12-19). The restore
-      // waits for maskRestoreOnStroke (move / tap-stroke lift).
+      // No visibility change here (2026-12-22): pointerdown is not yet a
+      // stroke — a second finger makes it a pinch, and pinch/pan must not
+      // change mask visibility at all. Showing a hidden mask and
+      // restoring opacity both wait for the proven stroke (move /
+      // tap-stroke lift) via the gesture tracker.
       masking = true; _maskLastPt = null;
       pushMaskUndo();
       el.canvasarea.setPointerCapture(e.pointerId);
@@ -1921,23 +1945,27 @@ export function mountStudio(panel, jobbar) {
       zoomTy = zPinch.ty0 + (m.y - zPinch.mid0.y);
       clampZoomPan(); applyZoom();
     } else if (zPointers.size === 1 && zoomScale > 1 && !masking) {
+      // Pan: latch conversion so this gesture (incl. the remaining
+      // finger after a pinch, and its lift) can never restore.
+      applyMaskGesture(maskGestureEvent(maskGesture, { phase: 'pan' }));
       zoomTx += dx; zoomTy += dy;
       clampZoomPan(); applyZoom();
     } else if (zPointers.size === 1 && masking) {
-      if (maskRestoreOnStroke({ phase: 'move', pointers: zPointers.size, masking })) {
-        setMaskSoft(false);   // proven stroke = fuller strength
-      }
+      applyMaskGesture(maskGestureEvent(maskGesture,
+        { phase: 'move', pointers: zPointers.size, masking }));
       maskStroke(e);
     }
   });
   const zUp = e => {
-    const restore = maskRestoreOnStroke(
+    const act = maskGestureEvent(maskGesture,
       { phase: 'up', pointers: zPointers.size, masking });
     zPointers.delete(e.pointerId);
     // A stroke ends when its pointer lifts (update.js endMask).
-    // A tap-stroke (down+up, never a pinch/pan) restores on lift.
-    if (restore) setMaskSoft(false);
+    // A tap-stroke (down+up, never a pinch/pan) restores on lift; a
+    // converted gesture's lifts (2→1, then the last finger) never do.
+    applyMaskGesture(act);
     masking = false; _maskLastPt = null;
+    if (zPointers.size === 0) maskGesture = null;
     if (zPointers.size < 2) { zPinch = null; if (zoomScale <= 1.05) { zoomScale = 1; zoomTx = 0; zoomTy = 0; applyZoom(); } }
   };
   el.canvasarea.addEventListener('pointerup', zUp);
@@ -2068,10 +2096,10 @@ export function mountStudio(panel, jobbar) {
   el['mask-erase'].addEventListener('click', () => { maskMode = 'erase'; });
   // Hide-mask toggle: hides only the overlay canvas — the mask data is
   // never cleared. Paint/Erase are disabled while hidden (clear
-  // feedback); a canvas paint gesture turns the mask back on and strokes
-  // (see the pointerdown arming below), and transfer-to-source turns it
-  // back on too — the Hide toggle itself is the only other writer of
-  // maskHidden.
+  // feedback); a proven canvas stroke turns the mask back on (see the
+  // gesture tracker above — pinch/pan never do), and transfer-to-source
+  // turns it back on too — the Hide toggle itself is the only other
+  // writer of maskHidden.
   function syncMaskHide() {
     el['mask-hide'].textContent = maskHidden ? '👁 Show mask' : '👁 Hide mask';
     el['mask-hide'].setAttribute('aria-pressed', String(maskHidden));
@@ -3215,6 +3243,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
         return `<option value="${esc(f)}" ${anyAvail ? '' : 'disabled'}>${esc(f)}${anyAvail ? '' : ' (file missing)'}</option>`;
       }).join(''), fams.includes(defFam) ? defFam : 'klein');
       allLoras = c.loras;
+      loraClasses = c.lora_classes || {};
       wfDefs = c.workflows || [];
       FAMILY_MODELS = c.families || {};
       restoreFamilyState();          // keep each family's last model/mode across reloads
@@ -3228,9 +3257,10 @@ Uncheck any that are addressed; the save keeps the rest.`;
   // place in the library marked 📌/⏸. pins API unchanged (payload same).
   const LORA_WF_FOLDER = { klein: '_Flux2Klein', krea2: '_Krea2', qwen21: '_Qwen21',
                            moss: 'moss', zengorestyle: '_Flux2Klein' };
-  const loraUI = { q: '', auto: true, root: null, sub: null, openRoot: null,
+  const loraUI = { q: '', auto: true, root: null, sub: null, classFilter: null, openRoot: null,
                    openActive: true, openPaused: false, ovQ: '',
-                   ovStatus: 'all', ovRoot: null, ovSort: 'name' };
+                   ovStatus: 'all', ovRoot: null, ovSort: 'name',
+                   shown: {}, ovShown: {} };   // show-more rows revealed, per folder
   // S7 (2026-12-09): inspector sort. The /config listing is bare strings —
   // the backend scan deliberately stats nothing (the per-entry stat was the
   // DrvFs tax) — so no file mtime exists in the listing data, and there is
@@ -3253,8 +3283,8 @@ Uncheck any that are addressed; the save keeps the rest.`;
     }
     return [...list].sort((x, y) => x.localeCompare(y));
   };
-  const loraRootOf = n => (/[\\/]/.test(n) ? n.replace(/\\/g, '/').split('/')[0] : '(root)');
-  const loraSubOf = n => { const p = n.replace(/\\/g, '/').split('/'); return p.length > 2 ? p[1] : null; };
+  // Folder planning (root/sub/search/paging) lives in studio-loras.js —
+  // one planner so header count, chips, and list can never contradict.
   const loraDefFolder = () => verb === 'mask'
     ? ((el.mmodel && el.mmodel.value || '').startsWith('krea') ? '_Krea2' : '_Flux2Klein')
     : (LORA_WF_FOLDER[el.wf.value] || null);
@@ -3412,7 +3442,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
       }));
 
     const q = document.createElement('input');
-    q.className = 'st-lq'; q.placeholder = 'search all loras…'; q.value = loraUI.q;
+    q.className = 'st-lq'; q.placeholder = 'search this folder…'; q.value = loraUI.q;
     // 16px keeps iOS from auto-zooming on focus; the attrs keep the
     // keyboard in search mode without autocorrect (usability pass).
     q.setAttribute('inputmode', 'search');
@@ -3420,6 +3450,11 @@ Uncheck any that are addressed; the save keeps the rest.`;
     q.setAttribute('autocapitalize', 'off');
     q.addEventListener('input', () => {
       loraUI.q = q.value;
+      // Typing a search clears the sub-folder chip (2026-12-22): search
+      // means "find it in this model folder", and a chip left over from
+      // browsing silently ate the result — header said 1, list said none.
+      loraUI.sub = null;
+      loraUI.shown = {};
       const pos = q.selectionStart;
       renderLoras();
       // renderLoras rebuilds the tray, including this input — restore
@@ -3439,14 +3474,14 @@ Uncheck any that are addressed; the save keeps the rest.`;
     autoBtn.textContent = defF ? `auto: ${defF}` : 'all';
     autoBtn.className = loraUI.auto ? 'on' : '';
     autoBtn.title = 'follow the selected workflow';
-    autoBtn.addEventListener('click', () => { loraUI.auto = true; loraUI.root = null; loraUI.sub = null; renderLoras(); });
+    autoBtn.addEventListener('click', () => { loraUI.auto = true; loraUI.root = null; loraUI.sub = null; loraUI.shown = {}; renderLoras(); });
     chips.appendChild(autoBtn);
     for (const r of roots.filter(r => r !== defF)) {
       const b = document.createElement('button');
       const cnt = allLoras.filter(n => loraRootOf(n) === r).length;
       b.textContent = `${r} (${cnt})`;
       b.className = (!loraUI.auto && loraUI.root === r) ? 'on' : '';
-      b.addEventListener('click', () => { loraUI.auto = false; loraUI.root = r; loraUI.sub = null; loraUI.openRoot = r; renderLoras(); });
+      b.addEventListener('click', () => { loraUI.auto = false; loraUI.root = r; loraUI.sub = null; loraUI.shown = {}; loraUI.openRoot = r; renderLoras(); });
       chips.appendChild(b);
     }
     el.loraui.appendChild(chips);
@@ -3455,42 +3490,64 @@ Uncheck any that are addressed; the save keeps the rest.`;
     const focus = loraUI.auto ? defF : loraUI.root;
     const folders = focus ? [focus] : roots;
     for (const f of folders) {
-      const inF = allLoras.filter(n => loraRootOf(n) === f &&
-        (!loraUI.q || n.toLowerCase().includes(loraUI.q.toLowerCase())));
-      const pinsInF = inF.filter(n => pins.active.has(n) || pins.suspended.has(n)).length;
+      // One planner for count + chips + list (studio-loras.js): a stale
+      // sub chip drops instead of zeroing the list under a nonzero count.
+      const plan = planLoraFolder(allLoras, f, loraUI.q, loraUI.sub, loraUI.shown[f],
+        { classes: loraClasses, classFilter: loraUI.classFilter });
+      if (folders.length === 1) { loraUI.sub = plan.sub; loraUI.classFilter = plan.classFilter; }
+      const pinsInF = plan.inFolder.filter(n => pins.active.has(n) || pins.suspended.has(n)).length;
       const sec = document.createElement('div');
       sec.className = 'st-lsec' + (loraUI.openRoot === f ? ' open' : '');
       const h = document.createElement('div');
       h.className = 'st-lsec-h';
-      h.innerHTML = `<span class="dot" style="background:#4a4a6c"></span><span class="n">${f}</span>` +
-        `<span style="color:#6c6c8e">${inF.length} loras</span>` +
+      h.innerHTML = `<span class="dot" style="background:#4a4a6c"></span><span class="n">${esc(f)}</span>` +
+        `<span style="color:#6c6c8e">${plan.headerLabel}</span>` +
         (pinsInF ? `<span style="margin-left:auto;color:#b39ae0">📌 ${pinsInF}</span>` : '');
       h.addEventListener('click', () => { loraUI.openRoot = loraUI.openRoot === f ? null : f; renderLoras(); });
       sec.appendChild(h);
       const body = document.createElement('div');
       body.className = 'st-lsec-b';
-      // sub-chips (second-level folders)
-      const subs = [...new Set(inF.map(loraSubOf).filter(Boolean))].sort();
-      if (subs.length) {
+      // sub-chips (second-level folders; deeper nesting groups under its
+      // first sub and shows the rest of the path on the row)
+      if (plan.subs.length) {
         const subRow = document.createElement('div');
         subRow.className = 'st-lsubs';
         const all = document.createElement('button');
-        all.textContent = `all (${inF.length})`;
-        all.className = !loraUI.sub ? 'on' : '';
-        all.addEventListener('click', () => { loraUI.sub = null; renderLoras(); });
+        all.textContent = `all (${plan.inFolder.length})`;
+        all.className = !plan.sub ? 'on' : '';
+        all.addEventListener('click', () => { loraUI.sub = null; loraUI.shown = {}; renderLoras(); });
         subRow.appendChild(all);
-        for (const s of subs) {
+        for (const { name: s, count: cnt } of plan.subs) {
           const b = document.createElement('button');
-          const cnt = inF.filter(n => loraSubOf(n) === s).length;
-          b.textContent = `${s} (${cnt})`;
-          b.className = loraUI.sub === s ? 'on' : '';
-          b.addEventListener('click', () => { loraUI.sub = loraUI.sub === s ? null : s; renderLoras(); });
+          const on = plan.sub === s;
+          b.textContent = `${s} (${cnt})` + (on ? ' ✕' : '');
+          b.className = on ? 'on' : '';
+          b.title = on ? 'clear sub-folder filter' : `only ${s}`;
+          b.addEventListener('click', () => { loraUI.sub = on ? null : s; loraUI.shown = {}; renderLoras(); });
           subRow.appendChild(b);
         }
         body.appendChild(subRow);
       }
-      const list = inF.filter(n => !loraUI.sub || loraSubOf(n) === loraUI.sub);
-      for (const n of list.slice(0, 60)) {
+      // Audit class chips (2026-12-22): from the cached class map only;
+      // after segregation the 4B/9B sub-chips do this job by folder,
+      // the class filter still catches misplaced files pre-move.
+      if (plan.classes.length > 1) {
+        const classRow = document.createElement('div');
+        classRow.className = 'st-lsubs';
+        for (const { name: c, count: cnt } of plan.classes) {
+          const b = document.createElement('button');
+          const on = plan.classFilter === c;
+          b.textContent = `${loraClassLabel(c) || c} (${cnt})` + (on ? ' ✕' : '');
+          b.className = on ? 'on' : '';
+          b.title = on ? 'clear architecture filter' : `only ${c}`;
+          b.addEventListener('click', () => {
+            loraUI.classFilter = on ? null : c; loraUI.shown = {}; renderLoras();
+          });
+          classRow.appendChild(b);
+        }
+        body.appendChild(classRow);
+      }
+      for (const n of plan.visible) {
         const row = document.createElement('div');
         row.className = 'st-lrow';
         const pinnedA = pins.active.get(n), pinnedS = pins.suspended.has(n);
@@ -3502,12 +3559,20 @@ Uncheck any that are addressed; the save keeps the rest.`;
         // full path stays in the tooltip. A subfolder (root/sub/file)
         // still gets a small secondary folder line so two same-named
         // files in different subfolders are distinguishable.
-        const dirPart = n.replace(/\\/g, '/').split('/').slice(1, -1).join('/');
+        const dirPart = loraDirPart(n);
         rn.innerHTML = (pinnedA !== undefined ? '📌 ' : pinnedS ? '⏸ ' : '') +
-          esc(n.replace(/\\/g, '/').split('/').pop().replace(/\.safetensors$/i, '')) +
+          esc(loraBaseName(n)) +
           (dirPart ? ` <span class="rdir">${esc(dirPart)}</span>` : '');
         rn.title = n;
         row.appendChild(rn);
+        const clsLabel = loraClassLabel(loraClasses[n]);
+        if (clsLabel) {
+          const badge = document.createElement('span');
+          badge.className = 'rdir';
+          badge.textContent = clsLabel;
+          badge.title = `architecture: ${loraClasses[n]} (audit cache)`;
+          row.appendChild(badge);
+        }
         if (pinnedA !== undefined || pinnedS) {
           const tag = document.createElement('span');
           tag.className = 'str';
@@ -3527,13 +3592,21 @@ Uncheck any that are addressed; the save keeps the rest.`;
         wireLoraRowDrag(row, n);
         body.appendChild(row);
       }
-      if (list.length > 60) {
-        const more = document.createElement('div');
-        more.className = 'st-hintline'; more.style.padding = '8px 12px';
-        more.textContent = `+${list.length - 60} more — use search or sub-filters`;
+      if (plan.hidden > 0) {
+        // Expandable cap (2026-12-22): the old "+N more" hint note was
+        // a dead end when search was the thing already typed.
+        const more = document.createElement('button');
+        more.className = 'st-lmore';
+        more.textContent = `show more (+${plan.hidden} more)`;
+        more.addEventListener('click', () => { loraUI.shown[f] = plan.nextShown; renderLoras(); });
         body.appendChild(more);
       }
-      if (!list.length) body.innerHTML = '<div class="st-hintline" style="padding:8px 12px">no LoRAs match</div>';
+      if (!plan.list.length) {
+        const none = document.createElement('div');
+        none.className = 'st-hintline'; none.style.padding = '8px 12px';
+        none.textContent = 'no LoRAs match';
+        body.appendChild(none);
+      }
       sec.appendChild(body);
       el.loraui.appendChild(sec);
     }
@@ -3552,7 +3625,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
     const defF = loraDefFolder();
     roots.sort((x, y) => (x === defF ? -1 : y === defF ? 1 : x.localeCompare(y)));
     if (loraUI.ovRoot && !roots.includes(loraUI.ovRoot)) loraUI.ovRoot = null;
-    const matches = n => (!query || n.toLowerCase().includes(query)) &&
+    const matches = n => loraMatchesQuery(n, query) &&
       (!loraUI.ovRoot || loraRootOf(n) === loraUI.ovRoot);
 
     // Sticky controls: search + status filter + folder filter.
@@ -3565,6 +3638,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
     q.setAttribute('autocapitalize', 'off');
     q.addEventListener('input', () => {
       loraUI.ovQ = q.value;
+      loraUI.ovShown = {};
       const pos = q.selectionStart;
       renderLoraOverlay();
       // renderLoraOverlay rebuilds the overlay, including this input —
@@ -3579,7 +3653,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
       for (const [val, label] of items) {
         const c = document.createElement('button');
         c.type = 'button'; c.className = 'st-chip' + (isOn(val) ? ' on' : ''); c.textContent = label;
-        c.addEventListener('click', () => { onPick(val); renderLoraOverlay(); });
+        c.addEventListener('click', () => { onPick(val); loraUI.ovShown = {}; renderLoraOverlay(); });
         row.appendChild(c);
       }
       return row;
@@ -3700,11 +3774,13 @@ Uncheck any that are addressed; the save keeps the rest.`;
           !pins.active.has(n) && !pins.suspended.has(n)));
         if (!inF.length) continue;
         section('', `${root} — ${inF.length} not pinned`);
-        for (const n of inF.slice(0, 100)) body.appendChild(lovRow(n));
-        if (inF.length > 100) {
-          const more = document.createElement('div');
-          more.className = 'st-hintline'; more.style.padding = '8px 0';
-          more.textContent = `+${inF.length - 100} more — use search`;
+        const page = pageLoraList(inF, loraUI.ovShown[root], LORA_OVERLAY_PAGE);
+        for (const n of page.visible) body.appendChild(lovRow(n));
+        if (page.hidden > 0) {
+          const more = document.createElement('button');
+          more.className = 'st-lmore';
+          more.textContent = `show more (+${page.hidden} more)`;
+          more.addEventListener('click', () => { loraUI.ovShown[root] = page.nextShown; renderLoraOverlay(); });
           body.appendChild(more);
         }
       }
@@ -3716,6 +3792,24 @@ Uncheck any that are addressed; the save keeps the rest.`;
       body.appendChild(none);
     }
   }
+
+  // Segregation moves (Settings audit, 2026-12-22): apply the
+  // server-returned old->new map to client-side state — pins keep
+  // order/strength, the name list and class map follow the files.
+  // Server-side presets/last/session were already rewritten.
+  window.addEventListener('ellieedit:loras-moved', e => {
+    const map = (e.detail && e.detail.renamed) || {};
+    if (!Object.keys(map).length) return;
+    pins.renameAll(map);
+    allLoras = allLoras.map(n => map[n] || n);
+    const nextClasses = {};
+    for (const [n, c] of Object.entries(loraClasses)) {
+      nextClasses[map[n] || n] = c;
+    }
+    loraClasses = nextClasses;
+    renderLoras();
+    scheduleSave();
+  });
 
   // workflow switch re-aims the default folder (auto mode follows)
   el.wf.addEventListener('change', () => {

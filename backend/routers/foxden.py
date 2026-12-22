@@ -21,6 +21,7 @@ import os
 import random
 import threading
 import time
+import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -32,6 +33,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from .. import comfy
+from .. import lora_audit
 from .. import provenance as _prov
 from ..provenance_embed import record_embedded as _record_embedded
 from . import gallery as _gallery_mod
@@ -803,6 +805,7 @@ def _workflow_is_edit(k: str) -> bool:
 
 @router.get("/config")
 def config():
+    loras = scan_loras()
     return {
         "workflows": [{"id": k, "file": v,
                        "available": (workflows_dir() / v).is_file(),
@@ -819,11 +822,139 @@ def config():
                       for k, v in WORKFLOW_FILES.items()],
         "families": WORKFLOW_FAMILIES,
         "default_workflow": "klein",
-        "loras": scan_loras(),
+        "loras": loras,
+        # Cached audit classes for tray badges (2026-12-22): read from
+        # the audit cache file ONLY — /config never walks or opens a
+        # LoRA file to classify it. Empty until an audit has run.
+        "lora_classes": lora_audit.cached_class_map(
+            _lora_audit_cache_path(), loras_dir(), loras),
         "loras_dir": str(loras_dir()),
         "comfy_url": comfy.COMFY_URL,
         "comfy_reachable": reachable(),
     }
+
+# ------------------------------------------------------- LoRA audit
+# Architecture audit + Klein 4B/9B segregation (2026-12-22), driven
+# from the Settings gear. Explicit action only: nothing here runs on
+# config/Studio load. The audit is a background job with progress
+# polling (puppet rmbg discipline); it is report-only. Moves execute
+# a server-recomputed plan subset, never overwrite, stay jailed in
+# loras_dir, and rewrite server-side pin references (presets + last
+# + session snapshot; recent/provenance history is never rewritten).
+# Client-side pins get the old->new map back to apply in the UI.
+
+def _lora_audit_cache_path() -> Path:
+    return data_dir() / lora_audit.CACHE_FILE
+
+
+_lora_audit_jobs: dict[str, dict] = {}
+_lora_audit_jobs_lock = threading.Lock()
+_LORA_AUDIT_JOBS_MAX = 4
+
+
+def _run_lora_audit(job_id: str) -> None:
+    def progress(done, total):
+        with _lora_audit_jobs_lock:
+            job = _lora_audit_jobs.get(job_id)
+            if job is not None:
+                job.update(done=done, total=total)
+    try:
+        report = lora_audit.run_audit(loras_dir(),
+                                      _lora_audit_cache_path(),
+                                      progress=progress)
+        with _lora_audit_jobs_lock:
+            if job_id in _lora_audit_jobs:
+                _lora_audit_jobs[job_id].update(state="done",
+                                                report=report)
+    except Exception as e:
+        log.warning("lora audit job %s failed: %s", job_id, e)
+        with _lora_audit_jobs_lock:
+            if job_id in _lora_audit_jobs:
+                _lora_audit_jobs[job_id].update(state="error",
+                                                error=str(e))
+
+
+@router.post("/lora-audit/start")
+def lora_audit_start():
+    with _lora_audit_jobs_lock:
+        for jid, job in _lora_audit_jobs.items():
+            if job.get("state") == "running":
+                return {"job_id": jid, "state": "running",
+                        "already_running": True}
+        finished = [j for j, job in _lora_audit_jobs.items()
+                    if job.get("state") in ("done", "error")]
+        while len(finished) >= _LORA_AUDIT_JOBS_MAX:
+            _lora_audit_jobs.pop(finished.pop(0), None)
+        job_id = uuid.uuid4().hex[:16]
+        _lora_audit_jobs[job_id] = {"state": "running", "done": 0,
+                                    "total": 0}
+    threading.Thread(target=_run_lora_audit, args=(job_id,),
+                     daemon=True, name=f"lora-audit-{job_id}").start()
+    return {"job_id": job_id, "state": "running"}
+
+
+@router.get("/lora-audit/report")
+def lora_audit_report():
+    """Last completed audit from the cache file — no walk, no reads
+    of LoRA files. Settings shows this on open; Run re-audits."""
+    cache = lora_audit.load_cache(_lora_audit_cache_path(), loras_dir())
+    return {"report": cache.get("last_report"),
+            "updated": cache.get("updated")}
+
+
+@router.get("/lora-audit/{job_id}")
+def lora_audit_poll(job_id: str):
+    with _lora_audit_jobs_lock:
+        job = _lora_audit_jobs.get(job_id)
+        if job is None:
+            raise HTTPException(404, "no such lora-audit job")
+        return dict(job)
+
+
+class LoraMoveBody(BaseModel):
+    # Relative paths (either separator) from the plan the operator
+    # approved; null = every ready move in the current plan. The
+    # server re-derives the plan and refuses anything not in it.
+    froms: list[str] | None = None
+
+
+@router.post("/lora-audit/move")
+def lora_audit_move(body: LoraMoveBody):
+    def load_presets():
+        with _presets_lock:
+            return _load_presets()
+
+    def save_presets(d):
+        with _presets_lock:
+            _save_presets(d)
+
+    def load_session():
+        try:
+            raw = json.loads(_session_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return raw if isinstance(raw, dict) else {}
+
+    def save_session(d):
+        with _session_lock:
+            p = _session_path()
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(d, ensure_ascii=False),
+                           encoding="utf-8")
+            os.replace(tmp, p)
+
+    out = lora_audit.execute_moves(
+        loras_dir(), _lora_audit_cache_path(), body.froms,
+        rewrite_files=[("presets", load_presets, save_presets),
+                       ("session", load_session, save_session)])
+    if out["moved"]:
+        # Names changed: drop the stale-while-revalidate scan cache so
+        # the next /config lists the segregated tree, not ghosts.
+        with _lora_scan_lock:
+            _lora_scan_cache.pop(str(loras_dir()), None)
+    return out
+
 
 @router.get("/workflows/schema")
 def workflows_schema():

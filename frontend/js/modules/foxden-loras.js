@@ -54,6 +54,23 @@ export function createPins() {
       suspended.delete(name);
     },
     remove(name) { active.delete(name); suspended.delete(name); },
+    // Segregation move (2026-12-22): rename pinned names in place,
+    // preserving order and strength. A rename onto an already-pinned
+    // name keeps the existing pin and drops the moved duplicate —
+    // never two pins for one file. Returns how many pins renamed.
+    renameAll(map) {
+      let renamed = 0;
+      for (const tray of [active, suspended]) {
+        const entries = [...tray];
+        tray.clear();
+        for (const [name, v] of entries) {
+          const next = map[name] || name;
+          if (next !== name) renamed += 1;
+          if (!tray.has(next)) tray.set(next, v);
+        }
+      }
+      return renamed;
+    },
     clear() { active.clear(); suspended.clear(); },
     // Submitted to the server: ACTIVE only, at effective strength
     // (listed × overall multiplier, clamped ±5). Default mult 1 keeps
