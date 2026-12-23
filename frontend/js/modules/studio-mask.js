@@ -96,3 +96,151 @@ function convertMaskGesture(g) {
   // the current state and there is nothing to put back.
   return g.restored ? { revert: { soft: g.soft, hidden: g.hidden } } : {};
 }
+
+// ── Reveal-original brush (2026-12-22, Alexander) ────────────────────
+// Inpaint many spots and the result is partly better, partly worse:
+// paint over the result to reveal the pre-run original through it,
+// erase to bring the result back, commit flattens the painted mix
+// INTO the current result — same candidate, same path, still B (the
+// render generated off A); no new History entry and NO extra
+// provenance record (provenance is written at save, as for any B).
+// Scope is deliberately narrow: the bound result of the latest
+// Generate/mask run only, never any candidate tapped later and never
+// a History entry. Pure math/planning here; studio.js owns canvases.
+
+export const REVEAL_OPACITY_DEFAULT = 1;      // slider default 100%
+export const REVEAL_FEATHER_DEFAULT = 12;     // px at result resolution
+export const REVEAL_FEATHER_MAX = 64;
+
+export function clampRevealOpacity(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return REVEAL_OPACITY_DEFAULT;
+  return Math.min(1, Math.max(0, n));
+}
+
+export function clampRevealFeather(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return REVEAL_FEATHER_DEFAULT;
+  return Math.min(REVEAL_FEATHER_MAX, Math.max(0, Math.round(n)));
+}
+
+// How much of the original shows at one pixel: painted mask value
+// (0..255, white = reveal) scaled by the opacity slider (0..1).
+export function revealAlpha(maskValue, opacity) {
+  const m = Math.min(255, Math.max(0, Number(maskValue) || 0)) / 255;
+  return m * clampRevealOpacity(opacity);
+}
+
+// Composite RGBA buffers: out = result·(1−a) + source·a per pixel,
+// a = revealAlpha(mask, opacity). All buffers same pixel count;
+// source must already be aligned to the result's size (the caller
+// scales it — see planReveal). Returns `out` (allocated when omitted).
+export function compositeRevealPixels(result, source, mask, opacity, out) {
+  const n = mask.length;
+  if (result.length < n * 4 || source.length < n * 4) {
+    throw new Error('reveal composite: buffer smaller than mask');
+  }
+  const dst = out || new Uint8ClampedArray(n * 4);
+  const op = clampRevealOpacity(opacity);
+  for (let p = 0; p < n; p++) {
+    const a = (Math.min(255, Math.max(0, mask[p])) / 255) * op;
+    const i = p * 4;
+    if (a <= 0) {
+      dst[i] = result[i]; dst[i + 1] = result[i + 1];
+      dst[i + 2] = result[i + 2]; dst[i + 3] = result[i + 3];
+    } else if (a >= 1) {
+      dst[i] = source[i]; dst[i + 1] = source[i + 1];
+      dst[i + 2] = source[i + 2]; dst[i + 3] = source[i + 3];
+    } else {
+      const b = 1 - a;
+      dst[i] = result[i] * b + source[i] * a;
+      dst[i + 1] = result[i + 1] * b + source[i + 1] * a;
+      dst[i + 2] = result[i + 2] * b + source[i + 2] * a;
+      dst[i + 3] = result[i + 3] * b + source[i + 3] * a;
+    }
+  }
+  return dst;
+}
+
+// Feather: separable box blur over mask values (0..255), radius in
+// result pixels, edges clamped (a stroke at the frame edge feathers
+// inward only — no dark rim from outside the image). Radius 0 is an
+// exact copy. Two passes read as a soft gaussian-ish edge; the live
+// canvas preview approximates this with ctx.filter blur, the commit
+// flatten uses this exact math.
+export function blurMaskValues(values, width, height, radius) {
+  const r = clampRevealFeather(radius);
+  let cur = Float32Array.from(values, v => Math.min(255, Math.max(0, v)));
+  if (!r || width <= 0 || height <= 0) return cur;
+  const pass = (src, horizontal) => {
+    const dst = new Float32Array(src.length);
+    const span = horizontal ? width : height;
+    const lines = horizontal ? height : width;
+    for (let line = 0; line < lines; line++) {
+      let sum = 0;
+      const at = k => horizontal ? src[line * width + k] : src[k * width + line];
+      for (let k = -r; k <= r; k++) sum += at(Math.min(span - 1, Math.max(0, k)));
+      for (let k = 0; k < span; k++) {
+        const idx = horizontal ? line * width + k : k * width + line;
+        dst[idx] = sum / (2 * r + 1);
+        sum -= at(Math.min(span - 1, Math.max(0, k - r)));
+        sum += at(Math.min(span - 1, Math.max(0, k + r + 1)));
+      }
+    }
+    return dst;
+  };
+  for (let i = 0; i < 2; i++) cur = pass(pass(cur, true), false);
+  return cur;
+}
+
+// Availability + size-mismatch decision, in one pure place.
+//   boundPath     — the latest run's result path (null: no run yet,
+//                   or the run had no input image to reveal)
+//   previewedPath — what the canvas is showing now
+//   source/result — {width, height} or null while still decoding
+// Size rule (principled, documented in ARCHITECTURE.md): the result
+// is often resized vs the source (size picker / detail crop), so a
+// same-aspect source is scaled to the result frame — feature-aligned,
+// exactly how the compare layers already stretch. A different aspect
+// cannot align feature-to-feature, so reveal refuses with the sizes
+// named rather than painting a misregistered original.
+export function planReveal({ boundPath, previewedPath, source, result, noneMsg } = {}) {
+  if (!boundPath) {
+    return { ok: false, reason: 'none',
+      msg: noneMsg || 'Reveal needs a fresh result — run Generate (with the working image as input) or a mask edit first; the original it reveals is the pre-run working image.' };
+  }
+  if (!previewedPath || previewedPath !== boundPath) {
+    return { ok: false, reason: 'not-current',
+      msg: 'Reveal only paints the latest run’s result — view that result again to reveal its original. Other candidates and History entries are not revealable.' };
+  }
+  if (!source || !result || !source.width || !result.width) {
+    return { ok: false, reason: 'loading', msg: 'loading the original and result…' };
+  }
+  const sAspect = source.width / source.height;
+  const rAspect = result.width / result.height;
+  if (Math.abs(sAspect - rAspect) / rAspect > 0.005) {
+    return { ok: false, reason: 'aspect',
+      msg: `original is ${source.width}×${source.height} but the result is ` +
+           `${result.width}×${result.height} — different shapes cannot align, so reveal is off for this result.` };
+  }
+  const scaled = source.width !== result.width || source.height !== result.height;
+  return { ok: true, reason: 'ok', scaled,
+    msg: scaled
+      ? `Paint to reveal the original (scaled ${source.width}×${source.height} → ${result.width}×${result.height}); erase brings the result back. Commit flattens the mix into this result.`
+      : 'Paint to reveal the original; erase brings the result back. Commit flattens the mix into this result.' };
+}
+
+// Commit gate: only a painted reveal on the bound, currently-viewed
+// result may flatten. Discard needs no gate — it abandons the reveal
+// mask and touches nothing (pinned by the studio wiring tests).
+export function planRevealCommit({ boundPath, previewedPath, painted } = {}) {
+  if (!boundPath || previewedPath !== boundPath) {
+    return { ok: false, reason: 'not-current',
+      msg: 'nothing to commit — the latest run’s result is not on the canvas' };
+  }
+  if (!painted) {
+    return { ok: false, reason: 'blank',
+      msg: 'paint the original back somewhere first — a blank reveal would commit the result unchanged' };
+  }
+  return { ok: true, reason: 'ok', msg: 'commit flattens the mix into this result' };
+}

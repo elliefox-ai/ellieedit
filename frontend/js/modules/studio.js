@@ -20,7 +20,9 @@ import { saveWorkflow } from './workflow-save.js';
 import { announceGalleryFiles, announceLibraryFiles } from './listing-sync.js';
 import { studioState, galleryFileUrl, restoreReport, pickTwoInputWorkflow } from './studio-state.js';
 import { createCandidates, pathFromViewUrl, candDrawerOpen } from './studio-candidates.js';
-import { captureLast, lastMaskNote, planReapply, maskAlpha, startMaskGesture, maskGestureEvent } from './studio-mask.js';
+import { captureLast, lastMaskNote, planReapply, maskAlpha, startMaskGesture, maskGestureEvent,
+  REVEAL_OPACITY_DEFAULT, REVEAL_FEATHER_DEFAULT, clampRevealOpacity, clampRevealFeather,
+  compositeRevealPixels, blurMaskValues, planReveal, planRevealCommit } from './studio-mask.js';
 import { askTag, loadTagMemory, recordTag } from '../components/tag-picker.js';
 import { fetchTagsBatch, collectLineageTags, setTags, removeTag, createQueueSavePanel, maybeCompleteQueue, getQueueContext, setQueueContext, queueContextApplies, splitTagStates } from './work-tags.js';
 import { buildSnapshot, validSnapshot, snapshotDiffers, markMissing } from './studio-session.js';
@@ -97,6 +99,8 @@ function panelHTML() {
     .st-frame .st-imgb { position: absolute; inset: 0; overflow: hidden; }
     .st-frame .st-imgb img { max-width: none; max-height: none; width: 100%; height: 100%; object-fit: contain; position: absolute; inset: 0; }
     .st-maskview { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    /* Reveal-original mode row + brush toggle active state (2026-12-22) */
+    .st-maskmode button.on, .st-brushtoggle button.on { background: #5b4a8a; color: #fff; }
     /* Compare bar lives in the header now, not over the image: static,
     no bottom/transform; syncComparer still owns its visibility via
     inline display flex/none. */
@@ -696,6 +700,7 @@ function panelHTML() {
             <img data-id="img-a" alt="working image">
             <span class="st-imgb" data-id="wrap-b"><img data-id="img-b" alt="current render"></span>
             <canvas class="st-maskview" data-id="maskview" hidden></canvas>
+            <canvas class="st-maskview" data-id="revealview" hidden></canvas>
             <div class="st-cmpdiv" data-id="cmpdiv" title="Drag to compare"></div>
           </div>
         </div>
@@ -876,20 +881,38 @@ function panelHTML() {
             <select data-id="mmodel"><option value="">loading…</option></select>
             <div class="st-mask" data-id="mask">
               <label>Mask — paint on the canvas</label>
-              <div class="st-row2">
+              <div class="st-row2 st-maskmode" role="tablist" aria-label="Mask panel mode">
+                <button data-id="mask-panel-paint" class="on" aria-pressed="true">🎭 Paint mask</button>
+                <button data-id="mask-panel-reveal" aria-pressed="false" title="Paint over the latest result to reveal the pre-run original; commit flattens the mix into that result">↩ Reveal original</button>
+              </div>
+              <div class="st-row2 st-brushtoggle">
                 <button data-id="mask-paint">🖌 Paint</button>
                 <button data-id="mask-erase">🧽 Erase</button>
               </div>
               <label>Brush <input type="range" data-id="brush" min="4" max="120" value="40"></label>
-              <div class="st-row2">
-                <button data-id="mask-clear">Clear</button>
-                <button data-id="mask-undo" disabled>↩ Undo</button>
-                <button data-id="mask-hide" aria-pressed="false">👁 Hide mask</button>
+              <div data-id="mask-paint-tools">
+                <div class="st-row2">
+                  <button data-id="mask-clear">Clear</button>
+                  <button data-id="mask-undo" disabled>↩ Undo</button>
+                  <button data-id="mask-hide" aria-pressed="false">👁 Hide mask</button>
+                </div>
+                <div class="st-row2">
+                  <button data-id="mask-last" disabled title="No previous mask yet">↺ Reuse last mask</button>
+                </div>
+                <span class="st-hintline">White = regenerate; everything else stays pixel-exact.</span>
               </div>
-              <div class="st-row2">
-                <button data-id="mask-last" disabled title="No previous mask yet">↺ Reuse last mask</button>
+              <div data-id="reveal-tools" hidden>
+                <label>Feather <span data-id="reveal-feather-val">12px</span>
+                  <input type="range" data-id="reveal-feather" min="0" max="64" step="1" value="12" aria-label="Reveal feather in pixels"></label>
+                <label>Opacity <span data-id="reveal-opacity-val">100%</span>
+                  <input type="range" data-id="reveal-opacity" min="0" max="100" step="1" value="100" aria-label="Reveal opacity percent"></label>
+                <div class="st-row2">
+                  <button data-id="reveal-undo" disabled>↩ Undo</button>
+                  <button data-id="reveal-discard" disabled title="Abandon the reveal painting; the result stays untouched">Discard</button>
+                  <button data-id="reveal-commit" class="primary" disabled title="Flatten the painted mix into this result — same candidate, no new History entry">✓ Commit</button>
+                </div>
+                <span class="st-hintline" data-id="reveal-status"></span>
               </div>
-              <span class="st-hintline">White = regenerate; everything else stays pixel-exact.</span>
             </div>
             <label>Prompt</label>
             <textarea data-id="mprompt" rows="6" placeholder="prompt for the masked region…"></textarea>
@@ -980,7 +1003,7 @@ export function mountStudio(panel, jobbar) {
   const el = Object.fromEntries(['chip', 'chip-name', 'chip-res', 'clear', 'fit', 'imm',
     'history', 'paste', 'copy', 'workflow-save', 'separate-figure', 'hist-strip', 'hist-view', 'hist-prev', 'hist-next', 'hist-label', 'hist-base', 'hist-set', 'hist-close',
     'pinbase', 'restorepin',
-    'canvasarea', 'frame', 'img-a', 'wrap-b', 'img-b', 'maskview', 'cmpbar', 'cmpdiv',
+    'canvasarea', 'frame', 'img-a', 'wrap-b', 'img-b', 'maskview', 'revealview', 'cmpbar', 'cmpdiv',
     'strip', 'cands', 'cand-toggle', 'cand-minis', 'push-canvas', 'save-drop', 'save-toggle', 'save-menu', 'wf', 'segrow', 'seg-model', 'seg-model-lab', 'seg-edit', 'prompt', 'promptmode', 'prompt-wrap', 'motley-wrap',
     'vlquery', 'vlquery-wrap',
     'motley-mode', 'motley-genre', 'motley-count', 'motley-seed', 'motley-reroll', 'motley-preview',
@@ -989,6 +1012,9 @@ export function mountStudio(panel, jobbar) {
     'preset-label', 'preset-pick', 'preset-save', 'preset-refresh', 'preset-del', 'reuse', 'save-all', 'save-all-state', 'saveall',
     'shared-lp', 'mmodel', 'mprompt', 'mdenoise', 'mdenoise-val', 'mseed', 'mrandom', 'mdetail',
     'mask', 'mask-paint', 'mask-erase', 'brush', 'mask-clear', 'mask-undo', 'mask-hide', 'mask-last',
+    'mask-panel-paint', 'mask-panel-reveal', 'mask-paint-tools', 'reveal-tools',
+    'reveal-feather', 'reveal-feather-val', 'reveal-opacity', 'reveal-opacity-val',
+    'reveal-undo', 'reveal-discard', 'reveal-commit', 'reveal-status',
     'mstatus',
     'provtable', 'parentchain', 'runbtn', 'edgetab', 'genfab', 'fabring', 'fabinner',
     'bottomhandle', 'candoverlay', 'ovcands', 'loraoverlay', 'loraovbody', 'loraclose', 'lovsort',
@@ -1078,6 +1104,17 @@ export function mountStudio(panel, jobbar) {
   let maskHidden = false;
   let maskSoft = false;   // overlay softens on Generate, full on paint (2026-12-18)
   let _maskLastPt = null;
+  // Reveal-original (2026-12-22): panel mode inside the Mask section.
+  // revealCtx binds ONE run's pre-run snapshot to that run's result —
+  // the only revealable image (never any candidate / History entry).
+  let maskPanelMode = 'paint';   // 'paint' | 'reveal'
+  let revealCtx = null;          // {boundPath, boundUrl, sourceUrl, sourcePath, sourceImg, resultImg, sourceSize, resultSize, noneMsg}
+  let revealCanvas = null, revealUndoStack = [], revealPaintedFlag = false;
+  let revealOpacity = REVEAL_OPACITY_DEFAULT, revealFeather = REVEAL_FEATHER_DEFAULT;
+  let revealPainting = false, _revealLastPt = null;
+  let revealGestureSnapshot = null, revealGestureUndoPushed = false;
+  let revealCommitting = false;
+  let revealTmp = null;   // live-composite scratch canvas
 
   const say = (msg, isErr) => { if (jobbar) jobbar.innerHTML = `<span class="badge${isErr ? ' err' : ''}">${esc(msg)}</span>`; };
 
@@ -1256,6 +1293,7 @@ export function mountStudio(panel, jobbar) {
       { name: snapshot.working.name });
     revokeStackUrls(prevStack);
     histView = null; el['hist-view'].hidden = true;
+    clearRevealContext(false);   // session snapshots carry no reveal context
     clearPreview(); showCurrent(); renderCandidates(); renderHistory(); refreshQueueUI();
     say(missing.length
       ? `session resumed — ${missing.length} temp file(s) gone, marked in History`
@@ -1655,7 +1693,7 @@ export function mountStudio(panel, jobbar) {
     el['img-a'].addEventListener('load', () => fitFrame(), { once: true });
     el['img-b'].addEventListener('load', () => fitFrame(), { once: true });
     if (el['img-b'].complete) fitFrame();
-    syncComparer(); syncPinBtn(); syncChipDisplay();
+    syncComparer(); syncPinBtn(); syncChipDisplay(); syncRevealUI();
   }
   function syncComparer() {
     resetRefModeIfPinGone();
@@ -1825,6 +1863,7 @@ export function mountStudio(panel, jobbar) {
       // and the pinned baseline painted full-view over the new image).
       refMode = 'result'; splitOn = false; cmpPct = 100;
       zoomScale = 1; zoomTx = 0; zoomTy = 0;
+      clearRevealContext(true);
       captureLastMask(); maskCanvas = null; maskPainted = false; maskUndoStack = [];
       histView = null; el['hist-view'].hidden = true;
       clearPreview();
@@ -1848,6 +1887,7 @@ export function mountStudio(panel, jobbar) {
       const prevStack = stack;
       stack = null; previewed = null; previewUrl = null;
       histView = null; el['hist-view'].hidden = true;
+      clearRevealContext(true);
       captureLastMask(); maskCanvas = null; maskPainted = false; maskUndoStack = [];
       showCurrent(); renderHistory();
       revokeStackUrls(prevStack);
@@ -1906,20 +1946,37 @@ export function mountStudio(panel, jobbar) {
     zPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (first) {
       maskGesture = startMaskGesture({
-        masking: verb === 'mask' && !!maskCanvas,
+        masking: verb === 'mask' && !!maskCanvas && maskPanelMode === 'paint',
         soft: maskSoft, hidden: maskHidden });
     }
     if (zPointers.size >= 2) {
       // Second finger: this is a pinch, never a stroke — cancel any stroke
       // in progress so the second finger doesn't paint a dot (update.js),
       // and revert any visibility change the first finger already made.
+      // Reveal (2026-12-22): pinch must not paint either — the first
+      // finger's dot/stroke rolls back to the gesture snapshot, undo
+      // entry included, so the whole gesture leaves the reveal mask
+      // exactly as it was. The tracker latch then bars the remaining
+      // finger (2→1 lift, moves, lift) from painting or restoring.
       masking = false; _maskLastPt = null;
+      revealPainting = false; _revealLastPt = null;
+      rollbackRevealGesture();
       applyMaskGesture(maskGestureEvent(maskGesture,
         { phase: 'down', pointers: zPointers.size }));
       const [a, b] = [...zPointers.values()];
       zPinch = { d0: dist(a, b), mid0: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
                  scale0: zoomScale, tx0: zoomTx, ty0: zoomTy };
-    } else if (verb === 'mask' && !!maskCanvas) {
+    } else if (verb === 'mask' && maskPanelMode === 'reveal'
+        && revealPlan().ok && revealViewable() && revealCanvas) {
+      // Reveal arming: one pointer on the bound result. Snapshot the
+      // reveal mask first so a pinch conversion can roll the stroke
+      // back whole (see above); no mask-visibility act happens here.
+      revealPainting = true; _revealLastPt = null;
+      revealGestureSnapshot = copyCanvas(revealCanvas);
+      pushRevealUndo(); revealGestureUndoPushed = true;
+      el.canvasarea.setPointerCapture(e.pointerId);
+      revealStroke(e);
+    } else if (verb === 'mask' && maskPanelMode === 'paint' && !!maskCanvas) {
       // Mask arming, ported from update.js: one pointer, mask section open.
       // No visibility change here (2026-12-22): pointerdown is not yet a
       // stroke — a second finger makes it a pinch, and pinch/pan must not
@@ -1944,12 +2001,19 @@ export function mountStudio(panel, jobbar) {
       zoomTx = zPinch.tx0 + (m.x - zPinch.mid0.x);
       zoomTy = zPinch.ty0 + (m.y - zPinch.mid0.y);
       clampZoomPan(); applyZoom();
-    } else if (zPointers.size === 1 && zoomScale > 1 && !masking) {
+    } else if (zPointers.size === 1 && zoomScale > 1 && !masking && !revealPainting) {
       // Pan: latch conversion so this gesture (incl. the remaining
-      // finger after a pinch, and its lift) can never restore.
+      // finger after a pinch, and its lift) can never restore — and
+      // never paint: any reveal stroke this gesture began rolls back.
       applyMaskGesture(maskGestureEvent(maskGesture, { phase: 'pan' }));
+      rollbackRevealGesture();
       zoomTx += dx; zoomTy += dy;
       clampZoomPan(); applyZoom();
+    } else if (zPointers.size === 1 && revealPainting) {
+      // Proven reveal stroke: paints the composite only. The tracker
+      // was armed with masking=false in reveal mode, so no mask
+      // visibility restore can fire from here.
+      revealStroke(e);
     } else if (zPointers.size === 1 && masking) {
       applyMaskGesture(maskGestureEvent(maskGesture,
         { phase: 'move', pointers: zPointers.size, masking }));
@@ -1965,7 +2029,13 @@ export function mountStudio(panel, jobbar) {
     // converted gesture's lifts (2→1, then the last finger) never do.
     applyMaskGesture(act);
     masking = false; _maskLastPt = null;
-    if (zPointers.size === 0) maskGesture = null;
+    revealPainting = false; _revealLastPt = null;
+    if (zPointers.size === 0) {
+      maskGesture = null;
+      // Gesture over without conversion: the stroke stands, its undo
+      // entry stays, the rollback snapshot is done.
+      revealGestureSnapshot = null; revealGestureUndoPushed = false;
+    }
     if (zPointers.size < 2) { zPinch = null; if (zoomScale <= 1.05) { zoomScale = 1; zoomTx = 0; zoomTy = 0; applyZoom(); } }
   };
   el.canvasarea.addEventListener('pointerup', zUp);
@@ -1992,7 +2062,7 @@ export function mountStudio(panel, jobbar) {
   function drawMaskView() {
     const mv = el.maskview;
     if (!mv) return;
-    const show = verb === 'mask' && !!maskCanvas && !!stack && !maskHidden;
+    const show = verb === 'mask' && maskPanelMode === 'paint' && !!maskCanvas && !!stack && !maskHidden;
     mv.hidden = !show;
     if (!show) return;
     const OW = 320, OH = Math.max(1, Math.round(320 * maskCanvas.height / maskCanvas.width));
@@ -2103,8 +2173,8 @@ export function mountStudio(panel, jobbar) {
   function syncMaskHide() {
     el['mask-hide'].textContent = maskHidden ? '👁 Show mask' : '👁 Hide mask';
     el['mask-hide'].setAttribute('aria-pressed', String(maskHidden));
-    el['mask-paint'].disabled = maskHidden;
-    el['mask-erase'].disabled = maskHidden;
+    el['mask-paint'].disabled = maskHidden && maskPanelMode === 'paint';
+    el['mask-erase'].disabled = maskHidden && maskPanelMode === 'paint';
     drawMaskView();
   }
   // Turn the mask overlay back on (2026-11-29): clears an explicit Hide
@@ -2186,6 +2256,333 @@ export function mountStudio(panel, jobbar) {
   });
   syncLastMaskBtn();
 
+  // ── reveal-original brush (2026-12-22, Alexander) ─────────────────
+  // Paint over the latest run's result to reveal the pre-run original
+  // through it; erase brings the result back; Commit flattens the mix
+  // INTO that result (same path/candidate, no History entry, no extra
+  // provenance record — still B, provenance at save). Bound to one
+  // run's (snapshot, result) pair: other candidates and History
+  // entries are never revealable. Live composite on the revealview
+  // canvas while painting; commit flatten uses the exact pure math
+  // (compositeRevealPixels + blurMaskValues in studio-mask.js).
+  function copyCanvas(src) {
+    const c = document.createElement('canvas');
+    c.width = src.width; c.height = src.height;
+    c.getContext('2d').drawImage(src, 0, 0);
+    return c;
+  }
+  function revealPlan() {
+    return planReveal({
+      boundPath: revealCtx ? revealCtx.boundPath : null,
+      previewedPath: previewed ? previewed.path : null,
+      source: revealCtx ? revealCtx.sourceSize : null,
+      result: revealCtx ? revealCtx.resultSize : null,
+      noneMsg: revealCtx ? revealCtx.noneMsg : null,
+    });
+  }
+  function revealViewable() {
+    return !histView && refMode === 'result' && !splitOn;
+  }
+  function revealHasPaint() {
+    if (!revealCanvas) { revealPaintedFlag = false; return false; }
+    const data = revealCanvas.getContext('2d')
+      .getImageData(0, 0, revealCanvas.width, revealCanvas.height).data;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i] > 0) { revealPaintedFlag = true; return true; }
+    }
+    revealPaintedFlag = false;
+    return false;
+  }
+  // Uncommitted painting must never be silently lost or saved around:
+  // save / promote / a new run refuse until Commit or Discard.
+  function revealBlocks(action) {
+    if (!revealPaintedFlag || !revealHasPaint()) return false;
+    say(`uncommitted reveal painting — Commit or Discard it before ${action}`, true);
+    return true;
+  }
+  // Snapshot point: the pre-run working image, captured at Generate /
+  // mask-run time (before the run), decoded immediately so a later
+  // blob-URL revoke cannot strand it. Bound to the result on landing;
+  // a failed run leaves the previous context untouched.
+  function captureRevealSnapshot(entry) {
+    if (!entry || !entry.url) return null;
+    const snap = { sourceUrl: entry.url, sourcePath: entry.path || null,
+                   sourceImg: new Image(), sourceSize: null };
+    snap.sourceImg.onload = () => {
+      snap.sourceSize = { width: snap.sourceImg.naturalWidth,
+                          height: snap.sourceImg.naturalHeight };
+      if (revealCtx && revealCtx.sourceImg === snap.sourceImg) {
+        revealCtx.sourceSize = snap.sourceSize;
+        syncRevealUI();
+      }
+    };
+    snap.sourceImg.src = entry.url;
+    return snap;
+  }
+  function bindRevealContext(snapshot, cand, noneMsg) {
+    revealCanvas = null; revealUndoStack = []; revealPaintedFlag = false;
+    revealPainting = false; _revealLastPt = null;
+    revealGestureSnapshot = null; revealGestureUndoPushed = false;
+    if (!snapshot || !cand || !cand.path) {
+      revealCtx = { boundPath: null, noneMsg: noneMsg || null,
+                    sourceSize: null, resultSize: null };
+      syncRevealUI();
+      return;
+    }
+    const ctx = {
+      boundPath: cand.path, boundUrl: cand.url, noneMsg: null,
+      sourceUrl: snapshot.sourceUrl, sourcePath: snapshot.sourcePath,
+      sourceImg: snapshot.sourceImg, sourceSize: snapshot.sourceSize,
+      resultImg: new Image(), resultSize: null,
+    };
+    revealCtx = ctx;
+    ctx.resultImg.onload = () => {
+      if (revealCtx !== ctx) return;
+      ctx.resultSize = { width: ctx.resultImg.naturalWidth,
+                         height: ctx.resultImg.naturalHeight };
+      ensureRevealCanvas();
+      syncRevealUI();
+    };
+    ctx.resultImg.src = cand.url;
+    syncRevealUI();
+  }
+  function clearRevealContext(warn) {
+    if (warn && revealPaintedFlag && revealHasPaint()) {
+      say('reveal painting dropped — the working image changed before Commit', true);
+    }
+    revealCtx = null; revealCanvas = null; revealUndoStack = [];
+    revealPaintedFlag = false; revealPainting = false; _revealLastPt = null;
+    revealGestureSnapshot = null; revealGestureUndoPushed = false;
+    syncRevealUI();
+  }
+  function ensureRevealCanvas() {
+    if (!revealCtx || !revealCtx.resultSize) return;
+    const { width, height } = revealCtx.resultSize;
+    if (revealCanvas && revealCanvas.width === width
+        && revealCanvas.height === height) return;
+    revealCanvas = document.createElement('canvas');
+    revealCanvas.width = width; revealCanvas.height = height;
+    const c = revealCanvas.getContext('2d');
+    c.fillStyle = '#000'; c.fillRect(0, 0, width, height);
+    revealUndoStack = []; revealPaintedFlag = false;
+  }
+  function syncRevealUI(draw = true) {
+    if (!el['reveal-status']) return;
+    const reveal = maskPanelMode === 'reveal';
+    el['mask-panel-paint'].classList.toggle('on', !reveal);
+    el['mask-panel-reveal'].classList.toggle('on', reveal);
+    el['mask-panel-paint'].setAttribute('aria-pressed', String(!reveal));
+    el['mask-panel-reveal'].setAttribute('aria-pressed', String(reveal));
+    el['mask-paint-tools'].hidden = reveal;
+    el['reveal-tools'].hidden = !reveal;
+    el['mask-paint'].classList.toggle('on', maskMode === 'paint');
+    el['mask-erase'].classList.toggle('on', maskMode === 'erase');
+    el['mask-paint'].disabled = maskHidden && !reveal;
+    el['mask-erase'].disabled = maskHidden && !reveal;
+    el['reveal-feather-val'].textContent = `${revealFeather}px`;
+    el['reveal-opacity-val'].textContent = `${Math.round(revealOpacity * 100)}%`;
+    const plan = revealPlan();
+    el['reveal-status'].textContent = plan.ok && !revealViewable()
+      ? 'Reveal paints the Result view of the latest result — leave History viewing / compare and view that result to paint.'
+      : plan.msg;
+    el['reveal-commit'].disabled = !plan.ok || !revealViewable() || revealCommitting;
+    el['reveal-discard'].disabled = !revealPaintedFlag;
+    el['reveal-undo'].disabled = revealUndoStack.length === 0;
+    drawMaskView();
+    if (draw) drawRevealView();
+  }
+  function drawRevealView() {
+    const rv = el.revealview;
+    if (!rv) return;
+    const plan = revealPlan();
+    const show = verb === 'mask' && maskPanelMode === 'reveal' && plan.ok && revealViewable()
+      && !!revealCanvas && !!revealCtx.resultImg && !!revealCtx.sourceImg
+      && revealCtx.resultImg.complete && revealCtx.sourceImg.complete;
+    rv.hidden = !show;
+    if (!show) return;
+    // Live composite, capped long side (the commit flatten is full
+    // resolution): result under, original through the painted mask
+    // (feather = blur on the mask alpha), opacity over the whole.
+    const { width: W, height: H } = revealCtx.resultSize;
+    const scale = Math.min(1, 1600 / Math.max(W, H));
+    const vw = Math.max(1, Math.round(W * scale));
+    const vh = Math.max(1, Math.round(H * scale));
+    rv.width = vw; rv.height = vh;
+    const ctx = rv.getContext('2d');
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+    ctx.drawImage(revealCtx.resultImg, 0, 0, vw, vh);
+    if (!revealTmp) revealTmp = document.createElement('canvas');
+    revealTmp.width = vw; revealTmp.height = vh;
+    const tctx = revealTmp.getContext('2d');
+    tctx.globalCompositeOperation = 'source-over'; tctx.globalAlpha = 1;
+    tctx.drawImage(revealCtx.sourceImg, 0, 0, vw, vh);
+    tctx.globalCompositeOperation = 'destination-in';
+    try { tctx.filter = revealFeather ? `blur(${revealFeather * scale}px)` : 'none'; }
+    catch { /* filter unsupported: live edge crisp, commit still feathers */ }
+    tctx.drawImage(revealCanvas, 0, 0, vw, vh);
+    try { tctx.filter = 'none'; } catch { /* ignore */ }
+    ctx.globalAlpha = revealOpacity;
+    ctx.drawImage(revealTmp, 0, 0);
+    ctx.globalAlpha = 1;
+  }
+  function revealStroke(e) {
+    if (!revealCanvas) return;
+    const fr = el.frame.getBoundingClientRect();
+    if (!fr.width || !fr.height) return;
+    const sx = revealCanvas.width / fr.width, sy = revealCanvas.height / fr.height;
+    const x = (e.clientX - fr.left) * sx, y = (e.clientY - fr.top) * sy;
+    const ctx = revealCanvas.getContext('2d');
+    const brush = parseInt(el.brush.value, 10) || 40;
+    ctx.strokeStyle = maskMode === 'paint' ? '#fff' : '#000';
+    ctx.lineWidth = brush * sx;
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.beginPath();
+    if (_revealLastPt) ctx.moveTo(_revealLastPt.x, _revealLastPt.y);
+    else ctx.moveTo(x, y);
+    ctx.lineTo(x, y); ctx.stroke();
+    _revealLastPt = { x, y };
+    if (maskMode === 'paint') revealPaintedFlag = true;
+    drawRevealView();
+    syncRevealUI(false);
+  }
+  function pushRevealUndo() {
+    if (!revealCanvas) return;
+    revealUndoStack.push(revealCanvas.toDataURL('image/png'));
+    if (revealUndoStack.length > 20) revealUndoStack.shift();
+  }
+  // Pinch/pan conversion rollback: the gesture leaves the reveal mask
+  // (and its undo stack) exactly as before the first finger landed.
+  function rollbackRevealGesture() {
+    if (!revealGestureSnapshot || !revealCanvas) return;
+    const ctx = revealCanvas.getContext('2d');
+    ctx.clearRect(0, 0, revealCanvas.width, revealCanvas.height);
+    ctx.drawImage(revealGestureSnapshot, 0, 0);
+    if (revealGestureUndoPushed) revealUndoStack.pop();
+    revealGestureSnapshot = null; revealGestureUndoPushed = false;
+    revealHasPaint();
+    syncRevealUI();
+  }
+  function setMaskPanelMode(mode) {
+    maskPanelMode = mode === 'reveal' ? 'reveal' : 'paint';
+    if (maskPanelMode === 'reveal') ensureRevealCanvas();
+    syncRevealUI();
+  }
+  el['mask-panel-paint'].addEventListener('click', () => setMaskPanelMode('paint'));
+  el['mask-panel-reveal'].addEventListener('click', () => setMaskPanelMode('reveal'));
+  // Brush toggle visual state (the maskMode handlers above stay the
+  // single writers of maskMode; these only repaint the toggle).
+  el['mask-paint'].addEventListener('click', () => syncRevealUI(false));
+  el['mask-erase'].addEventListener('click', () => syncRevealUI(false));
+  el['reveal-feather'].addEventListener('input', () => {
+    revealFeather = clampRevealFeather(el['reveal-feather'].value);
+    syncRevealUI();
+  });
+  el['reveal-opacity'].addEventListener('input', () => {
+    revealOpacity = clampRevealOpacity(el['reveal-opacity'].value / 100);
+    syncRevealUI();
+  });
+  el['reveal-undo'].addEventListener('click', () => {
+    const url = revealUndoStack.pop();
+    if (!url || !revealCanvas) return;
+    const img = new Image();
+    img.onload = () => {
+      const ctx = revealCanvas.getContext('2d');
+      ctx.clearRect(0, 0, revealCanvas.width, revealCanvas.height);
+      ctx.drawImage(img, 0, 0);
+      revealHasPaint();
+      syncRevealUI();
+    };
+    img.src = url;
+  });
+  el['reveal-discard'].addEventListener('click', () => {
+    // Discard abandons the reveal mask only — result untouched, no
+    // server write, no History/provenance trace.
+    if (revealCanvas) {
+      const ctx = revealCanvas.getContext('2d');
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, revealCanvas.width, revealCanvas.height);
+    }
+    revealUndoStack = []; revealPaintedFlag = false;
+    syncRevealUI();
+    say('reveal discarded — result untouched');
+  });
+  el['reveal-commit'].addEventListener('click', async () => {
+    const gate = planRevealCommit({
+      boundPath: revealCtx ? revealCtx.boundPath : null,
+      previewedPath: previewed ? previewed.path : null,
+      painted: revealHasPaint(),
+    });
+    if (!gate.ok) { say(gate.msg, true); syncRevealUI(false); return; }
+    if (revealCommitting) return;
+    revealCommitting = true; syncRevealUI(false);
+    try {
+      const { width: W, height: H } = revealCtx.resultSize;
+      const px = img => {
+        const c = document.createElement('canvas');
+        c.width = W; c.height = H;
+        // Source scaled to the result frame when resized (same aspect
+        // only — planReveal refused the rest): feature-aligned.
+        c.getContext('2d').drawImage(img, 0, 0, W, H);
+        return c.getContext('2d').getImageData(0, 0, W, H).data;
+      };
+      const resultPx = px(revealCtx.resultImg);
+      const sourcePx = px(revealCtx.sourceImg);
+      const maskData = revealCanvas.getContext('2d')
+        .getImageData(0, 0, W, H).data;
+      const maskVals = new Float32Array(W * H);
+      for (let i = 0, p = 0; p < W * H; i += 4, p++) maskVals[p] = maskData[i];
+      const feathered = blurMaskValues(maskVals, W, H, revealFeather);
+      const out = compositeRevealPixels(resultPx, sourcePx, feathered, revealOpacity);
+      const flat = document.createElement('canvas');
+      flat.width = W; flat.height = H;
+      flat.getContext('2d').putImageData(new ImageData(out, W, H), 0, 0);
+      const dataUrl = flat.toDataURL('image/png');
+      const r = await fetch('/api/update/reveal-commit', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ render_path: revealCtx.boundPath, image_b64: dataUrl }),
+      });
+      if (!r.ok) throw new Error(((await r.json().catch(() => ({}))).detail || r.status));
+      // Flatten in place: same candidate identity/path everywhere it
+      // is shown — preview, strip, History entry — only bytes change.
+      // No pushRender/recordLandedInHistory, no provenance call.
+      const path = revealCtx.boundPath;
+      if (previewed && previewed.path === path) previewed.url = dataUrl;
+      previewUrl = dataUrl;
+      cands.updateUrl(path, dataUrl);
+      if (stack) {
+        const entry = stack.entries.find(en => en.path === path);
+        if (entry) {
+          if (entry.url && entry.url.startsWith('blob:')) URL.revokeObjectURL(entry.url);
+          entry.url = dataUrl;
+        }
+      }
+      revealCtx.boundUrl = dataUrl;
+      const img = new Image();
+      img.onload = () => { if (revealCtx) { revealCtx.resultImg = img; syncRevealUI(); } };
+      img.src = dataUrl;
+      // Fresh reveal mask over the committed mix: painting again
+      // reveals more original; erase now brings back the committed
+      // mix, not the pre-commit result — that is what flatten means.
+      if (revealCanvas) {
+        const ctx = revealCanvas.getContext('2d');
+        ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+      }
+      revealUndoStack = []; revealPaintedFlag = false;
+      renderCandidates(); renderHistory(); showResult();
+      // Bytes at this path changed: refresh HTTP/thumb caches so a
+      // later promote/save view cannot resurrect the pre-commit image.
+      try { await fetch(galleryFileUrl(path), { cache: 'reload' }); } catch { /* tmp renders may not be gallery-addressable */ }
+      try { await fetch(`/api/gallery/thumb?path=${encodeURIComponent(path)}`, { cache: 'reload' }); } catch { /* best-effort */ }
+      showToast('Reveal committed into this result');
+      say('reveal committed — the mix is now this result (same candidate; provenance writes at save)');
+    } catch (err) {
+      say(`reveal commit failed: ${err.message} — painting kept`, true);
+    }
+    revealCommitting = false;
+    syncRevealUI();
+  });
+  syncRevealUI();
+
   // ── rail verb switching: hidden + aria only; never a fetch, never a
   // store touch (chunk-A pin contract) ──
   function showVerb(v) {
@@ -2207,8 +2604,9 @@ export function mountStudio(panel, jobbar) {
     // mask only resets when the source changes (see openWorking).
     if (v === 'mask' && stack && !maskCanvas) initMaskForSource();
     // The mask overlay only shows on the Mask verb; hide it when leaving,
-    // show it when returning.
+    // show it when returning. Reveal composite/status follow the same rule.
     drawMaskView();
+    syncRevealUI();
     // Phone two-mode: the canvas-mode rail height differs per verb
     // (workflow row / brush row / provenance list), so the stage box
     // changes with the tab — refit once layout settles.
@@ -2381,6 +2779,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
     refreshQueueUI();
   }
   async function saveAs(kind) {
+    if (revealBlocks('saving')) return;
     // Promote gate (queue mode): Save to Library is itself a promote,
     // so any tag kept queued disables it — panel and overlay alike.
     if (kind === 'library') {
@@ -2467,6 +2866,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
         if (!r.ok) throw new Error(((await r.json().catch(() => ({}))).detail || r.status));
         const d = await r.json();
         recordTag(tag);
+        clearRevealContext(false);   // render moved to Library; bound path is gone
         showToast('Saved to Library');
         // Final + travelling original land in Library; the render
         // leaves the Gallery (promote-move), original is copied.
@@ -2599,7 +2999,9 @@ Uncheck any that are addressed; the save keeps the rest.`;
   // from the original. The painted mask belongs to the source, so it is
   // reset for the new working image.
   function promoteCandidate(c) {
+    if (revealBlocks('promoting')) return;
     if (!c || !c.path) { say('nothing to use as source', true); return; }
+    clearRevealContext(false);   // result becomes working image; reveal scope ends
     histView = null; el['hist-view'].hidden = true;
     const entry = { url: c.url, name: c.path.split('/').pop(), path: c.path,
       recipe: c.recipe || null, masked: !!c.masked };
@@ -2887,6 +3289,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
     setMaskSoft(true);   // Generate clicked: mask tint softens
     closeSaveDrop();     // Save/Finish menus close at run start, stay closed on landing
     if (busy) return;
+    if (revealBlocks('generating again')) return;
     // Random mode runs the rolled cast prompt, not the typed one — the
     // typed prompt stays untouched in its (hidden) textarea.
     if (motleyOn && !motleyRoll) motleyRollNow(false);
@@ -2938,6 +3341,13 @@ Uncheck any that are addressed; the save keeps the rest.`;
       // workflow=klein denoise=1.0 input_image=<set>).
       const useInput = (denoise < 1 || (isEdit && wfEdit) || alwaysRef || twoRef)
         ? await prepareInput() : null;
+      // Reveal snapshot (2026-12-22): the pre-run working image, only
+      // when it actually fed this run — a t2i result has no original
+      // to reveal. Bound to the leading candidate on landing (batch
+      // siblings are not revealable: not any-candidate).
+      const revealSnapshot = useInput ? captureRevealSnapshot(
+        (stack && stack.entries.find(en => en.path === st0.path))
+        || { url: galleryFileUrl(st0.path), path: st0.path }) : null;
       const useInput2 = twoRef ? await prepareInput2() : null;   // Reference 2 (caps refs >= 2)
       let seed = nextSeed({ locked: el.lock.checked, current: el.seed.value });
       for (let i = 0; i < batch; i++) {
@@ -3000,6 +3410,10 @@ Uncheck any that are addressed; the save keeps the rest.`;
         // Result/Input used to stay locked until Pin).
         refMode = 'result'; splitOn = false; cmpPct = 100;
         showResult();
+        bindRevealContext(revealSnapshot, collected[0],
+          !revealSnapshot
+            ? 'That Generate run had no input image to reveal — reveal needs a run fed by the working image (denoise < 1, Edit, or a reference workflow), or a mask edit.'
+            : 'That result was not stored on the server, so reveal cannot flatten into it.');
         // Re-render so header buttons track the landing preview
         // (2026-12-17: ⬇ push-canvas stayed greyed after a run — its
         // disabled state is written only in renderCandidates, which
@@ -4211,11 +4625,15 @@ Uncheck any that are addressed; the save keeps the rest.`;
   async function runMask() {
     setMaskSoft(true);   // Run mask edit clicked: mask tint softens
     closeSaveDrop();
+    if (revealBlocks('running another mask edit')) return;
     if (maskRunning || !stack) { if (!stack) say('no working image — set one first', true); return; }
     const srcEntry = source(stack);
     if (!srcEntry.path) { say('working image has no server path', true); return; }
     if (!MASK_EDIT_WORKFLOWS.has(maskModel)) { say('this model has no mask path yet', true); return; }
     if (!maskCanvas || !maskHasWhite()) { say('paint a region to regenerate first', true); return; }
+    // Reveal snapshot: the pre-run working image (the mask source),
+    // captured now and bound to the result when it lands.
+    const revealSnapshot = captureRevealSnapshot(srcEntry);
     const useRandom = el.mrandom.checked;
     const seed = useRandom ? null : (parseInt(el.mseed.value, 10) || 0);
     maskRunning = true;
@@ -4257,6 +4675,8 @@ Uncheck any that are addressed; the save keeps the rest.`;
       // resets the selector and lands on img-b.
       refMode = 'result'; splitOn = false; cmpPct = 100;
       showResult();
+      bindRevealContext(revealSnapshot, cand,
+        'That mask result was not stored on the server, so reveal cannot flatten into it — it previews only.');
       // Re-render so header buttons track the landing preview (2026-12-18:
       // same race the generate path had — renderCandidates ran before
       // previewed was set, so ⬇ push-canvas landed greyed after a mask run).

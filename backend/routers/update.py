@@ -41,6 +41,7 @@ from .. import comfy as _comfy
 from .. import provenance as _prov
 from ..provenance_embed import (
     apply_original_chunks as _apply_original_chunks,
+    carry_text_chunks as _carry_text_chunks,
     harvest_original_chunks as _harvest_original_chunks,
 )
 from ..provenance_embed import record_embedded as _record_embedded
@@ -406,6 +407,89 @@ def save_new(render_rel: str, source_rel: str) -> dict:
                      **_prov.carry_fields([render_rel]))
     log.info("save-new %s -> %s", render_rel, new_rel)
     return {"ok": True, "new_path": new_rel, "root": root_name}
+
+
+def reveal_commit(render_rel: str, image_b64: str) -> dict:
+    """Reveal-original commit (2026-12-22, Alexander): flatten the
+    painted mix INTO the current result, in place.
+
+    B was generated off A; painting A back through parts of B and
+    committing makes the mix the new B — same path, same candidate
+    identity, no new file, no History entry, and NO extra provenance
+    record: this function deliberately never calls _record_embedded
+    or the provenance log. Provenance is written at save, exactly as
+    for any other B (save-back/save-new/save-family carry B's recipe
+    by path). B's own embedded text chunks (ComfyUI workflow/prompt,
+    ellieedit_provenance, carried original_*) are spliced verbatim
+    into the new pixel bytes — still B's metadata, under B's keywords.
+
+    Fences: PNG only, dimensions must equal the existing result's
+    (commit never resizes the result), Library finals are refused
+    (same stale-index rationale as save_back), paths jailed through
+    the same roots as save (gallery/dupe, foxden delivery fallback).
+    Write is atomic (temp in the same directory + os.replace)."""
+    raw_s = (image_b64 or "").strip()
+    if raw_s.startswith("data:"):
+        if "," not in raw_s:
+            raise HTTPException(400, "reveal image data URL is malformed")
+        raw_s = raw_s.split(",", 1)[1]
+    try:
+        png = base64.b64decode(raw_s, validate=True)
+    except Exception:
+        raise HTTPException(400, "reveal image is not valid base64")
+    if len(png) > 64 * 1024 * 1024:
+        raise HTTPException(400, "reveal image is too large")
+    if png[:8] != b"\x89PNG\r\n\x1a\n":
+        raise HTTPException(400, "reveal commit image must be PNG")
+    try:
+        with Image.open(io.BytesIO(png)) as im:
+            im.load()
+            new_size = im.size
+    except Exception:
+        raise HTTPException(400, "reveal image is not a valid image")
+    try:
+        root_name, dest = _root_of(render_rel)
+    except HTTPException as e:
+        if e.status_code != 404:
+            raise
+        # FoxDen generation outputs: the delivered copy is the file
+        # save resolves through, so it is the file commit replaces.
+        dest = _foxden_output_path(render_rel)
+        if dest is None:
+            raise
+        root_name = "foxden-delivery"
+    if root_name == "library":
+        raise HTTPException(
+            409, "Library finals are not overwritten in place "
+                 "(the Library index would go stale); reveal-commit "
+                 "only flattens into a fresh result")
+    old_bytes = dest.read_bytes()
+    try:
+        with Image.open(io.BytesIO(old_bytes)) as im:
+            old_size = ImageOps.exif_transpose(im).size
+    except Exception:
+        raise HTTPException(400, "existing result is not a readable image")
+    if new_size != old_size:
+        raise HTTPException(
+            400, f"reveal mix is {new_size[0]}x{new_size[1]} but the "
+                 f"result is {old_size[0]}x{old_size[1]} — commit "
+                 "never resizes the result; nothing was written")
+    final = _carry_text_chunks(old_bytes, png)
+    tmp = dest.with_name(f".{dest.name}.ee-reveal-{os.getpid()}.tmp")
+    try:
+        tmp.write_bytes(final)
+        os.replace(tmp, dest)
+    except OSError as e:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise HTTPException(500, f"reveal commit write failed: {e}")
+    log.info("reveal-commit %s (%dx%d, %d bytes, no provenance record)",
+             render_rel, new_size[0], new_size[1], len(final))
+    return {"ok": True, "path": render_rel, "root": root_name,
+            "bytes": len(final),
+            "width": new_size[0], "height": new_size[1]}
 
 
 def _unique_dest(dest_dir: Path, name: str) -> Path:
@@ -997,3 +1081,13 @@ class SaveNewBody(BaseModel):
 @router.post("/save-new")
 def save_new_endpoint(body: SaveNewBody):
     return save_new(body.render_path, body.source_path)
+
+
+class RevealCommitBody(BaseModel):
+    render_path: str
+    image_b64: str = ""     # data URL or bare base64 PNG, result-sized
+
+
+@router.post("/reveal-commit")
+def reveal_commit_endpoint(body: RevealCommitBody):
+    return reveal_commit(body.render_path, body.image_b64)

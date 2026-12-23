@@ -601,3 +601,58 @@ gather/gallery member.
   Audit cache entries follow their files; the scan cache is dropped
   so the next `/config` lists the segregated tree. After segregation
   the tray's 4B/9B sub-chips filter by folder as usual.
+
+## Reveal-original brush (2026-12-22)
+
+- Mask panel mode row (Paint mask / Reveal original) inside the
+  existing Mask section — no separate UI. Paint reveals the pre-run
+  original through the result, erase brings the result back, shared
+  Paint/Erase toggle + brush size, feather (px at result resolution,
+  default 12) and opacity (default 100%) sliders, live composite on
+  the canvas, stroke undo, Discard abandons the reveal mask with the
+  result untouched.
+- **Bound context, narrow scope:** the source is the pre-run working
+  image snapshot captured at Generate/mask-run time (Generate only
+  when the working image actually fed the run — denoise < 1, Edit,
+  or a reference workflow; a t2i result has no original to reveal),
+  bound on landing to that run's result (mask result; Generate's
+  leading candidate — batch siblings are not revealable). Reveal
+  paints ONLY that bound result while it is on the canvas: never any
+  candidate tapped later, never a History entry (viewing either
+  disables reveal with the reason named; returning to the bound
+  result resumes the session). Working-image change / promote /
+  session resume drop the context; uncommitted painting blocks
+  save/promote/a new run until Commit or Discard, so it is never
+  silently lost or saved around.
+- **Commit flattens in place, still B:** `POST /api/update/
+  reveal-commit` replaces the result file's bytes at the SAME path
+  (atomic temp+replace; PNG only; dimensions must equal the existing
+  result's — commit never resizes; Library finals refused, same
+  stale-index rationale as save-back; gallery/dupe jail with foxden
+  delivery fallback). Same candidate identity in preview/strip/
+  History (only display URLs change), NO new History entry, and NO
+  extra provenance record — the endpoint deliberately never calls
+  `_record_embedded`/the provenance log. B generated off A, A painted
+  back, is still B; provenance is written at save as for any B
+  (save paths carry B's recipe by path). B's own embedded text
+  chunks (ComfyUI workflow/prompt, `ellieedit_provenance`, carried
+  `original_*`) are spliced verbatim into the new pixel bytes
+  (`carry_text_chunks`) — still B's metadata under B's keywords, not
+  save-over's `original_` prefixing. After commit the reveal mask
+  clears: painting again reveals more original, erase brings back
+  the committed mix, not the pre-commit result.
+- **Size mismatch:** a same-aspect original is scaled to the result
+  frame (feature-aligned, like the compare layers' stretch; the
+  status line names both sizes) — results are routinely resized vs
+  the source (size picker, detail crop). A different aspect cannot
+  align feature-to-feature, so reveal refuses with both sizes named
+  rather than painting a misregistered original. Commit flatten is
+  the exact pure math (`compositeRevealPixels` + `blurMaskValues`,
+  studio-mask.js); the live canvas composite approximates feather
+  with `ctx.filter` blur at capped resolution.
+- **Gestures:** painting is the only reveal act. The mask gesture
+  tracker is armed with `masking=false` in reveal mode, so no
+  mask-visibility restore can fire; pinch/pan conversion latches
+  (incl. 2→1 lifts) and rolls the reveal stroke back whole to the
+  gesture-start snapshot, undo entry included — a pinch/pan leaves
+  the reveal mask and mask visibility exactly as before the gesture.

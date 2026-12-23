@@ -21,6 +21,15 @@ export function createCandidates() {
     count() { return items.length; },
     has(path) { return items.some(i => i.path === path); },
     find(path) { return items.find(i => i.path === path) || null; },
+    // Reveal-original commit (2026-12-22): the mix flattens into the
+    // SAME candidate — path/identity/order unchanged, only the bytes
+    // (hence the display URL) are new. No new candidate, no History.
+    updateUrl(path, url) {
+      const it = items.find(i => i.path === path);
+      if (!it || !url) return false;
+      it.url = url;
+      return true;
+    },
     clear() { items = []; },
   };
 }
