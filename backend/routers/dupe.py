@@ -651,13 +651,16 @@ def _member_view(m: dict) -> dict:
 
 
 def _fingerprint(v: dict, p: Path) -> dict:
-    """Append an mtime-size fingerprint to a thumb URL (2026-10-08n) so the
-    browser/SW can cache thumbs immutably — the URL itself proves content.
-    The stat here piggybacks on the existence check the caller already paid
-    for; no extra /mnt round-trip."""
+    """Append an mtime_ns-size fingerprint to a thumb URL (2026-10-08n;
+    ns since 2026-12-22, PR #86 review — whole-second mtime could keep
+    the same immutable URL across a same-second in-place replacement
+    like reveal-commit) so the browser/SW can cache thumbs immutably —
+    the URL itself proves content. The stat here piggybacks on the
+    existence check the caller already paid for; no extra /mnt
+    round-trip."""
     try:
         st = p.stat()
-        v["thumb"] += f"&v={int(st.st_mtime)}-{st.st_size}"
+        v["thumb"] += f"&v={st.st_mtime_ns}-{st.st_size}"
     except OSError:
         v["thumb"] = None
         v["exists"] = False
@@ -1712,7 +1715,7 @@ def family_detail(fid: str):
             except OSError:
                 v["exists"] = False
             if v["exists"]:
-                v["thumb"] += f"&v={int(st.st_mtime)}-{st.st_size}"
+                v["thumb"] += f"&v={st.st_mtime_ns}-{st.st_size}"
             else:
                 v["thumb"] = None
         members.append(v)
@@ -2730,7 +2733,7 @@ def similar(path: str, limit: int = 60, bank: str = ""):
                 thumb = (f"/api/dupe/thumb?path="
                          f"{quote(e['stored'], safe='')}")
                 st = p.stat()
-                thumb += f"&v={int(st.st_mtime)}-{st.st_size}"
+                thumb += f"&v={st.st_mtime_ns}-{st.st_size}"
         except HTTPException:
             thumb = None           # library/outside-jail: badge explains
         distance = (dd if channel == "dhash"

@@ -622,14 +622,17 @@ gather/gallery member.
   disables reveal with the reason named; returning to the bound
   result resumes the session). Working-image change / promote /
   session resume drop the context; uncommitted painting blocks
-  save/promote/a new run until Commit or Discard, so it is never
-  silently lost or saved around.
+  save (including Save-all outputs — the gate lives inside
+  `saveAllOutputs`, so the strip button and the Generate auto-save
+  checkbox both inherit it), promote, and a new run until Commit or
+  Discard, so it is never silently lost or saved around.
 - **Commit flattens in place, still B:** `POST /api/update/
   reveal-commit` replaces the result file's bytes at the SAME path
   (atomic temp+replace; PNG only; dimensions must equal the existing
-  result's — commit never resizes; Library finals refused, same
-  stale-index rationale as save-back; gallery/dupe jail with foxden
-  delivery fallback). Same candidate identity in preview/strip/
+  result's, both sides EXIF-transposed so orientation-carrying
+  images compare by displayed size — commit never resizes; Library
+  finals refused, same stale-index rationale as save-back;
+  gallery/dupe jail with foxden delivery fallback). Same candidate identity in preview/strip/
   History (only display URLs change), NO new History entry, and NO
   extra provenance record — the endpoint deliberately never calls
   `_record_embedded`/the provenance log. B generated off A, A painted
@@ -640,7 +643,24 @@ gather/gallery member.
   (`carry_text_chunks`) — still B's metadata under B's keywords, not
   save-over's `original_` prefixing. After commit the reveal mask
   clears: painting again reveals more original, erase brings back
-  the committed mix, not the pre-commit result.
+  the committed mix, not the pre-commit result. Bytes changed under
+  a stable path, so commit invalidates what was keyed on the old
+  bytes: dupe fingerprint rows naming the file are dropped from
+  both cache.db tables (scan stores validate on size + whole-second
+  mtime; similar-search trusts rows unvalidated — neither may keep
+  the old pixels' hashes; family JSON member hashes are not
+  rewritten), and the pre-commit cached thumbnail is unlinked (the
+  thumb cache itself is path + mtime_ns + size keyed, and dupe
+  thumb URLs fingerprint mtime_ns + size). The atomic-write temp
+  (`.<name>.ee-reveal-<pid>.tmp`) can orphan on a crash mid-commit:
+  its dotfile `.tmp` shape is skipped by every listing/save path
+  (gallery/dupe/library/provenance walks skip dotfiles, listings
+  filter by image extension, save-outputs skips dot names), and
+  aged orphans are swept at startup over the bounded staging dirs
+  (foxden delivery, gallery tmp tree — never a recursive walk of
+  the gallery/dupe roots) plus opportunistically in the dest
+  directory on every commit, age-guarded so a concurrent commit's
+  live temp is never unlinked.
 - **Size mismatch:** a same-aspect original is scaled to the result
   frame (feature-aligned, like the compare layers' stretch; the
   status line names both sizes) — results are routinely resized vs
@@ -656,3 +676,8 @@ gather/gallery member.
   (incl. 2→1 lifts) and rolls the reveal stroke back whole to the
   gesture-start snapshot, undo entry included — a pinch/pan leaves
   the reveal mask and mask visibility exactly as before the gesture.
+  One-finger painting wins over one-finger pan while zoomed (same as
+  mask painting); stroke coordinates map through the frame's
+  post-transform bounding rect (`strokePoint`, studio-mask.js,
+  shared by mask and reveal strokes), so a zoomed stroke lands
+  under the finger and the brush keeps a constant screen size.

@@ -23,6 +23,7 @@ import io
 import json
 import os
 import random
+import re
 import shutil
 import threading
 import time
@@ -409,6 +410,121 @@ def save_new(render_rel: str, source_rel: str) -> dict:
     return {"ok": True, "new_path": new_rel, "root": root_name}
 
 
+# Reveal-commit temp files: `.<name>.ee-reveal-<pid>.tmp` beside the
+# dest. A crash between write and os.replace orphans one. It can
+# never surface or be saved — gallery/dupe/library/provenance walks
+# skip dotfiles, image listings also filter by extension (.tmp is
+# not one), and foxden save-outputs skips dot names — but orphans
+# should not accumulate either (PR #86 review): swept at startup
+# over the bounded staging dirs (foxden delivery, gallery tmp tree)
+# and opportunistically in the dest directory on every commit,
+# which covers dests under any root. Age-guarded so a concurrent
+# commit's live temp (write+replace is seconds) is never unlinked.
+REVEAL_TMP_RE = re.compile(r"^\..*\.ee-reveal-\d+\.tmp$")
+REVEAL_ORPHAN_MAX_AGE_S = 300
+
+
+def sweep_reveal_orphans(dirs, *, recursive: bool = False,
+                         max_age_s: float = REVEAL_ORPHAN_MAX_AGE_S,
+                         now: float | None = None) -> int:
+    """Unlink aged reveal-commit temp orphans in dirs. Best-effort,
+    tolerates missing dirs; returns files removed."""
+    removed = 0
+    cutoff = (time.time() if now is None else now) - max_age_s
+    for base in dirs:
+        try:
+            base = Path(base)
+            if not base.is_dir():
+                continue
+            if recursive:
+                candidates = []
+                for dirpath, _dirnames, filenames in os.walk(base):
+                    candidates.extend(Path(dirpath) / n for n in filenames)
+            else:
+                candidates = list(base.iterdir())
+        except OSError:
+            continue
+        for p in candidates:
+            if not REVEAL_TMP_RE.match(p.name):
+                continue
+            try:
+                if p.is_file() and p.stat().st_mtime <= cutoff:
+                    p.unlink()
+                    removed += 1
+            except OSError:
+                continue
+    if removed:
+        log.info("reveal orphan sweep: removed %d temp file(s)", removed)
+    return removed
+
+
+def _fingerprint_key_matches(key: str, dest_abs: str) -> bool:
+    """Does a dupe cache.db key name the file at dest_abs?
+
+    Keys are ``<label>:<rel>`` (dupe/gather/lib/rootN/gallery-<bank>-
+    <hash> folder scans), label-less canonical rels, or absolute
+    paths. The label's root is not always derivable here (folder-scan
+    and rootN labels), so a relative key matches when dest_abs ends
+    with ``/<rel>``. That can over-match a same-suffix file under a
+    different root — harmless: a deleted fingerprint row only forces
+    a re-hash on the next scan, never a wrong verdict."""
+    key = str(key).replace("\\", "/")
+    if key == dest_abs:
+        return True
+    rel = key.split(":", 1)[1] if ":" in key else key
+    if Path(rel).is_absolute():
+        return rel == dest_abs
+    rel = rel.lstrip("/")
+    return bool(rel) and dest_abs.endswith("/" + rel)
+
+
+def _invalidate_dupe_fingerprints(dest: Path) -> int:
+    """Drop dupe hash-cache rows naming dest (PR #86 review).
+
+    Reveal-commit replaces bytes in place, possibly under the dupe
+    root. The scan stores validate rows on (size, whole-second
+    mtime), so a same-size commit inside the same second as the
+    cached row would be trusted stale; the similar-search universe
+    reads cache.db rows with NO size/mtime validation at all. Either
+    way the old pixels' hashes must not survive the commit. Both
+    tables (hashes, hashes_v2) are pruned by key match; deleting the
+    rows also changes cache.db's file key, so the in-memory similar
+    universe rebuilds. Family JSONs keep their member hashes — a
+    claimed member's family was formed on the old pixels and is not
+    rewritten here. Best-effort: the commit already landed, a sick
+    cache must not fail it. Returns rows removed."""
+    try:
+        from .dupe import DUPE_DATA
+        db = DUPE_DATA / "cache.db"
+        if not db.is_file():
+            return 0
+        dest_abs = str(Path(dest).resolve()).replace("\\", "/")
+        import sqlite3
+        removed = 0
+        con = sqlite3.connect(str(db))
+        try:
+            tables = {r[0] for r in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            for table in ("hashes", "hashes_v2"):
+                if table not in tables:
+                    continue
+                keys = [r[0] for r in con.execute(
+                    f"SELECT path FROM {table}")]
+                for key in keys:
+                    if _fingerprint_key_matches(key, dest_abs):
+                        cur = con.execute(
+                            f"DELETE FROM {table} WHERE path=?", (key,))
+                        removed += cur.rowcount
+            con.commit()
+        finally:
+            con.close()
+        return removed
+    except Exception:
+        log.warning("reveal-commit: dupe fingerprint invalidation "
+                    "failed for %s", dest, exc_info=True)
+        return 0
+
+
 def reveal_commit(render_rel: str, image_b64: str) -> dict:
     """Reveal-original commit (2026-12-22, Alexander): flatten the
     painted mix INTO the current result, in place.
@@ -444,7 +560,11 @@ def reveal_commit(render_rel: str, image_b64: str) -> dict:
     try:
         with Image.open(io.BytesIO(png)) as im:
             im.load()
-            new_size = im.size
+            # EXIF-transposed on BOTH sides (PR #86 review): the
+            # dimension check compares displayed sizes, so an
+            # orientation-carrying mix or result is measured the
+            # same way. Canvas PNGs carry no orientation (no-op).
+            new_size = ImageOps.exif_transpose(im).size
     except Exception:
         raise HTTPException(400, "reveal image is not a valid image")
     try:
@@ -475,6 +595,15 @@ def reveal_commit(render_rel: str, image_b64: str) -> dict:
                  f"result is {old_size[0]}x{old_size[1]} — commit "
                  "never resizes the result; nothing was written")
     final = _carry_text_chunks(old_bytes, png)
+    # Pre-replacement fingerprint, for thumb invalidation below.
+    try:
+        _pre = dest.stat()
+        pre_mtime_ns, pre_size = _pre.st_mtime_ns, _pre.st_size
+    except OSError:
+        pre_mtime_ns, pre_size = 0, len(old_bytes)
+    # Opportunistic orphan sweep in the dest directory (any root):
+    # a previous crash's temp here is cleaned by the next commit.
+    sweep_reveal_orphans([dest.parent])
     tmp = dest.with_name(f".{dest.name}.ee-reveal-{os.getpid()}.tmp")
     try:
         tmp.write_bytes(final)
@@ -485,11 +614,26 @@ def reveal_commit(render_rel: str, image_b64: str) -> dict:
         except OSError:
             pass
         raise HTTPException(500, f"reveal commit write failed: {e}")
-    log.info("reveal-commit %s (%dx%d, %d bytes, no provenance record)",
-             render_rel, new_size[0], new_size[1], len(final))
+    # Bytes changed under a stable path: nothing keyed on the old
+    # bytes may serve them again (PR #86 review). Dupe fingerprint
+    # rows naming this file are dropped (scan stores validate on
+    # size+whole-second mtime; similar-search trusts rows outright),
+    # and the cached thumbnail under the pre-commit fingerprint is
+    # unlinked (the thumb cache is path+mtime_ns+size keyed, so this
+    # is belt-and-braces for coarse filesystem ticks).
+    pruned = _invalidate_dupe_fingerprints(dest)
+    try:
+        _gallery_mod.invalidate_thumbnail(dest, pre_mtime_ns, pre_size)
+    except Exception:
+        log.warning("reveal-commit: thumb invalidation failed for %s",
+                    dest, exc_info=True)
+    log.info("reveal-commit %s (%dx%d, %d bytes, no provenance record, "
+             "%d dupe fingerprint row(s) invalidated)",
+             render_rel, new_size[0], new_size[1], len(final), pruned)
     return {"ok": True, "path": render_rel, "root": root_name,
             "bytes": len(final),
-            "width": new_size[0], "height": new_size[1]}
+            "width": new_size[0], "height": new_size[1],
+            "dupe_fingerprints_invalidated": pruned}
 
 
 def _unique_dest(dest_dir: Path, name: str) -> Path:

@@ -1139,6 +1139,184 @@ def test_reveal_commit_refusals_write_nothing(roots, client):
     assert lib.read_bytes() == original
 
 
+def test_reveal_commit_invalidates_dupe_fingerprints(roots, client,
+                                                      monkeypatch, tmp_path):
+    # PR #86 review: commit replaces bytes in place, possibly under
+    # the dupe root. Scan stores validate fingerprint rows on
+    # (size, whole-second mtime) and similar-search trusts cache.db
+    # rows with no validation at all — stale rows naming the file
+    # must be dropped by the commit, in both tables, whatever label
+    # the scan used. Unrelated rows survive.
+    import sqlite3
+    groot, _lroot = roots
+    dest = groot / "ellieedit_tmp" / "update" / "inpaint-cache.png"
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(_reveal_png((200, 10, 10)))
+    dupe_data = tmp_path / "dupes" / ".dupes"
+    dupe_data.mkdir(parents=True)
+    con = sqlite3.connect(str(dupe_data / "cache.db"))
+    con.execute("CREATE TABLE hashes (path TEXT PRIMARY KEY, size INTEGER,"
+                " mtime INTEGER, dhash INTEGER, phash INTEGER, state INTEGER)")
+    con.execute("CREATE TABLE hashes_v2 (path TEXT PRIMARY KEY, size INTEGER,"
+                " mtime INTEGER, schema INTEGER, dhash INTEGER, phash INTEGER,"
+                " phash63 INTEGER, coarse BLOB)")
+    con.executemany("INSERT INTO hashes VALUES(?,?,?,?,?,0)", [
+        ("dupe:ellieedit_tmp/update/inpaint-cache.png", 1, 1, 1, 1),
+        # folder-scan label: root not derivable, suffix match must catch it
+        ("gallery-primary-abcd1234:update/inpaint-cache.png", 1, 1, 1, 1),
+        ("dupe:other.png", 1, 1, 1, 1),
+    ])
+    con.executemany("INSERT INTO hashes_v2 VALUES(?,?,?,?,?,?,?,?)", [
+        ("gather:ellieedit_tmp/update/inpaint-cache.png", 1, 1, 2, 1, 1, 1, b"x"),
+        ("dupe:other.png", 1, 1, 2, 1, 1, 1, b"x"),
+    ])
+    con.commit(); con.close()
+    import backend.routers.dupe as dupe_mod
+    monkeypatch.setattr(dupe_mod, "DUPE_DATA", dupe_data)
+    r = client.post("/api/update/reveal-commit", json={
+        "render_path": "ellieedit_tmp/update/inpaint-cache.png",
+        "image_b64": _b64(_reveal_png((10, 200, 10)))})
+    assert r.status_code == 200, r.text
+    assert r.json()["dupe_fingerprints_invalidated"] == 3
+    con = sqlite3.connect(str(dupe_data / "cache.db"))
+    assert [row[0] for row in con.execute("SELECT path FROM hashes")] == \
+        ["dupe:other.png"]
+    assert [row[0] for row in con.execute("SELECT path FROM hashes_v2")] == \
+        ["dupe:other.png"]
+    con.close()
+
+
+def test_reveal_commit_invalidates_cached_thumbnail(roots, client,
+                                                     monkeypatch, tmp_path):
+    # Server thumb cache is path+mtime_ns+size keyed; the commit also
+    # unlinks the pre-commit thumb so a coarse filesystem tick +
+    # same-size replacement cannot serve stale pixels.
+    groot, _lroot = roots
+    monkeypatch.setattr(gallery_mod, "THUMB_CACHE_DIR", tmp_path / ".thumbs")
+    dest = groot / "ellieedit_tmp" / "update" / "inpaint-thumb.png"
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(_reveal_png((200, 10, 10), size=(64, 64)))
+    old_thumb = gallery_mod.get_thumbnail(dest)
+    assert old_thumb.exists()
+    r = client.post("/api/update/reveal-commit", json={
+        "render_path": "ellieedit_tmp/update/inpaint-thumb.png",
+        "image_b64": _b64(_reveal_png((10, 200, 10), size=(64, 64)))})
+    assert r.status_code == 200, r.text
+    assert not old_thumb.exists()          # pre-commit thumb dropped
+    new_thumb = gallery_mod.get_thumbnail(dest)
+    assert new_thumb.exists()              # regenerates from new bytes
+
+
+def test_reveal_orphan_sweep_age_guarded_and_scoped(tmp_path):
+    # PR #86 review: a crash mid-commit orphans .<name>.ee-reveal-
+    # <pid>.tmp. The sweep removes aged orphans only — a young temp
+    # may be a concurrent commit's live write, and non-matching
+    # files are never touched.
+    import time as _time
+    now = _time.time()
+    old = tmp_path / ".result.png.ee-reveal-1234.tmp"
+    old.write_bytes(b"orphan")
+    os.utime(old, (now - 3600, now - 3600))
+    young = tmp_path / ".result.png.ee-reveal-9999.tmp"
+    young.write_bytes(b"live")
+    keep = [tmp_path / "result.png", tmp_path / ".result.png.ee-prov-1.tmp",
+            tmp_path / ".ee-reveal-1234.tmp.bak"]
+    for p in keep:
+        p.write_bytes(b"x")
+        os.utime(p, (now - 3600, now - 3600))
+    sub = tmp_path / "update"
+    sub.mkdir()
+    nested = sub / ".nested.png.ee-reveal-42.tmp"
+    nested.write_bytes(b"orphan")
+    os.utime(nested, (now - 3600, now - 3600))
+    # Flat sweep: nested orphan survives; recursive sweep takes it.
+    assert update_mod.sweep_reveal_orphans([tmp_path], now=now) == 1
+    assert not old.exists() and young.exists() and nested.exists()
+    assert update_mod.sweep_reveal_orphans(
+        [tmp_path], recursive=True, now=now) == 1
+    assert not nested.exists() and young.exists()
+    assert all(p.exists() for p in keep)
+    assert update_mod.sweep_reveal_orphans([tmp_path / "missing"]) == 0
+
+
+def test_reveal_commit_sweeps_aged_orphan_in_dest_dir(roots, client):
+    # Commit-time sweep covers dests under any root (startup sweep
+    # is bounded to the staging dirs).
+    import time as _time
+    groot, _lroot = roots
+    dest = groot / "ellieedit_tmp" / "update" / "inpaint-orphan.png"
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(_reveal_png((200, 10, 10)))
+    orphan = dest.parent / ".inpaint-orphan.png.ee-reveal-4242.tmp"
+    orphan.write_bytes(b"orphan")
+    old = _time.time() - 3600
+    os.utime(orphan, (old, old))
+    r = client.post("/api/update/reveal-commit", json={
+        "render_path": "ellieedit_tmp/update/inpaint-orphan.png",
+        "image_b64": _b64(_reveal_png((10, 200, 10)))})
+    assert r.status_code == 200, r.text
+    assert not orphan.exists()
+
+
+def test_reveal_orphan_never_surfaces_or_saves(roots, client):
+    # The glob-skip half of the orphan contract: even before any
+    # sweep, an orphan is invisible to gallery listing, excluded
+    # from dupe collection, and refused by foxden save-outputs.
+    groot, _lroot = roots
+    (groot / "real.png").write_bytes(_reveal_png())
+    (groot / ".real.png.ee-reveal-1234.tmp").write_bytes(_reveal_png())
+    items = client.get("/api/gallery/list").json()["items"]
+    assert [i["name"] for i in items] == ["real.png"]
+    from backend.dupe_scan import collect_images
+    assert [p.name for p in collect_images(groot)] == ["real.png"]
+    import backend.routers.foxden as foxden_mod
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as ei:
+        foxden_mod.save_outputs(foxden_mod.SaveOutputsBody(
+            paths=[".real.png.ee-reveal-1234.tmp"]))
+    assert ei.value.status_code == 404   # nothing saved, orphan refused
+
+
+def test_reveal_commit_exif_dimension_check_symmetric(roots, client):
+    # PR #86 review: old_size was EXIF-transposed, new_size was not.
+    # Both sides now compare by displayed size: an orientation-6
+    # image stored 20x10 displays 10x20, whichever side carries it.
+    import io
+    from PIL import Image
+
+    def oriented_png(size, orientation):
+        im = Image.new("RGB", size, (10, 200, 10))
+        ex = Image.Exif()
+        ex[274] = orientation
+        buf = io.BytesIO()
+        im.save(buf, "PNG", exif=ex)
+        return buf.getvalue()
+
+    groot, _lroot = roots
+    # Orientation on the NEW mix: stored 20x10, displayed 10x20,
+    # result is plain 10x20 — must commit (refused before the fix).
+    dest = groot / "ellieedit_tmp" / "update" / "inpaint-exif.png"
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(_reveal_png((200, 10, 10), size=(10, 20)))
+    r = client.post("/api/update/reveal-commit", json={
+        "render_path": "ellieedit_tmp/update/inpaint-exif.png",
+        "image_b64": _b64(oriented_png((20, 10), 6))})
+    assert r.status_code == 200, r.text
+    assert (r.json()["width"], r.json()["height"]) == (10, 20)
+    # Orientation on the EXISTING result: stored 20x10, displayed
+    # 10x20; a plain 10x20 mix commits, a plain 20x10 mix refuses.
+    dest2 = groot / "ellieedit_tmp" / "update" / "inpaint-exif2.png"
+    dest2.write_bytes(oriented_png((20, 10), 6))
+    r = client.post("/api/update/reveal-commit", json={
+        "render_path": "ellieedit_tmp/update/inpaint-exif2.png",
+        "image_b64": _b64(_reveal_png(size=(20, 10)))})
+    assert r.status_code == 400 and "never resizes" in r.json()["detail"]
+    r = client.post("/api/update/reveal-commit", json={
+        "render_path": "ellieedit_tmp/update/inpaint-exif2.png",
+        "image_b64": _b64(_reveal_png(size=(10, 20)))})
+    assert r.status_code == 200, r.text
+
+
 def test_reveal_commit_foxden_delivery_fallback(roots, client, monkeypatch, tmp_path):
     # Generate results resolve through the foxden delivery copy; that
     # is the file commit replaces, under the same candidate path.

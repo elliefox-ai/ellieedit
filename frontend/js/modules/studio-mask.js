@@ -97,6 +97,25 @@ function convertMaskGesture(g) {
   return g.restored ? { revert: { soft: g.soft, hidden: g.hidden } } : {};
 }
 
+// Stroke coordinate mapping (mask + reveal painting, PR #86 review):
+// pointer client coords -> canvas pixels through the frame's
+// getBoundingClientRect(). That rect is POST-transform — it already
+// includes the zoom translate+scale (applyZoom transforms the frame,
+// transform-origin center) — so the fraction across the rect is the
+// fraction across the image at ANY zoom/pan, and no separate
+// zoom-viewer inverse is needed. The one way to break this is
+// mapping through clientWidth/clientHeight or an untransformed box;
+// both strokes route through here so the invariant is pinned in one
+// place. sx/sy are canvas px per screen px: brush lineWidth =
+// brush * sx keeps the brush a constant SCREEN size, so zooming in
+// paints finer detail. Returns null on a degenerate rect.
+export function strokePoint(clientX, clientY, rect, canvasWidth, canvasHeight) {
+  if (!rect || !rect.width || !rect.height) return null;
+  const sx = canvasWidth / rect.width, sy = canvasHeight / rect.height;
+  return { x: (clientX - rect.left) * sx,
+           y: (clientY - rect.top) * sy, sx, sy };
+}
+
 // ── Reveal-original brush (2026-12-22, Alexander) ────────────────────
 // Inpaint many spots and the result is partly better, partly worse:
 // paint over the result to reveal the pre-run original through it,

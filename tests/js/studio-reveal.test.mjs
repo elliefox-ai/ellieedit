@@ -9,7 +9,7 @@ import {
   REVEAL_OPACITY_DEFAULT, REVEAL_FEATHER_DEFAULT,
   clampRevealOpacity, clampRevealFeather, revealAlpha,
   compositeRevealPixels, blurMaskValues, planReveal, planRevealCommit,
-  startMaskGesture, maskGestureEvent,
+  startMaskGesture, maskGestureEvent, strokePoint,
 } from '../../frontend/js/modules/studio-mask.js';
 import { createCandidates } from '../../frontend/js/modules/studio-candidates.js';
 
@@ -109,6 +109,36 @@ test('gesture latch in reveal mode: pinch/pan never restore visibility', () => {
   }
 });
 
+test('strokePoint: zoomed/panned rect maps pointer to the image point under it', () => {
+  // PR #86 review: zoomed painting. The frame rect from
+  // getBoundingClientRect() is post-transform (zoom translate+scale
+  // included), so fraction-across-rect == fraction-across-image at
+  // any zoom. Frame fit box 400x300 at (100,50); canvas 1600x1200.
+  const fit = { left: 100, top: 50, width: 400, height: 300 };
+  assert.deepEqual(strokePoint(300, 200, fit, 1600, 1200),
+    { x: 800, y: 600, sx: 4, sy: 4 });                    // center
+  assert.deepEqual(strokePoint(100, 50, fit, 1600, 1200),
+    { x: 0, y: 0, sx: 4, sy: 4 });                        // top-left
+  // Zoom 2x about center + pan (-30,+10): rect doubles, origin moves
+  // to center - size/2 + pan = (300-400-30, 200-300+10).
+  const zoomed = { left: -130, top: -90, width: 800, height: 600 };
+  // The image center is now at rect center (270,210) on screen and
+  // must still map to canvas center — not to an unzoomed-frame point.
+  assert.deepEqual(strokePoint(270, 210, zoomed, 1600, 1200),
+    { x: 800, y: 600, sx: 2, sy: 2 });
+  // A point 100 screen px right of center is 1/8 across the zoomed
+  // frame = 200 canvas px right of center (would be 400 unzoomed).
+  assert.equal(strokePoint(370, 210, zoomed, 1600, 1200).x, 1000);
+  assert.equal(strokePoint(-130, -90, zoomed, 1600, 1200).x, 0);
+  assert.equal(strokePoint(670, 510, zoomed, 1600, 1200).y, 1200);
+  // Brush scale: sx halves at 2x zoom, so brush*sx keeps a constant
+  // screen brush and paints finer detail zoomed.
+  assert.equal(strokePoint(0, 0, zoomed, 1600, 1200).sx,
+               strokePoint(0, 0, fit, 1600, 1200).sx / 2);
+  assert.equal(strokePoint(0, 0, { left: 0, top: 0, width: 0, height: 0 },
+    1600, 1200), null);
+});
+
 test('candidate updateUrl: commit keeps identity, path and order', () => {
   const c = createCandidates();
   c.startRun([{ path: 'a.png', url: 'u1' }, { path: 'b.png', url: 'u2' }]);
@@ -130,6 +160,10 @@ test('studio wiring: mode row, sliders, snapshot/bind, commit/discard', () => {
   assert.match(studio, /const revealSnapshot = useInput \? captureRevealSnapshot\(/);
   assert.match(studio, /const revealSnapshot = captureRevealSnapshot\(srcEntry\);/);
   assert.equal((studio.match(/bindRevealContext\(revealSnapshot, /g) || []).length, 2);
+  // Zoomed painting: BOTH strokes map through strokePoint on the
+  // post-transform frame rect — never clientWidth/unzoomed geometry.
+  assert.equal((studio.match(/strokePoint\(e\.clientX, e\.clientY,\n\s+el\.frame\.getBoundingClientRect\(\)/g) || []).length, 2,
+    'maskStroke + revealStroke both use strokePoint(getBoundingClientRect)');
   // Gesture: tracker armed paint-mode only; pinch rolls stroke back.
   assert.match(studio, /masking: verb === 'mask' && !!maskCanvas && maskPanelMode === 'paint'/);
   assert.match(studio, /revealPainting = false; _revealLastPt = null;\n      rollbackRevealGesture\(\);/);
@@ -140,6 +174,16 @@ test('studio wiring: mode row, sliders, snapshot/bind, commit/discard', () => {
                    "revealBlocks('running another mask edit')"]) {
     assert.ok(studio.includes(a), a);
   }
+  // Save-all (PR #86 review must-fix): the /save-outputs path gates
+  // BEFORE the fetch, inside saveAllOutputs itself, so both callers
+  // (strip button + Generate auto-save checkbox) inherit it — an
+  // uncommitted reveal can never land pre-commit bytes silently.
+  const saveAll = studio.slice(studio.indexOf('async function saveAllOutputs'),
+                               studio.indexOf("el['save-all'].addEventListener"));
+  assert.match(saveAll, /if \(revealBlocks\('saving all outputs'\)\) return;/);
+  assert.ok(saveAll.indexOf("revealBlocks('saving all outputs')")
+            < saveAll.indexOf('/save-outputs'),
+            'gate precedes the /save-outputs fetch');
   // Commit: in-place endpoint, identity updates, NO History/provenance.
   const commit = studio.slice(studio.indexOf("el['reveal-commit'].addEventListener"),
                               studio.indexOf('// ── rail verb'));

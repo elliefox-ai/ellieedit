@@ -20,7 +20,7 @@ import { saveWorkflow } from './workflow-save.js';
 import { announceGalleryFiles, announceLibraryFiles } from './listing-sync.js';
 import { studioState, galleryFileUrl, restoreReport, pickTwoInputWorkflow } from './studio-state.js';
 import { createCandidates, pathFromViewUrl, candDrawerOpen } from './studio-candidates.js';
-import { captureLast, lastMaskNote, planReapply, maskAlpha, startMaskGesture, maskGestureEvent,
+import { captureLast, lastMaskNote, planReapply, maskAlpha, startMaskGesture, maskGestureEvent, strokePoint,
   REVEAL_OPACITY_DEFAULT, REVEAL_FEATHER_DEFAULT, clampRevealOpacity, clampRevealFeather,
   compositeRevealPixels, blurMaskValues, planReveal, planRevealCommit } from './studio-mask.js';
 import { askTag, loadTagMemory, recordTag } from '../components/tag-picker.js';
@@ -2120,12 +2120,12 @@ export function mountStudio(panel, jobbar) {
   }
   function maskStroke(e) {
     if (!maskCanvas) return;
-    // No new mapping needed while zoomed: the frame's bounding rect already
-    // includes the scale, so the pointer → rect → natural-size ratio
-    // accounts for zoom for free (update.js applyZoom comment).
-    const fr = el.frame.getBoundingClientRect();
-    const sx = maskCanvas.width / fr.width, sy = maskCanvas.height / fr.height;
-    const x = (e.clientX - fr.left) * sx, y = (e.clientY - fr.top) * sy;
+    // strokePoint maps through the frame's post-transform bounding
+    // rect, so zoom/pan are accounted for (see studio-mask.js).
+    const pt = strokePoint(e.clientX, e.clientY,
+      el.frame.getBoundingClientRect(), maskCanvas.width, maskCanvas.height);
+    if (!pt) return;
+    const { x, y, sx } = pt;
     const ctx = maskCanvas.getContext('2d');
     const brush = parseInt(el.brush.value, 10) || 40;
     const lw = brush * sx;
@@ -2427,10 +2427,12 @@ export function mountStudio(panel, jobbar) {
   }
   function revealStroke(e) {
     if (!revealCanvas) return;
-    const fr = el.frame.getBoundingClientRect();
-    if (!fr.width || !fr.height) return;
-    const sx = revealCanvas.width / fr.width, sy = revealCanvas.height / fr.height;
-    const x = (e.clientX - fr.left) * sx, y = (e.clientY - fr.top) * sy;
+    // Same mapping as maskStroke: post-transform rect, so a zoomed
+    // stroke lands where the finger is (see strokePoint).
+    const pt = strokePoint(e.clientX, e.clientY,
+      el.frame.getBoundingClientRect(), revealCanvas.width, revealCanvas.height);
+    if (!pt) return;
+    const { x, y, sx } = pt;
     const ctx = revealCanvas.getContext('2d');
     const brush = parseInt(el.brush.value, 10) || 40;
     ctx.strokeStyle = maskMode === 'paint' ? '#fff' : '#000';
@@ -3467,6 +3469,12 @@ Uncheck any that are addressed; the save keeps the rest.`;
   }
 
   async function saveAllOutputs(paths) {
+    // Save-all is a save path like any other (Ellie review, PR #86):
+    // uncommitted reveal painting must not land pre-commit bytes in
+    // the gallery silently. The Generate auto-save caller is safe —
+    // a new run was already blocked by revealBlocks, and the freshly
+    // bound context has no painting yet.
+    if (revealBlocks('saving all outputs')) return;
     try {
       const r = await fetch(`${API}/save-outputs`, { method: 'POST',
         headers: { 'Content-Type': 'application/json' },

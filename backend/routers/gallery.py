@@ -224,9 +224,43 @@ def resolve_flex(rel: str) -> Path:
     return p
 
 
-def _thumb_path(src: Path) -> Path:
-    key = hashlib.sha1(f"{src}|{src.stat().st_mtime_ns}".encode()).hexdigest()
+def _thumb_path_for(src: Path, mtime_ns: int, size: int) -> Path:
+    key = hashlib.sha1(f"{src}|{mtime_ns}|{size}".encode()).hexdigest()
     return THUMB_CACHE_DIR / f"{key}.webp"
+
+
+def _thumb_path(src: Path) -> Path:
+    # Keyed on path + mtime_ns + size (size added 2026-12-22, PR #86
+    # review): an in-place byte replacement (reveal-commit, save-back)
+    # lands on a fresh key and regenerates. mtime_ns alone could
+    # collide on a coarse-granularity filesystem tick; size narrows
+    # that further, and reveal-commit also unlinks the pre-commit
+    # thumb explicitly (invalidate_thumbnail) so the coarse-tick +
+    # same-size corner cannot serve stale pixels either.
+    st = src.stat()
+    return _thumb_path_for(src, st.st_mtime_ns, st.st_size)
+
+
+def invalidate_thumbnail(src: Path, mtime_ns: int, size: int) -> int:
+    """Drop cached thumbs for src under BOTH its pre-replacement
+    (mtime_ns, size) fingerprint and its current one. For in-place
+    byte replacements: the pre-commit thumb is the stale one, and
+    unlinking the current key too covers a thumb regenerated from
+    the old bytes by a racing request. Best-effort; returns files
+    removed. A missing thumb is the normal case (never viewed)."""
+    removed = 0
+    candidates = {_thumb_path_for(src, mtime_ns, size)}
+    try:
+        candidates.add(_thumb_path(src))
+    except OSError:
+        pass
+    for tp in candidates:
+        try:
+            tp.unlink()
+            removed += 1
+        except OSError:
+            pass
+    return removed
 
 
 def get_thumbnail(src: Path) -> Path:
