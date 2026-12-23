@@ -591,3 +591,63 @@ def preserve_original_chunks(dest_path, source_path) -> bool:
     if not harvested:
         return False
     return apply_original_chunks(dest_path, harvested)
+
+
+def carry_text_chunks(source_bytes: bytes, dest_png_bytes: bytes) -> bytes:
+    """Dest PNG bytes carrying the source file's text metadata VERBATIM
+    (same keywords — ComfyUI `prompt`/`workflow`, A1111 `parameters`,
+    carried `original_*`, and our own `ellieedit_provenance`).
+
+    Reveal-original commit (2026-12-22): the painted mix replaces the
+    result's pixels in place, but the result is still B — the render
+    generated off A — so B's own metadata stays B's, under its own
+    keywords (unlike save-over's harvest, which prefixes a consumed
+    source's chunks with `original_`). No new provenance record is
+    written anywhere by this helper; it only splices existing chunks
+    into the new pixel bytes. Best-effort: malformed input returns the
+    dest bytes unchanged."""
+    try:
+        if dest_png_bytes[:8] != _PNG_SIG:
+            return dest_png_bytes
+        seen: dict[str, bytes] = {}
+        for kw, val in _iter_source_texts(source_bytes):
+            if len(val) > MAX_ORIGINAL_CHUNK_BYTES:
+                continue
+            seen.setdefault(kw, val)   # first occurrence wins
+        if not seen:
+            return dest_png_bytes
+        new_chunks = []
+        for kw, val in seen.items():
+            try:
+                kw_b = kw.encode("latin-1")
+            except UnicodeEncodeError:
+                continue
+            text = kw_b + b"\x00" + val
+            crc = zlib.crc32(b"tEXt" + text) & 0xFFFFFFFF
+            new_chunks.append(struct.pack(">I", len(text)) + b"tEXt" + text
+                              + struct.pack(">I", crc))
+        if not new_chunks:
+            return dest_png_bytes
+        spans = list(_png_chunks(dest_png_bytes))
+        drop = {kw.encode("latin-1") for kw in seen}
+        out = bytearray(dest_png_bytes[:8])
+        last_end = 8
+        inserted = False
+        for ctype, start, dstart, dend, end in spans:
+            last_end = end
+            if ctype == b"tEXt":
+                nul = dest_png_bytes[dstart:dend].find(b"\x00")
+                if nul > 0 and bytes(dest_png_bytes[dstart:dstart + nul]) in drop:
+                    continue
+            out += dest_png_bytes[start:end]
+            if ctype == b"IHDR":
+                for c in new_chunks:
+                    out += c
+                inserted = True
+        if not inserted:
+            return dest_png_bytes
+        out += dest_png_bytes[last_end:]
+        return bytes(out)
+    except Exception:
+        log.warning("carry_text_chunks failed", exc_info=True)
+        return dest_png_bytes

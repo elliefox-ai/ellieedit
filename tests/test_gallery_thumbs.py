@@ -171,3 +171,20 @@ def test_jpeg_thumbnail_uses_reduced_decode(env, tmp_path):
     tp = g.get_thumbnail(p)
     with Image.open(tp) as im:
         assert max(im.size) <= g.THUMB_SIZE
+
+
+def test_thumb_key_includes_size_and_invalidate_drops_it(env, tmp_path):
+    # PR #86 review: thumb cache key is path+mtime_ns+size — a
+    # same-tick in-place replacement with different bytes (hence
+    # size) must not hit the old thumb; invalidate_thumbnail drops
+    # the pre-replacement thumb explicitly for the same-size corner.
+    p = env / "i00.png"
+    st = p.stat()
+    assert g._thumb_path_for(p, st.st_mtime_ns, st.st_size) == g._thumb_path(p)
+    assert g._thumb_path_for(p, st.st_mtime_ns, st.st_size + 1) != g._thumb_path(p)
+    assert g._thumb_path_for(p, st.st_mtime_ns + 1, st.st_size) != g._thumb_path(p)
+    tp = g.get_thumbnail(p)
+    assert tp.exists()
+    assert g.invalidate_thumbnail(p, st.st_mtime_ns, st.st_size) == 1
+    assert not tp.exists()
+    assert g.invalidate_thumbnail(p, st.st_mtime_ns, st.st_size) == 0

@@ -52,6 +52,20 @@ def _heap_debug():
     except Exception:
         logging.getLogger("ellieedit").exception(
             "provenance index warm start failed")
+    # Reveal-commit temp orphans (crash between temp write and
+    # os.replace): sweep the bounded staging dirs a bound result
+    # lives in — foxden delivery (flat) and the gallery tmp tree.
+    # Deliberately NOT a recursive walk of the gallery/dupe roots
+    # (slow mounts, huge trees); dests elsewhere are swept
+    # opportunistically by the next commit in that directory, and
+    # the dotfile .tmp shape is skipped by every listing/save path
+    # meanwhile. Age-guarded inside the sweep.
+    try:
+        update.sweep_reveal_orphans([foxden.delivery_dir()])
+        update.sweep_reveal_orphans([gallery.TMP_DIR], recursive=True)
+    except Exception:
+        logging.getLogger("ellieedit").exception(
+            "reveal orphan sweep failed")
 
 
 def _tmp_sweep():
