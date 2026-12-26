@@ -778,6 +778,21 @@ def move_images(body: MoveBody):
                 raise HTTPException(500, "move did not land at the destination")
             entry["ok"] = True
             entry["dest"] = dest.relative_to(root_real).as_posix()
+            # A moved file leaves stale dupe fingerprint rows keyed by its
+            # OLD <bank>:<rel> cache key (the next scan would skip re-hash
+            # only if size+mtime still match, but the row points at a path
+            # that no longer holds those bytes) — and a DEST-key row may
+            # linger from a previous occupant with identical size+mtime,
+            # which a rename would silently resume. Drop both so the next
+            # scan re-hashes honestly; guarded, never fails a verified move.
+            try:
+                from .dupe import _prune_fingerprint_caches
+                _prune_fingerprint_caches([
+                    {"path": entry["path"], "root": entry["bank"]},
+                    {"path": entry["dest"], "root": entry["bank"]},
+                ])
+            except Exception as e:
+                log.warning("dupe fingerprint prune after move failed: %s", e)
         except HTTPException as e:
             entry["ok"] = False
             entry["error"] = e.detail
