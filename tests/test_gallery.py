@@ -576,6 +576,67 @@ def test_move_happy_path_and_verify(client):
     assert not (root / "a.png").exists()               # move, not copy
 
 
+def test_move_prunes_dupe_fingerprint_rows(client, tmp_path, monkeypatch):
+    """A verified move prunes the dupe fingerprint cache rows at the OLD
+    <bank>:<rel> key (stale after the move) and at the DEST key (a previous
+    occupant's row with identical size+mtime would be silently resumed);
+    unrelated rows survive. Follows test_dupe_reconcile.py's
+    test_fingerprint_cache_rows_pruned seeding pattern."""
+    import numpy as np
+    from backend import cluster_engine as ce
+    from backend import dupe_scan as ds
+    from backend.routers import dupe as dupe_mod
+    data = tmp_path / ".dupes"
+    data.mkdir()
+    monkeypatch.setattr(dupe_mod, "DUPE_DATA", data)
+    store = ds.HashStore(data / "cache.db")
+    store.put("primary:a.png", 10, 1, 123, 456)      # source — must die
+    store.put("primary:sub/a.png", 10, 1, 123, 456)  # stale dest key — must die
+    store.put("primary:b.jpg", 10, 1, 123, 456)      # bystander — must survive
+    store.commit(); store.close()
+    store2 = ce.StoreV2(data / "cache.db")
+    for key in ("primary:a.png", "primary:sub/a.png", "primary:b.jpg"):
+        store2.put(key, 10, 1,
+                   {"dhash": 1, "phash": 2, "phash63": ce.Phash63(3),
+                    "coarse": np.zeros(ce.COARSE_DIM, np.float32)})
+    store2.commit(); store2.close()
+
+    r = client.post("/api/gallery/move", json={
+        "dest_dir": "sub", "items": [{"path": "a.png"}]})
+    assert r.status_code == 200
+    j = r.json()
+    assert j["moved"] == 1 and j["results"][0]["dest"] == "sub/a.png"
+    assert (gallery_mod.GALLERY_ROOT / "sub" / "a.png").is_file()
+    for store in (ds.HashStore(data / "cache.db"),
+                  ce.StoreV2(data / "cache.db")):
+        try:
+            assert store.get("primary:a.png", 10, 1) is None
+            assert store.get("primary:sub/a.png", 10, 1) is None
+            assert store.get("primary:b.jpg", 10, 1) is not None
+        finally:
+            store.close()
+
+
+def test_move_failure_leaves_fingerprint_rows(client, tmp_path, monkeypatch):
+    """A failed item never prunes: invalidation only follows a verified move."""
+    from backend import dupe_scan as ds
+    from backend.routers import dupe as dupe_mod
+    data = tmp_path / ".dupes"
+    data.mkdir()
+    monkeypatch.setattr(dupe_mod, "DUPE_DATA", data)
+    store = ds.HashStore(data / "cache.db")
+    store.put("primary:gone.png", 10, 1, 123, 456)
+    store.commit(); store.close()
+    r = client.post("/api/gallery/move", json={
+        "dest_dir": "sub", "items": [{"path": "gone.png"}]})
+    assert r.json()["results"][0]["ok"] is False
+    store = ds.HashStore(data / "cache.db")
+    try:
+        assert store.get("primary:gone.png", 10, 1) is not None
+    finally:
+        store.close()
+
+
 def test_move_collision_gets_suffix(client):
     (gallery_mod.GALLERY_ROOT / "sub").mkdir(exist_ok=True)
     (gallery_mod.GALLERY_ROOT / "sub" / "a.png").write_bytes(_move_png_bytes())
