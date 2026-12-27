@@ -377,11 +377,13 @@ def test_config_scans_loras_and_reports_reachability(client, monkeypatch):
         "klein": True, "krea2": False, "zengorestyle": False, "qwen21": False,
         "moss": False, "klein-4b": False,
         "moss-edit": False, "klein-9b-mask": False, "klein_9b_v2": False,
+        "klein_4b_v2": False,
         "krea2-ref": False}  # restyle 2026-10-20, qwen21 2026-10-23, moss 2026-10-26, moss-edit 2026-11-14, klein-4b denoise-gated swap 2026-11-17, klein-9b-mask 2026-11-18, klein_9b_v2 two-reference 2026-12-03 (jsons live in data workflows dir, not the test fixture), krea2-ref 2026-12-13
     assert {w["id"]: w["edit"] for w in c["workflows"]} == {
         "klein": True, "krea2": False, "zengorestyle": False, "qwen21": False,
         "moss": False,
         "klein-4b": True, "moss-edit": True, "klein-9b-mask": True, "klein_9b_v2": True,
+        "klein_4b_v2": True,
         "krea2-ref": True}  # klein gen/edit share one denoise-gated id (2026-11-17); 9b-mask is an always-feed edit (2026-11-18); klein_9b_v2 carries the edit role so the Edit toggle exists (2026-12-03); krea2-ref consumes its style reference at any denoise (2026-12-13)
 
 
@@ -1261,9 +1263,12 @@ def test_klein9b_v2_registry_and_caps(client, env, monkeypatch):
     assert foxden.WORKFLOW_FILES["klein_9b_v2"] == "klein_9b_v2.json"
     assert foxden.WORKFLOW_CAPS == {
         "klein_9b_v2": {"refs": 2, "scale_mode": True, "always_reference": True},
+        "klein_4b_v2": {"refs": 2, "scale_mode": True, "always_reference": True},
         "krea2-ref": {"scale_mode": True}}
     assert foxden.WORKFLOW_FAMILIES["klein"]["models"]["9b-v2"] == {
         "gen": "klein_9b_v2", "edit": "klein_9b_v2"}       # klein family; the edit role enables the Edit toggle
+    assert foxden.WORKFLOW_FAMILIES["klein"]["models"]["4b-v2"] == {
+        "gen": "klein_4b_v2", "edit": "klein_4b_v2"}       # 4B on the 9b-v2 two-reference topology
     assert foxden.workflow_caps("klein_9b_v2") == foxden.WORKFLOW_CAPS["klein_9b_v2"]
     assert foxden.workflow_caps("klein") == {}                  # no entry: every default rule holds
     assert foxden.workflow_caps("nope") == {} and foxden.workflow_caps(None) == {}
@@ -1274,7 +1279,7 @@ def test_klein9b_v2_registry_and_caps(client, env, monkeypatch):
     assert by_id["klein_9b_v2"]["caps"] == {"refs": 2, "scale_mode": True, "always_reference": True}
     assert by_id["klein_9b_v2"]["family"] == "klein" and by_id["klein_9b_v2"]["edit"] is True
     assert all(w["caps"] == {} for w in workflows
-               if w["id"] not in ("klein_9b_v2", "krea2-ref"))
+               if w["id"] not in ("klein_9b_v2", "klein_4b_v2", "krea2-ref"))
 
 
 # (b) injection by role — never a splice

@@ -786,6 +786,20 @@ function panelHTML() {
                 <div><label>Genre</label>
                   <select data-id="motley-genre"></select>
                 </div>
+                <div><label>Scope</label>
+                  <select data-id="motley-scope" aria-label="Subject scope">
+                    <option value="character">Full character</option>
+                    <option value="face">Face / portrait</option>
+                    <option value="fdt">Face (facedetailer)</option>
+                  </select>
+                </div>
+                <div data-id="motley-gender-wrap" hidden><label>Gender</label>
+                  <select data-id="motley-gender" aria-label="Gender">
+                    <option value="mixed">Mixed</option>
+                    <option value="male">Male</option>
+                    <option value="female">Female</option>
+                  </select>
+                </div>
               </div>
               <div class="st-row2">
                 <div><label>Cast size</label>
@@ -889,6 +903,55 @@ function panelHTML() {
               <span class="st-hintline">White = regenerate; everything else stays pixel-exact.</span>
             </div>
             <label>Prompt</label>
+            <div class="st-segrow" data-id="mpromptmode-row" style="margin:2px 0 0">
+              <label>Prompt source</label>
+              <span class="st-seg" data-id="mpromptmode" role="tablist" aria-label="Mask prompt source">
+                <button data-pm="typed" type="button">Typed</button>
+                <button data-pm="random" type="button">🎲 Motley</button>
+              </span>
+            </div>
+            <div data-id="mmotley-wrap" hidden>
+              <label>Motley cast — random context</label>
+              <div class="st-row2">
+                <div><label>Mode</label>
+                  <select data-id="m-motley-mode">
+                    <option value="serious">Serious</option>
+                    <option value="satire">Satire</option>
+                    <option value="babe">Babe</option>
+                    <option value="random">🎲 Random</option>
+                  </select>
+                </div>
+                <div><label>Genre</label>
+                  <select data-id="m-motley-genre"></select>
+                </div>
+                <div><label>Scope</label>
+                  <select data-id="m-motley-scope" aria-label="Subject scope">
+                    <option value="character">Full character</option>
+                    <option value="face">Face / portrait</option>
+                    <option value="fdt">Face (facedetailer)</option>
+                  </select>
+                </div>
+                <div data-id="m-motley-gender-wrap" hidden><label>Gender</label>
+                  <select data-id="m-motley-gender" aria-label="Gender">
+                    <option value="mixed">Mixed</option>
+                    <option value="male">Male</option>
+                    <option value="female">Female</option>
+                  </select>
+                </div>
+              </div>
+              <div class="st-row2">
+                <div><label>Cast size</label>
+                  <input type="number" data-id="m-motley-count" min="1" max="8" value="5" aria-label="Cast size, 1 to 8">
+                </div>
+                <div><label>Seed</label>
+                  <input type="number" data-id="m-motley-seed" placeholder="random" aria-label="Motley seed">
+                </div>
+                <div style="display:flex;align-items:end">
+                  <button data-id="m-motley-reroll" title="Roll a new cast with a fresh seed">🎲 Reroll</button>
+                </div>
+              </div>
+              <div class="st-motley-preview" data-id="m-motley-preview" title=""></div>
+            </div>
             <textarea data-id="mprompt" rows="6" placeholder="prompt for the masked region…"></textarea>
             <label>Denoise
               <input type="range" data-id="mdenoise" min="0.2" max="0.8" step="0.05" value="0.45">
@@ -980,11 +1043,12 @@ export function mountStudio(panel, jobbar) {
     'canvasarea', 'frame', 'img-a', 'wrap-b', 'img-b', 'maskview', 'cmpbar', 'cmpdiv',
     'strip', 'cands', 'cand-toggle', 'cand-minis', 'push-canvas', 'save-drop', 'save-toggle', 'save-menu', 'wf', 'segrow', 'seg-model', 'seg-model-lab', 'seg-edit', 'prompt', 'promptmode', 'prompt-wrap', 'motley-wrap',
     'vlquery', 'vlquery-wrap',
-    'motley-mode', 'motley-genre', 'motley-count', 'motley-seed', 'motley-reroll', 'motley-preview',
+    'motley-mode', 'motley-genre', 'motley-scope', 'motley-gender', 'motley-gender-wrap', 'motley-count', 'motley-seed', 'motley-reroll', 'motley-preview',
     'aspects', 'size', 'sizeval', 'seed', 'lock', 'dice',
     'denoise', 'dval', 'scalerow', 'seg-scale', 'pips', 'batchval', 'lcount', 'loraui', 'lorapop', 'loramultrow', 'loramult', 'loramultnum', 'loramultreset',
     'preset-label', 'preset-pick', 'preset-save', 'preset-refresh', 'preset-del', 'reuse', 'save-all', 'save-all-state', 'saveall',
-    'shared-lp', 'mmodel', 'mprompt', 'mdenoise', 'mdenoise-val', 'mseed', 'mrandom', 'mdetail',
+    'shared-lp', 'mmodel', 'mprompt', 'mpromptmode-row', 'mpromptmode', 'mmotley-wrap', 'm-motley-mode', 'm-motley-genre', 'm-motley-scope', 'm-motley-gender', 'm-motley-gender-wrap', 'm-motley-count', 'm-motley-seed', 'm-motley-reroll', 'm-motley-preview',
+    'mdenoise', 'mdenoise-val', 'mseed', 'mrandom', 'mdetail',
     'mask', 'mask-paint', 'mask-erase', 'brush', 'mask-clear', 'mask-undo', 'mask-hide', 'mask-last',
     'mstatus',
     'provtable', 'parentchain', 'runbtn', 'edgetab', 'genfab', 'fabring', 'fabinner',
@@ -3761,6 +3825,8 @@ Uncheck any that are addressed; the save keeps the rest.`;
     return {
       mode: el['motley-mode'].value,
       genre: el['motley-genre'].value,
+      scope: el['motley-scope'].value,
+      gender: el['motley-gender'].value,
       castSize: clampCastSize(el['motley-count'].value),
       seed: el['motley-seed'].value === '' ? Math.floor(Math.random() * 2 ** 31) : parseInt(el['motley-seed'].value, 10),
     };
@@ -3786,11 +3852,67 @@ Uncheck any that are addressed; the save keeps the rest.`;
   }
   el.promptmode.querySelectorAll('[data-pm]').forEach(b =>
     b.addEventListener('click', () => setMotley(b.dataset.pm === 'random')));
-  for (const id of ['motley-mode', 'motley-genre', 'motley-count']) {
+  function motleySyncGender() {
+    el['motley-gender-wrap'].hidden = el['motley-scope'].value !== 'fdt';
+  }
+  el['motley-scope'].addEventListener('change', motleySyncGender);
+  motleySyncGender();
+  for (const id of ['motley-mode', 'motley-genre', 'motley-scope', 'motley-gender', 'motley-count']) {
     el[id].addEventListener('change', () => { if (motleyOn) motleyRollNow(false); });
   }
   el['motley-seed'].addEventListener('change', () => { if (motleyOn) motleyRollNow(false); });
   el['motley-reroll'].addEventListener('click', () => motleyRollNow(true));
+
+  // ── Motley for the mask run (2026-12-24): same roll logic, its own
+  // toggle/config/roll so the mask panel's prompt can come from a motley
+  // cast exactly like the main generate path. Main-panel state untouched.
+  let maskMotleyOn = false;
+  let maskRoll = null;
+  for (const g of MOTLEY_GENRES) {
+    const o = document.createElement('option'); o.value = g; o.textContent = g;
+    el['m-motley-genre'].appendChild(o);
+  }
+  el['m-motley-genre'].value = 'modern';
+  function maskMotleyRead() {
+    return {
+      mode: el['m-motley-mode'].value,
+      genre: el['m-motley-genre'].value,
+      scope: el['m-motley-scope'].value,
+      gender: el['m-motley-gender'].value,
+      castSize: clampCastSize(el['m-motley-count'].value),
+      seed: el['m-motley-seed'].value === '' ? Math.floor(Math.random() * 2 ** 31) : parseInt(el['m-motley-seed'].value, 10),
+    };
+  }
+  function maskMotleyPaint() {
+    if (!maskRoll) { el['m-motley-preview'].textContent = 'No cast rolled yet — pick a mode and press 🎲 Reroll.'; el['m-motley-preview'].title = ''; return; }
+    el['m-motley-preview'].textContent = maskRoll.brief;
+    el['m-motley-preview'].title = maskRoll.text;
+  }
+  function maskMotleyRollNow(freshSeed) {
+    const cfg = maskMotleyRead();
+    if (freshSeed) { cfg.seed = Math.floor(Math.random() * 2 ** 31); el['m-motley-seed'].value = String(cfg.seed); }
+    maskRoll = rollMotleyCast(cfg);
+    maskMotleyPaint();
+  }
+  function setMaskMotley(on) {
+    maskMotleyOn = on;
+    el['mmotley-wrap'].hidden = !on;
+    el.mpromptmode.querySelectorAll('[data-pm]').forEach(b =>
+      b.setAttribute('aria-selected', String(b.dataset.pm === 'random')));
+    if (on && !maskRoll) maskMotleyRollNow(false);
+  }
+  el.mpromptmode.querySelectorAll('[data-pm]').forEach(b =>
+    b.addEventListener('click', () => setMaskMotley(b.dataset.pm === 'random')));
+  function maskMotleySyncGender() {
+    el['m-motley-gender-wrap'].hidden = el['m-motley-scope'].value !== 'fdt';
+  }
+  el['m-motley-scope'].addEventListener('change', maskMotleySyncGender);
+  maskMotleySyncGender();
+  for (const id of ['m-motley-mode', 'm-motley-genre', 'm-motley-scope', 'm-motley-gender', 'm-motley-count']) {
+    el[id].addEventListener('change', () => { if (maskMotleyOn) maskMotleyRollNow(false); });
+  }
+  el['m-motley-seed'].addEventListener('change', () => { if (maskMotleyOn) maskMotleyRollNow(false); });
+  el['m-motley-reroll'].addEventListener('click', () => maskMotleyRollNow(true));
   function setDenoise(v) {
     const d = Math.min(1, Math.max(0.1, Number.isFinite(Number(v)) ? Number(v) : 1));
     el.denoise.value = String(d); el.dval.textContent = d.toFixed(2);
@@ -4094,6 +4216,8 @@ Uncheck any that are addressed; the save keeps the rest.`;
     }
     for (const o of options)
       if (o.edit === 'klein_9b_v2') o.label = 'Klein 9B v2 (2 refs)';
+    for (const o of options)
+      if (o.edit === 'klein_4b_v2') o.label = 'Klein 4B v2 (2 refs)';
     // Both sources failed: Klein 4B is the one mask path that exists.
     if (!options.length) options.push({ family: 'klein', model: '4b', edit: 'klein-4b', label: 'Klein 4B' });
     for (const o of options) {
@@ -4122,6 +4246,12 @@ Uncheck any that are addressed; the save keeps the rest.`;
     if (!srcEntry.path) { say('working image has no server path', true); return; }
     if (!MASK_EDIT_WORKFLOWS.has(maskModel)) { say('this model has no mask path yet', true); return; }
     if (!maskCanvas || !maskHasWhite()) { say('paint a region to regenerate first', true); return; }
+    // Motley gating mirrors generate(): with the mask prompt source set to
+    // 🎲 Motley, the sent prompt is the rolled cast text (auto-rolled once
+    // on toggle-on); without a roll, the run is refused.
+    if (maskMotleyOn && !maskRoll) maskMotleyRollNow(false);
+    const promptText = maskMotleyOn ? (maskRoll ? maskRoll.text : '') : el.mprompt.value.trim();
+    if (!promptText) { say(maskMotleyOn ? 'roll a cast first' : 'type a prompt first', true); return; }
     const useRandom = el.mrandom.checked;
     const seed = useRandom ? null : (parseInt(el.mseed.value, 10) || 0);
     maskRunning = true;
@@ -4132,7 +4262,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
     try {
       const maskUrl = maskCanvas.toDataURL('image/png');
       captureLastMask(maskUrl);               // this mask is now the "last used" one
-      const body = { path: srcEntry.path, prompt: el.mprompt.value,
+      const body = { path: srcEntry.path, prompt: promptText,
         loras: pins.payload(loraMult),
         mask_b64: maskUrl,
         denoise: parseFloat(el.mdenoise.value) || 0.45,

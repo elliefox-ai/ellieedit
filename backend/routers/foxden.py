@@ -49,6 +49,7 @@ WORKFLOW_FILES = {"klein": "klein_gen_basic.json",           # Klein 9B generate
                   "moss-edit": "moss_edit_basic.json",      # MOSS edit (patch adapter)
                   "klein-9b-mask": "klein_9b_mask.json",    # Klein 9B inpaint/outpaint (uncrop LoRA)
                   "klein_9b_v2": "klein_9b_v2.json",       # "Klein 9B v2": two references + Rescale/Resize
+                  "klein_4b_v2": "klein_4b_v2.json",       # "Klein 4B v2": 9b-v2 topology on the 4B loaders
                   "krea2-ref": "krea2_style_ref.json"}      # Krea2 style reference (Kontext multi-ref + style LoRA)
 # Per-workflow capabilities (2026-12-03). Explicit, small, opt-in: a workflow
 # with NO entry keeps every pre-existing rule (single-image adoption, w/h
@@ -66,6 +67,7 @@ WORKFLOW_FILES = {"klein": "klein_gen_basic.json",           # Klein 9B generate
 #                    GenerateBody.reference says.
 WORKFLOW_CAPS = {
     "klein_9b_v2": {"refs": 2, "scale_mode": True, "always_reference": True},
+    "klein_4b_v2": {"refs": 2, "scale_mode": True, "always_reference": True},
     # krea2-ref (2026-12-13): nested Rescale/Resize switch wired klein-9b-v2
     # style — rescale (default) fits the output to the input image's dims,
     # resize takes literal width/height into the outer switch's empty latent.
@@ -82,7 +84,8 @@ WORKFLOW_FAMILIES = {
                    # both roles — the edit role is what enables the Edit
                    # toggle; the references ride in every mode regardless
                    # (WORKFLOW_CAPS always_reference)
-                   "9b-v2": {"gen": "klein_9b_v2", "edit": "klein_9b_v2"}},
+                   "9b-v2": {"gen": "klein_9b_v2", "edit": "klein_9b_v2"},
+                   "4b-v2": {"gen": "klein_4b_v2", "edit": "klein_4b_v2"}},
     },
     "moss": {
         "models": {"turbo": {"gen": "moss", "edit": "moss-edit"}},

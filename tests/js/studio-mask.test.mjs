@@ -57,3 +57,24 @@ test('mask opacity: soft on Generate, restore on stroke only (2026-12-19)', () =
   assert.equal((studio.match(/setMaskSoft\(false\)/g) || []).length, 2,
     'exactly two restore sites: stroke move + tap-stroke lift');
 });
+
+test('mask motley: prompt source toggle gates runMask like generate (2026-12-24)', () => {
+  const studio = readFileSync(new URL('../../frontend/js/modules/studio.js', import.meta.url), 'utf8');
+  // Mask panel has its own motley controls (incl. the fdt facedetailer scope)
+  for (const id of ['mpromptmode', 'mmotley-wrap', 'm-motley-mode', 'm-motley-genre',
+    'm-motley-scope', 'm-motley-gender', 'm-motley-count', 'm-motley-seed',
+    'm-motley-reroll', 'm-motley-preview']) {
+    assert.ok(studio.includes(`data-id="${id}"`), `mask panel has ${id}`);
+    assert.ok(new RegExp(`'${id}'`).test(studio), `${id} is wired via el lookup`);
+  }
+  // Scope select includes the fdt (facedetailer) option, and gender is fdt-gated
+  assert.match(studio, /m-motley-scope[\s\S]{0,400}value="fdt"/);
+  assert.match(studio, /el\['m-motley-gender-wrap'\]\.hidden = el\['m-motley-scope'\]\.value !== 'fdt'/);
+  // runMask uses the roll text when on, refuses without a prompt, else typed text
+  assert.match(studio, /if \(maskMotleyOn && !maskRoll\) maskMotleyRollNow\(false\);/);
+  assert.match(studio, /const promptText = maskMotleyOn \? \(maskRoll \? maskRoll\.text : ''\) : el\.mprompt\.value\.trim\(\);/);
+  assert.match(studio, /say\(maskMotleyOn \? 'roll a cast first' : 'type a prompt first', true\)/);
+  assert.match(studio, /const body = \{ path: srcEntry\.path, prompt: promptText,/);
+  // Roll logic untouched: the mask side reuses the same rollMotleyCast import
+  assert.match(studio, /maskRoll = rollMotleyCast\(cfg\);/);
+});
