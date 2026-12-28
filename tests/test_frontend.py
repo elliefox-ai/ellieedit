@@ -1689,7 +1689,7 @@ def test_compare_bar_rework_selector_pins():
     assert "studioState().applySettingsFromPath(pin.path)" in studio
     assert "async applySettingsFromPath(path)" in state
     assert "recipeFromRecord(await r.json())" in state
-    assert "applyState(recipe);" in studio.split("el.restorepin.addEventListener")[1].split("});")[0]
+    assert "applyState(recipe, { syncLink: true });" in studio.split("el.restorepin.addEventListener")[1].split("restoreReportLine")[0]
     # old always-visible-thumbnail scope: none — no new thumbnail markup
     assert 'data-id="pinthumb"' not in studio
 
@@ -2900,7 +2900,7 @@ def test_studio_motley_random_proof_pins():
     # user's own typing, the drawer sync, and applyState restores.
     assert "el['prompt-wrap'].hidden = on" in studio
     assert "el['motley-wrap'].hidden = !on" in studio
-    assert studio.count("el.prompt.value =") == 1  # applyState restore only
+    assert studio.count("el.prompt.value =") == 2  # applyState restore + 2026-12-27 link sync
 
     # 3 — the controls: mode, single genre, cast size 1–8 default 5,
     # seed + reroll; the preview is one line with the full text on hover.

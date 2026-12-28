@@ -84,9 +84,9 @@ test('multiplier persists in preset/_last state, absent means 1', () => {
 test('multiplier control wired: slider, numeric, reset, submit effective', () => {
   assert.match(studio, /data-id="loramult" min="0" max="2" step="0\.05"/);
   assert.match(studio, /data-id="loramultreset"/);
-  assert.match(studio, /loras: pins\.payload\(loraMult\)/);
-  assert.match(studio, /loraMult !== 1 \? \{ lora_multiplier: loraMult \}/);
-  assert.match(studio, /setLoraMult\(st\.lora_multiplier \?\? 1, false\)/);
+  assert.match(studio, /loras: pinsByVerb\.generate\.payload\(multByVerb\.generate\)/);
+  assert.match(studio, /multByVerb\.generate !== 1 \? \{ lora_multiplier: multByVerb\.generate \}/);
+  assert.match(studio, /setLoraMult\(st\.lora_multiplier \?\? 1, false, 'generate'\)/);
 });
 
 test('preset Save/Refresh/Delete are square icon buttons with titles', () => {

@@ -18,6 +18,7 @@ import { studioState } from './studio-state.js';
 import { planMarkBatch, toggleMark, markRangeKeys } from './marking-batch.js';
 import { loadBookmarks, saveBookmarks, toggleBookmark, loadLastDir, saveLastDir } from '../components/folder-memory.js';
 import { crumbsFor, joinDir, isBrowsableDir, validateFolderName, parentOf } from './gallery-path.js';
+import { MoveFolderCache, loadMoveLastDir, saveMoveLastDir, clearMoveLastDir, planMoveOpenDir } from './gallery-move.js';
 import { bindViewerZoom } from './zoom-viewer.js';
 import { openSimilarOverlay, SIMILAR_CSS } from './similar-overlay.js';
 import { diffManifest, planManifestChange, pickSurvivor, scrollDeltaFor } from './gallery-scroll.js';
@@ -203,7 +204,7 @@ ${SIMILAR_CSS}
     .gal-cell.champion.flash { animation: champ-flash 1.2s ease-in-out 2; }
     .gal-cell .name {
       position: absolute; bottom: 0; left: 0; right: 0; padding: 2px 6px;
-      background: rgba(0,0,0,0.6); color: #b0b0d0; font-size: 9px;
+      background: rgba(0,0,0,0.6); color: #c8c8e8; font-size: 10px;
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
     /* Sticky bars: curation action bar + delete-mode marking bar + pending bar */
@@ -212,7 +213,9 @@ ${SIMILAR_CSS}
       padding: 8px 16px; background: #1d1d33; border-top: 1px solid #4a4a6c;
     }
     .gal-bar.on { display: flex; }
-    .gal-bar .msg { font-size: 12px; color: #b0b0d0; flex: 1; }
+    .gal-bar .msg { font-size: 12px; color: #b0b0d0; flex: 1 1 180px;
+      min-width: min(180px, 60vw); overflow: hidden;
+      text-overflow: ellipsis; white-space: nowrap; }
     /* 40px touch convention (matches dupe.js touch buttons) for every
        multi-select bar action, → FaceCycle included. */
     .gal-bar .ee-btn { min-height: 40px; }
@@ -254,9 +257,14 @@ ${SIMILAR_CSS}
     }
     .gal-viewer .bar {
       display: flex; align-items: center; gap: 10px; padding: 10px 16px;
-      background: #161628; border-bottom: 1px solid #2a2a44;
+      background: #161628; border-bottom: 1px solid #2a2a44; flex-wrap: wrap;
     }
-    .gal-viewer .bar .fname { color: #b0b0d0; font-size: 12px; flex: 1;
+    /* Filename stays glanceable (2026-12-27): it had flex:1 with no
+       floor, so the ~15 action buttons squeezed it to zero width.
+       Now it holds a minimum share and the buttons wrap below it;
+       truncation eats the trailing meta first, full path in title. */
+    .gal-viewer .bar .fname { color: #e0e0f0; font-size: 13px; font-weight: 600;
+      flex: 1 1 240px; min-width: min(240px, 70vw);
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .gal-viewer .details { padding: 6px 16px; color: #8a8aaa; font-size: 12px;
       background: #161628; border-bottom: 1px solid #2a2a44;
@@ -551,6 +559,10 @@ export class Gallery {
     this.writable = true;   // current bank writability, from the listing
     this.moveBrowseDir = '';
     this._moveGen = 0;
+    // Move-picker folder cache (2026-12-27): browsed levels render
+    // instantly on reopen; invalidation is stale-while-revalidate
+    // (gallery-move.js). Seeded by the listing itself below.
+    this.moveCache = new MoveFolderCache();
     this.bank = 'primary';
     this.sort = 'new';   // Chunk D: server-side sort (new|old|name|name_desc)
     this.banks = [];
@@ -735,6 +747,7 @@ export class Gallery {
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.detail || r.status);
+      this.moveCache.addFolder(this.bank, this.dir, v.name);
       if (this.viewFilter !== 'pending') this.addFolderCell(v.name);
       this.toast(`Created folder ${j.dir || v.name}`);
     } catch (err) {
@@ -1285,7 +1298,11 @@ export class Gallery {
     const showBar = this.selectMode && n >= 2;
     this.el.actionBar.classList.toggle('on', showBar);
     this.el.selCount.textContent = n;
-    this.el.selMsg.textContent = n ? `${n} selected` : 'Tap images to select';
+    const selItems = [...this.selected.values()];
+    this.el.selMsg.textContent = !n ? 'Tap images to select'
+      : n === 1 ? `1 selected · ${selItems[0].name}`
+      : `${n} selected · ${selItems[selItems.length - 1].name}`;
+    this.el.selMsg.title = selItems.map(i => relOf(i)).join('\n');
     this.el.blendPairBtn.style.display = n === 2 ? '' : 'none';
     // G11: exactly two selected → the two-image Studio handoff appears.
     this.el.studioTwoBtn.style.display = n === 2 ? '' : 'none';
@@ -1408,55 +1425,23 @@ export class Gallery {
       ? 'Mixed banks: each image moves to this folder in its own bank.'
       : '';
     this.el.moveSheet.hidden = false;
-    await this.browseMoveDir(this.dir);
+    // Reopen at the last-accessed move folder for this bank
+    // (localStorage, survives reload); first use opens at the
+    // selection's folder, as before.
+    const saved = loadMoveLastDir(this.bank);
+    const start = planMoveOpenDir(saved, this.dir);
+    await this.browseMoveDir(start, { savedFallback: saved != null && saved !== this.dir });
   }
 
-  async browseMoveDir(dir) {
-    const gen = ++this._moveGen;
-    this.moveBrowseDir = dir;
-    const n = this.selected.size;
-    const here = dir === this.dir;
-    this.el.moveHere.disabled = here;
-    this.el.moveHere.textContent = here ? 'Already here'
-      : `Move ${n} here${dir ? ` — ${dir}` : ' — bank root'}`;
-    // Breadcrumb: root + each ancestor, click to jump up.
-    const crumbs = this.el.moveCrumbs;
-    crumbs.innerHTML = '';
-    crumbsFor(dir).forEach((c, i) => {
-      if (i) {
-        const sep = document.createElement('span');
-        sep.className = 'csep'; sep.textContent = '›';
-        crumbs.appendChild(sep);
-      }
-      const b = document.createElement('button');
-      b.className = 'crumb';
-      b.textContent = c.dir ? c.name : '📁 Bank root';
-      b.title = c.dir || 'Bank root';
-      b.addEventListener('click', () => this.browseMoveDir(c.dir));
-      crumbs.appendChild(b);
-    });
+  async fetchMoveDirs(dir) {
+    const p = new URLSearchParams({ dir, pending: 'active', bank: this.bank, dirs_only: '1' });
+    const r = await fetch('/api/gallery/list?' + p);
+    if (!r.ok) throw new Error(r.status);
+    return ((await r.json()).subdirs || []).filter(isBrowsableDir);
+  }
+
+  renderMoveDirs(dir, subdirs) {
     const list = this.el.moveDirs;
-    list.innerHTML = '';
-    const loading = document.createElement('div');
-    loading.className = 'gal-movesheet-sub';
-    loading.textContent = 'Loading folders…';
-    list.appendChild(loading);
-    let subdirs = [];
-    try {
-      const p = new URLSearchParams({ dir, pending: 'active', bank: this.bank, dirs_only: '1' });
-      const r = await fetch('/api/gallery/list?' + p);
-      if (!r.ok) throw new Error(r.status);
-      subdirs = ((await r.json()).subdirs || []).filter(isBrowsableDir);
-    } catch (err) {
-      if (gen !== this._moveGen) return;
-      list.innerHTML = '';
-      const e = document.createElement('div');
-      e.className = 'gal-movesheet-sub';
-      e.textContent = `Could not list folders: ${err.message}`;
-      list.appendChild(e);
-      return;
-    }
-    if (gen !== this._moveGen) return;   // a newer browse superseded this
     list.innerHTML = '';
     if (dir) {
       const up = document.createElement('button');
@@ -1479,6 +1464,90 @@ export class Gallery {
       e.textContent = 'No subfolders here.';
       list.appendChild(e);
     }
+  }
+
+  async browseMoveDir(dir, opts = {}) {
+    const gen = ++this._moveGen;
+    this.moveBrowseDir = dir;
+    saveMoveLastDir(this.bank, dir);   // last-accessed, per bank
+    const n = this.selected.size;
+    const here = dir === this.dir;
+    this.el.moveHere.disabled = here;
+    this.el.moveHere.textContent = here ? 'Already here'
+      : `Move ${n} here${dir ? ` — ${dir}` : ' — bank root'}`;
+    // Breadcrumb: root + each ancestor, click to jump up.
+    const crumbs = this.el.moveCrumbs;
+    crumbs.innerHTML = '';
+    crumbsFor(dir).forEach((c, i) => {
+      if (i) {
+        const sep = document.createElement('span');
+        sep.className = 'csep'; sep.textContent = '›';
+        crumbs.appendChild(sep);
+      }
+      const b = document.createElement('button');
+      b.className = 'crumb';
+      b.textContent = c.dir ? c.name : '📁 Bank root';
+      b.title = c.dir || 'Bank root';
+      b.addEventListener('click', () => this.browseMoveDir(c.dir));
+      crumbs.appendChild(b);
+    });
+    const cached = this.moveCache.get(this.bank, dir);
+    if (cached) {
+      // Instant render from cache — the whole point. A stale entry
+      // (invalidated by a move / Refresh) revalidates behind it and
+      // re-renders only if this level is still on screen.
+      this.renderMoveDirs(dir, cached.subdirs);
+      if (cached.stale) {
+        this.fetchMoveDirs(dir).then(subdirs => {
+          this.moveCache.set(this.bank, dir, subdirs);
+          if (gen === this._moveGen && !this.el.moveSheet.hidden
+              && this.moveBrowseDir === dir) this.renderMoveDirs(dir, subdirs);
+        }).catch(err => {
+          // Cached level whose folder is gone: drop it, forget the
+          // remembered folder, fall back like the uncached path.
+          if (String(err.message) === '404' && gen === this._moveGen
+              && !this.el.moveSheet.hidden && this.moveBrowseDir === dir
+              && dir !== this.dir) {
+            this.moveCache.delete(this.bank, dir);
+            clearMoveLastDir(this.bank);
+            this.el.moveSub.textContent = `Last move folder “${dir}” is gone — opened here instead.`;
+            this.browseMoveDir(this.dir);
+          }
+          /* otherwise keep the cached render; stays stale */
+        });
+      }
+      return;
+    }
+    const list = this.el.moveDirs;
+    list.innerHTML = '';
+    const loading = document.createElement('div');
+    loading.className = 'gal-movesheet-sub';
+    loading.textContent = 'Loading folders…';
+    list.appendChild(loading);
+    let subdirs;
+    try {
+      subdirs = await this.fetchMoveDirs(dir);
+    } catch (err) {
+      if (gen !== this._moveGen) return;
+      // The remembered folder is gone (deleted/renamed outside the
+      // app): forget it and open at the selection's folder instead
+      // of stranding the modal on an error.
+      if (opts.savedFallback) {
+        clearMoveLastDir(this.bank);
+        this.el.moveSub.textContent = `Last move folder “${dir}” is gone — opened here instead.`;
+        await this.browseMoveDir(this.dir);
+        return;
+      }
+      list.innerHTML = '';
+      const e = document.createElement('div');
+      e.className = 'gal-movesheet-sub';
+      e.textContent = `Could not list folders: ${err.message}`;
+      list.appendChild(e);
+      return;
+    }
+    this.moveCache.set(this.bank, dir, subdirs);
+    if (gen !== this._moveGen) return;   // a newer browse superseded this
+    this.renderMoveDirs(dir, subdirs);
   }
 
   async moveSelected(destDir) {
@@ -1504,6 +1573,18 @@ export class Gallery {
         if (!item) continue;
         if (res.ok && res.dest) movedKeys.add(keyOf(item));
         else failed.push(`${item.name} — ${res.error || 'move failed'}`);
+      }
+      // Move completion invalidates the touched levels (source +
+      // destination, each item's bank). Stale-while-revalidate: the
+      // next open still renders instantly, then refreshes behind it.
+      if (movedKeys.size) {
+        this.moveCache.invalidate(this.bank, destDir);
+        for (const i of items) {
+          if (!movedKeys.has(keyOf(i))) continue;
+          this.moveCache.invalidate(i.bank || 'primary', destDir);
+          this.moveCache.invalidate(i.bank || 'primary', parentOf(relOf(i)));
+        }
+        saveMoveLastDir(this.bank, destDir);
       }
       // Reflect reality: moved files leave the grid (their folder changed).
       for (const k of movedKeys) {
@@ -1975,6 +2056,8 @@ export class Gallery {
           if (sr.ok) {
             const sdata = await sr.json();
             if (gen === this.gen) {
+              this.moveCache.set(this.bank, dir,
+                (sdata.subdirs || []).filter(isBrowsableDir));
               let sfolders = 0;
               for (const d of (sdata.subdirs || [])) {
                 if (!isBrowsableDir(d)) continue;
@@ -2032,6 +2115,10 @@ export class Gallery {
       // and re-checks gen like the fetch guard above — a reload during
       // the frame drops this page the same way.
       let folders = 0;
+      if (start === 0 && this.viewFilter !== 'pending') {
+        this.moveCache.set(this.bank, dir,
+          (data.subdirs || []).filter(isBrowsableDir));
+      }
       if (start === 0) {
         for (const d of (data.subdirs || [])) {
           if (!isBrowsableDir(d)) continue;
@@ -2118,6 +2205,7 @@ export class Gallery {
     name.textContent = item.bank && item.bank !== 'primary'
       ? `${item.bank_label || item.bank} · ${item.name}`
       : (item.path.includes('/') ? item.path : item.name);
+    name.title = name.textContent;   // full label when truncated
     cell.append(name);
     return cell;
   }
@@ -2333,12 +2421,17 @@ export class Gallery {
   // reload keeping scroll position (the rare path; still no wipe-and-jump).
   async cheapRefresh() {
     if (this.loading) return;
+    this.moveCache.invalidate();   // Refresh = folder structure may have changed anywhere
     const el0 = this.el.status.textContent;
     this.el.status.textContent = 'Checking…';
     try {
       const p = new URLSearchParams({ dir: this.viewFilter === 'pending' ? '' : this.dir, pending: this.viewFilter, bank: this.bank });
       if (this.sort !== 'new') p.set('sort', this.sort);
       const j = await fetch('/api/gallery/list?' + p).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); });
+      if (this.viewFilter !== 'pending') {
+        this.moveCache.set(this.bank, this.dir,
+          (j.subdirs || []).filter(isBrowsableDir));
+      }
       const fresh = (j.items || []).map(i => i.path);
       const known = this.items.slice(0, fresh.length).map(i => i.path);
       const same = fresh.length === known.length && fresh.every((v, k) => v === known[k]);
@@ -2398,8 +2491,11 @@ export class Gallery {
   }
 
   updateViewerName(item) {
-    this.el.viewerName.textContent = `${item.name} · ${item.width}×${item.height} · ${new Date(item.mtime * 1000).toLocaleString()}` +
+    const meta = `${item.width}×${item.height} · ${new Date(item.mtime * 1000).toLocaleString()}` +
       (item.bank && item.bank !== 'primary' ? ` · 🏦 ${item.bank_label || item.bank}` : '');
+    this.el.viewerName.textContent = `${item.name} · ${meta}`;
+    // Tooltip: the full bank-relative path, for when truncation ate it.
+    this.el.viewerName.title = `${relOf(item)} · ${meta}`;
   }
 
   gridImgFor(item) {

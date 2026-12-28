@@ -34,6 +34,7 @@ import {
 import { importImageAsWorking, copyImageToClipboard } from './image-clipboard.js';
 import { normalizeState, presetState, debounce, cleanName, nextSeed, sizeFor, rebuildSelectPreserving, matchSize, nearestAspect } from './foxden-state.js';
 import { createPins, clampMultiplier, effectiveStrength, formatStrength } from './foxden-loras.js';
+import { LINK_LORAS_KEY, LINK_PROMPT_KEY, loadLink, saveLink, copyPins, syncOnSwitch } from './studio-link.js';
 import { loraRootOf, loraDirPart, loraBaseName, loraMatchesQuery, planLoraFolder, pageLoraList, loraClassLabel, LORA_OVERLAY_PAGE } from './studio-loras.js';
 import { sliderPosToValue, valueToSliderPos } from './lora-slider-map.js';
 import { dist, pinchScale, clampPan, wheelScale } from './zoom-viewer.js';
@@ -215,6 +216,13 @@ function panelHTML() {
     .st-lrow button { background: none; border: 1px solid #4a4a6c; color: #8a8aaa; border-radius: 6px;
       font-size: 12px; min-width: 38px; min-height: 40px; cursor: pointer; }
     .st-lorahead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    /* Link toggles (2026-12-27): small, beside the LoRA / Prompt
+       headers; .on = Generate and Mask stay in sync. */
+    .st-prompthead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .st-root .st-linktoggle { background: none; border: 1px solid #4a4a6c; color: #8a8aaa;
+      border-radius: 12px; font-size: 11px; padding: 2px 10px; min-height: 30px;
+      cursor: pointer; white-space: nowrap; }
+    .st-root .st-linktoggle.on { background: #b39ae033; color: #e6dbff; border-color: #b39ae0; }
     .st-lorahead button { background: none; border: 1px solid #4a4a6c; color: #b39ae0; border-radius: 6px;
       font-size: 12px; padding: 4px 10px; min-height: 30px; cursor: pointer; white-space: nowrap; }
     .st-lroots { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
@@ -773,7 +781,8 @@ function panelHTML() {
               </span>
             </div>
             <div data-id="prompt-wrap">
-              <label>Prompt</label><textarea data-id="prompt" rows="6" placeholder="describe the image…"></textarea>
+              <div class="st-prompthead"><label>Prompt</label><button type="button" class="st-linktoggle" data-id="link-prompt" aria-pressed="false" title="Link prompt between Generate and Mask — when on, switching modes copies the prompt across. Default off: separate prompts.">🔗 Link</button></div>
+              <textarea data-id="prompt" rows="6" placeholder="describe the image…"></textarea>
             </div>
             <details data-id="vlquery-wrap" class="st-vlquery">
               <summary>Reference query — override</summary>
@@ -855,8 +864,9 @@ function panelHTML() {
           <div class="st-sharedlp" data-id="shared-lp">
             <!-- Presets ABOVE the LoRAs section (2026-12-09, S3 reorder).
                  Shared Generate/Mask component (2026-12-18): ONE block,
-                 shown for both verbs; presets switch namespace by verb,
-                 the LoRA stack is shared (one pins tray, one multiplier). -->
+                 shown for both verbs; presets switch namespace by verb.
+                 LoRA stacks are PER-VERB since 2026-12-27 (was one
+                 shared stack); the 🔗 Link toggle syncs them. -->
             <label data-id="preset-label">Presets</label>
             <div class="st-presetrow">
               <select data-id="preset-pick"><option value="">Presets…</option></select>
@@ -864,7 +874,7 @@ function panelHTML() {
               <button class="st-iconbtn" data-id="preset-refresh" title="Refresh presets — reload the preset list" aria-label="Refresh presets">⟳</button>
               <button class="st-iconbtn" data-id="preset-del" title="Delete preset — delete the selected preset" aria-label="Delete preset">🗑</button>
             </div>
-            <div class="st-lorahead"><label>LoRAs <span data-id="lcount"></span></label><button data-id="lorapop" title="Open the LoRA inspector — full names, paths and big sliders">⤢ Inspect</button></div>
+            <div class="st-lorahead"><label>LoRAs <span data-id="lcount"></span></label><span><button type="button" class="st-linktoggle" data-id="link-loras" aria-pressed="false" title="Link LoRA stack between Generate and Mask — when on, switching modes copies pins, paused tray and overall multiplier across. Default off: separate stacks.">🔗 Link</button> <button data-id="lorapop" title="Open the LoRA inspector — full names, paths and big sliders">⤢ Inspect</button></span></div>
             <div class="st-loramult" data-id="loramultrow">
               <label for="st-loramult" title="Overall LoRA strength multiplier — scales every listed strength together, ratios preserved. 1 = normal, 0.5 = half, 2 = double. Listed values are untouched.">Overall ×</label>
               <input type="range" id="st-loramult" data-id="loramult" min="0" max="2" step="0.05" value="1" aria-label="Overall LoRA strength multiplier">
@@ -872,7 +882,7 @@ function panelHTML() {
               <button data-id="loramultreset" title="Reset overall multiplier to 1.0 (normal)">↺</button>
             </div>
             <div class="st-loraui" data-id="loraui"></div>
-            <span class="st-hintline">LoRA stack is shared between Generate and Mask — one stack, pause what a verb shouldn't use. Presets are per-verb.</span>
+            <span class="st-hintline">LoRA stacks are per-verb; 🔗 Link keeps Generate and Mask in sync. Presets are per-verb.</span>
           </div>
 
           <!-- MASK -->
@@ -914,7 +924,7 @@ function panelHTML() {
                 <span class="st-hintline" data-id="reveal-status"></span>
               </div>
             </div>
-            <label>Prompt</label>
+            <div class="st-prompthead"><label>Prompt</label><button type="button" class="st-linktoggle" data-id="link-prompt-mask" aria-pressed="false" title="Link prompt between Generate and Mask — when on, switching modes copies the prompt across. Default off: separate prompts.">🔗 Link</button></div>
             <textarea data-id="mprompt" rows="6" placeholder="prompt for the masked region…"></textarea>
             <label>Denoise
               <input type="range" data-id="mdenoise" min="0.2" max="0.8" step="0.05" value="0.45">
@@ -1010,7 +1020,7 @@ export function mountStudio(panel, jobbar) {
     'aspects', 'size', 'sizeval', 'seed', 'lock', 'dice',
     'denoise', 'dval', 'scalerow', 'seg-scale', 'pips', 'batchval', 'lcount', 'loraui', 'lorapop', 'loramultrow', 'loramult', 'loramultnum', 'loramultreset',
     'preset-label', 'preset-pick', 'preset-save', 'preset-refresh', 'preset-del', 'reuse', 'save-all', 'save-all-state', 'saveall',
-    'shared-lp', 'mmodel', 'mprompt', 'mdenoise', 'mdenoise-val', 'mseed', 'mrandom', 'mdetail',
+    'shared-lp', 'link-loras', 'link-prompt', 'link-prompt-mask', 'mmodel', 'mprompt', 'mdenoise', 'mdenoise-val', 'mseed', 'mrandom', 'mdetail',
     'mask', 'mask-paint', 'mask-erase', 'brush', 'mask-clear', 'mask-undo', 'mask-hide', 'mask-last',
     'mask-panel-paint', 'mask-panel-reveal', 'mask-paint-tools', 'reveal-tools',
     'reveal-feather', 'reveal-feather-val', 'reveal-opacity', 'reveal-opacity-val',
@@ -1087,8 +1097,36 @@ export function mountStudio(panel, jobbar) {
   let allLoras = [];
   let loraClasses = {};   // cached audit classes from /config (badges/filter)
   let wfDefs = [];            // config workflow entries ({id, available, edit})
-  const pins = createPins();
+  // Per-verb LoRA stacks (2026-12-27): Generate and Mask each own
+  // pins + paused tray + overall multiplier; `pins`/`loraMult` point
+  // at the ACTIVE verb's, so the tray/inspector code is unchanged.
+  // 🔗 Link toggles (default off, persisted) sync on verb switch —
+  // studio-link.js owns the rules. This supersedes the 2026-12-18
+  // one-shared-stack choice at Alexander's request.
+  const pinsByVerb = { generate: createPins(), mask: createPins() };
+  let pins = pinsByVerb.generate;
+  const multByVerb = { generate: 1, mask: 1 };
   let loraMult = 1;   // overall LoRA strength multiplier (2026-12-16)
+  let linkLoras = loadLink(LINK_LORAS_KEY);
+  let linkPrompt = loadLink(LINK_PROMPT_KEY);
+  let lastLinkVerb = 'generate';   // last Generate/Mask verb visited
+  function applyLinkSync(from, to) {
+    const state = { pins: pinsByVerb, mult: multByVerb,
+      prompt: { generate: el.prompt.value, mask: el.mprompt.value },
+      linkLoras, linkPrompt };
+    const done = syncOnSwitch(state, from, to);
+    if (done.prompt) {
+      el.prompt.value = state.prompt.generate;
+      el.mprompt.value = state.prompt.mask;
+    }
+    return done;
+  }
+  function activateVerbState(v) {
+    if (v !== 'generate' && v !== 'mask') return;
+    pins = pinsByVerb[v];
+    loraMult = multByVerb[v];
+    paintLoraMult();
+  }
   const cands = createCandidates();
   let restored = false;
   let previewUrl = null;       // candidate preview URL shown on the canvas
@@ -2588,7 +2626,18 @@ export function mountStudio(panel, jobbar) {
   // ── rail verb switching: hidden + aria only; never a fetch, never a
   // store touch (chunk-A pin contract) ──
   function showVerb(v) {
+    // Link sync: leaving a Generate/Mask verb for the other copies
+    // the linked stack/prompt across (from the last link verb, so a
+    // Provenance detour cannot skip it). Off = isolation.
+    if ((v === 'generate' || v === 'mask') && lastLinkVerb !== v) {
+      applyLinkSync(lastLinkVerb, v);
+      lastLinkVerb = v;
+    }
     verb = v;
+    activateVerbState(v);
+    if (el.promptdrawer.classList.contains('open')) {
+      el['promptdrawer-text'].value = (v === 'mask' ? el.mprompt : el.prompt).value;
+    }
     for (const b of panel.querySelectorAll('.st-verbswitch button')) {
       const on = b.dataset.verb === v;
       b.classList.toggle('on', on);
@@ -3365,7 +3414,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
         // (inputDims retained only for cache invalidation.)
         const body = {
           workflow: wfId, prompt: promptText, width, height,
-          loras: pins.payload(loraMult), suspended_loras: pins.suspendedPayload(),
+          loras: pinsByVerb.generate.payload(multByVerb.generate), suspended_loras: pinsByVerb.generate.suspendedPayload(),
           denoise, seed,
           // Scale toggle (caps scale_mode, 2026-12-03): always sent like
           // denoise — the backend acts on it only where the cap applies.
@@ -3810,11 +3859,19 @@ Uncheck any that are addressed; the save keeps the rest.`;
   // a drag is never destroyed). Changing it re-renders tray readouts
   // (listed → effective) and schedules the _last save like other
   // controls; presets carry it via collectState when ≠1.
-  function setLoraMult(v, repaint = true) {
-    loraMult = clampMultiplier(v);
+  function paintLoraMult() {
     if (el.loramult) el.loramult.value = String(loraMult);
     if (el.loramultnum) el.loramultnum.value = loraMult.toFixed(2);
     if (el.loramultrow) el.loramultrow.classList.toggle('on', loraMult !== 1);
+  }
+  function setLoraMult(v, repaint = true, targetVerb = null) {
+    const target = targetVerb
+      || (verb === 'mask' ? 'mask' : 'generate');
+    multByVerb[target] = clampMultiplier(v);
+    if (target === (verb === 'mask' ? 'mask' : 'generate')) {
+      loraMult = multByVerb[target];
+      paintLoraMult();
+    }
     if (repaint) { renderLoras(); scheduleSave(); }
   }
   el.loramult.addEventListener('input', () => setLoraMult(el.loramult.value));
@@ -4222,7 +4279,8 @@ Uncheck any that are addressed; the save keeps the rest.`;
   window.addEventListener('ellieedit:loras-moved', e => {
     const map = (e.detail && e.detail.renamed) || {};
     if (!Object.keys(map).length) return;
-    pins.renameAll(map);
+    pinsByVerb.generate.renameAll(map);
+    pinsByVerb.mask.renameAll(map);
     allLoras = allLoras.map(n => map[n] || n);
     const nextClasses = {};
     for (const [n, c] of Object.entries(loraClasses)) {
@@ -4321,11 +4379,11 @@ Uncheck any that are addressed; the save keeps the rest.`;
       seed: el.mseed.value === '' ? null : parseInt(el.mseed.value),
       random: !!el.mrandom.checked,
       detail_crop: !!(el['mdetail'] && el['mdetail'].checked),
-      loras: pins.payload(), suspended_loras: pins.suspendedPayload(),
-      ...(loraMult !== 1 ? { lora_multiplier: loraMult } : {}),
+      loras: pinsByVerb.mask.payload(), suspended_loras: pinsByVerb.mask.suspendedPayload(),
+      ...(multByVerb.mask !== 1 ? { lora_multiplier: multByVerb.mask } : {}),
     };
   }
-  function applyMaskState(st) {
+  function applyMaskState(st, opts = {}) {
     if (!st || typeof st !== 'object') return;
     if (st.model && [...el.mmodel.options].some(o => o.value === st.model && !o.disabled)) {
       el.mmodel.value = st.model;
@@ -4340,10 +4398,15 @@ Uncheck any that are addressed; the save keeps the rest.`;
     if (typeof st.random === 'boolean') el.mrandom.checked = st.random;
     if (typeof st.detail_crop === 'boolean' && el['mdetail']) el['mdetail'].checked = st.detail_crop;
     if (Array.isArray(st.loras)) {
-      pins.restoreFrom(st.loras, st.suspended_loras);
-      setLoraMult(st.lora_multiplier ?? 1, false);
-      renderLoras();
+      pinsByVerb.mask.restoreFrom(st.loras, st.suspended_loras);
+      setLoraMult(st.lora_multiplier ?? 1, false, 'mask');
     }
+    // A mask preset applied with links on carries across to
+    // Generate; a _last/session restore (no syncLink) must not —
+    // both sides were restored explicitly there.
+    if (opts.syncLink) applyLinkSync('mask', 'generate');
+    activateVerbState(verb);
+    renderLoras();
   }
   function collectState() {
     return { ...normalizeState({
@@ -4352,12 +4415,12 @@ Uncheck any that are addressed; the save keeps the rest.`;
       // the old shape — every pre-custom state round-trips unchanged).
       ...(customDims ? { width: customDims[0], height: customDims[1] } : {}),
       seed: el.seed.value === '' ? null : parseInt(el.seed.value),
-      loras: pins.payload(), suspended_loras: pins.suspendedPayload(),
+      loras: pinsByVerb.generate.payload(), suspended_loras: pinsByVerb.generate.suspendedPayload(),
       // Multiplier saved only when ≠1 (listed strengths + multiplier
       // restore exactly; old presets/_last keep their shape). Provenance
       // reuse carries effective strengths and no multiplier, so it can
       // never double-apply.
-      ...(loraMult !== 1 ? { lora_multiplier: loraMult } : {}),
+      ...(multByVerb.generate !== 1 ? { lora_multiplier: multByVerb.generate } : {}),
       denoise: parseFloat(el.denoise.value),
       model: wfModel, edit: wfEdit,
       // Scale toggle: remembered only where it applies (caps scale_mode), so
@@ -4405,7 +4468,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
       sizeIdx = st.size_idx ?? 1;
     }
   }
-  function applyState(raw) {
+  function applyState(raw, opts = {}) {
     const st = normalizeState(raw);
     if (st.workflow) {
       const dw = deriveWorkflow(st.workflow);
@@ -4443,8 +4506,8 @@ Uncheck any that are addressed; the save keeps the rest.`;
     el.aspects.querySelectorAll('[data-a]').forEach(x => x.classList.toggle('on', x.dataset.a === aspect));
     paintSize();
     el.seed.value = st.seed === null ? '' : st.seed;
-    pins.restoreFrom(st.loras, st.suspended_loras);
-    setLoraMult(st.lora_multiplier ?? 1, false);
+    pinsByVerb.generate.restoreFrom(st.loras, st.suspended_loras);
+    setLoraMult(st.lora_multiplier ?? 1, false, 'generate');
     renderLoras();
     setDenoise(st.denoise);
     setScale(st.scale_mode);   // absent in states saved before the Scale toggle -> default Rescale
@@ -4453,6 +4516,16 @@ Uncheck any that are addressed; the save keeps the rest.`;
     // a family that has none (cheap-wins 2026-12-11). Reload + repaint.
     loadPinForCurrentWf();
     if (raw && raw.mask) applyMaskState(raw.mask);
+    else if (opts.syncLink) applyLinkSync('generate', 'mask');
+    else {
+      // Pre-split _last/session (shared-stack era, no mask
+      // sub-state): Mask inherits the stack it used to share.
+      copyPins(pinsByVerb.generate, pinsByVerb.mask);
+      multByVerb.mask = multByVerb.generate;
+      if (linkPrompt) el.mprompt.value = el.prompt.value;
+    }
+    activateVerbState(verb);
+    renderLoras();
     if (stack || previewUrl) syncRefImage();
   }
   let savedPresets = [];
@@ -4474,7 +4547,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
   el['preset-pick'].addEventListener('change', () => {
     const p = savedPresets.find(x => x.name === el['preset-pick'].value);
     if (!p) return;
-    if (verb === 'mask') applyMaskState(p.state); else applyState(p.state);
+    if (verb === 'mask') applyMaskState(p.state, { syncLink: true }); else applyState(p.state, { syncLink: true });
     say(`applied ${verb === 'mask' ? 'mask ' : ''}preset “${p.name}”`);
   });
   el['preset-refresh'].addEventListener('click', async () => {
@@ -4523,6 +4596,36 @@ Uncheck any that are addressed; the save keeps the rest.`;
   }
   document.addEventListener('visibilitychange', () => { if (document.hidden && scheduleSave.pending()) scheduleSave.flush(); });
 
+  // Link toggles (2026-12-27): persisted, default off. Turning one
+  // ON syncs immediately from the current verb; switching verbs
+  // syncs in showVerb. The prompt toggle has two surfaces (Generate
+  // + Mask prompt heads) sharing one state.
+  function paintLinkToggles() {
+    const paint = (btn, on) => {
+      if (!btn) return;
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-pressed', String(on));
+      btn.textContent = on ? '🔗 Linked' : '🔗 Link';
+    };
+    paint(el['link-loras'], linkLoras);
+    paint(el['link-prompt'], linkPrompt);
+    paint(el['link-prompt-mask'], linkPrompt);
+  }
+  function setLink(kind, on) {
+    if (kind === 'loras') { linkLoras = on; saveLink(LINK_LORAS_KEY, on); }
+    else { linkPrompt = on; saveLink(LINK_PROMPT_KEY, on); }
+    if (on && (verb === 'generate' || verb === 'mask')) {
+      applyLinkSync(verb, verb === 'mask' ? 'generate' : 'mask');
+      renderLoras();
+      scheduleSave();
+    }
+    paintLinkToggles();
+  }
+  el['link-loras'].addEventListener('click', () => setLink('loras', !linkLoras));
+  el['link-prompt'].addEventListener('click', () => setLink('prompt', !linkPrompt));
+  el['link-prompt-mask'].addEventListener('click', () => setLink('prompt', !linkPrompt));
+  paintLinkToggles();
+
   el.reuse.addEventListener('click', async () => {
     const recipe = await studioState().applySettingsTo();
     const st = studioState().get();
@@ -4530,7 +4633,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
       say(st.path ? 'working image has no usable provenance record' : 'no working image — set one from Gallery, Ladder, or a candidate', true);
       return;
     }
-    applyState(recipe);
+    applyState(recipe, { syncLink: true });
     say(await restoreReportLine(recipe));
   });
 
@@ -4547,7 +4650,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
       say('pinned image has no usable provenance record', true);
       return;
     }
-    applyState(recipe);
+    applyState(recipe, { syncLink: true });
     say(await restoreReportLine(recipe));
   });
 
@@ -4653,7 +4756,7 @@ Uncheck any that are addressed; the save keeps the rest.`;
       const maskUrl = maskCanvas.toDataURL('image/png');
       captureLastMask(maskUrl);               // this mask is now the "last used" one
       const body = { path: srcEntry.path, prompt: el.mprompt.value,
-        loras: pins.payload(loraMult),
+        loras: pinsByVerb.mask.payload(multByVerb.mask),
         mask_b64: maskUrl,
         denoise: parseFloat(el.mdenoise.value) || 0.45,
         seed, random: useRandom,
