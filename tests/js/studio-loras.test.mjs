@@ -147,6 +147,6 @@ for (const q of ['', 'people', 'style', 'deep', 'zzz']) {
   // Audit badges/filter + segregation rename wiring.
   assert.match(studio, /loraClasses = c\.lora_classes \|\| \{\};/);
   assert.match(studio, /ellieedit:loras-moved/);
-  assert.match(studio, /pins\.renameAll\(map\)/);
+  assert.match(studio, /pinsByVerb\.generate\.renameAll\(map\);\s*\n\s*pinsByVerb\.mask\.renameAll\(map\)/);
 }
 console.log('studio-loras: ok');

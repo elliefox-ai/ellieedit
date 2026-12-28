@@ -54,7 +54,7 @@ test('validateFolderName: single segment only', () => {
 });
 
 test('move picker: navigable tree, breadcrumb, move-here', () => {
-  assert.match(gallery, /async browseMoveDir\(dir\)/);
+  assert.match(gallery, /async browseMoveDir\(dir, opts = \{\}\)/);
   assert.match(gallery, /dirs_only: '1'/);
   assert.match(gallery, /⬆ Up one level/);
   assert.match(gallery, /data-act="move-here"/);

@@ -353,9 +353,10 @@ gather/gallery member.
 - LoRAs + presets in Mask (item 6): ONE shared preset+LoRA block
   (`data-id="shared-lp"`) shown for Generate and Mask, hidden for
   Provenance and in mobile canvas mode (controls-menu material).
-  Choice made: the LoRA stack is SHARED between verbs — one pins
-  tray, one overall multiplier, pause what a verb shouldn't use —
-  not per-verb stacks. Mask runs send `pins.payload(loraMult)`;
+  Choice made then: the LoRA stack was SHARED between verbs — one
+  pins tray, one overall multiplier. SUPERSEDED 2026-12-27 (see
+  the link-toggle section below): per-verb stacks with an opt-in
+  link. Mask runs send the mask stack's payload;
   backend `comfy.apply_loras` chains LoraLoaderModelOnly nodes
   after the mask graph's discovered model source (Krea: after its
   baked house chain) into every terminal model consumer, same
@@ -681,3 +682,51 @@ gather/gallery member.
   post-transform bounding rect (`strokePoint`, studio-mask.js,
   shared by mask and reveal strokes), so a zoomed stroke lands
   under the finger and the brush keeps a constant screen size.
+
+## Gallery move picker + filename, Studio link toggles (2026-12-27)
+
+- Move picker cache (`frontend/js/modules/gallery-move.js`): each
+  browsed level caches per bank, seeded by the gallery listing
+  itself (structure-first + full listing + Refresh response), so
+  reopening the modal and walking a known tree renders instantly
+  with no fetch. Invalidation marks entries STALE, never drops
+  them: a stale level renders from cache and revalidates in the
+  background (stale-while-revalidate), so invalidation on move
+  completion (source + destination levels, each item's bank) and
+  on Refresh cannot reintroduce the wait on the
+  reopen-at-destination path. New-folder creation updates the
+  cached parent incrementally (sorted insert, stays fresh).
+  External folder changes are picked up on Refresh or the next
+  invalidation of that level — a cached level is otherwise
+  trusted; the server still verifies every move destination.
+- Last-accessed move folder: per bank in localStorage
+  (`ellieedit.gallery.moveLastDir`, the folder-memory pattern),
+  saved on every modal browse, so the modal reopens where it was
+  last browsed across opens and reloads (root is a real saved
+  value). A remembered folder that no longer exists is forgotten
+  and the modal opens at the selection's folder with a note,
+  never stranded on an error.
+- Gallery filename visibility: the viewer bar wraps and the
+  filename holds a minimum share (`flex: 1 1 240px`, floor
+  `min(240px, 70vw)`) — it previously had `flex: 1` with no floor
+  and the action buttons squeezed it to zero. Name first so
+  truncation eats trailing meta; full bank-relative path in the
+  tooltip. Grid cell names carry their full label as tooltip;
+  the selection bar names the latest pick, all selected paths in
+  its title.
+- Studio link toggles (Alexander; supersedes the 2026-12-18
+  shared-stack choice): Generate and Mask each own their LoRA
+  stack (pins + paused tray + overall multiplier) and prompt.
+  Small 🔗 Link toggles beside the LoRA section header and both
+  prompt headers, default OFF, persisted in localStorage
+  (`ellieedit.studio.linkLoras` / `.linkPrompt`). When a link is
+  on, switching verbs copies the leaving verb onto the entering
+  one (both directions; rules in `studio-link.js`
+  `syncOnSwitch`), turning a link on syncs immediately from the
+  current verb, and preset/reuse applies carry across. A
+  Provenance detour cannot skip a sync (sync source is the last
+  Generate/Mask verb). Off = full isolation. `_last`/session
+  carry both stacks (Generate state + `mask` sub-state, as
+  before) and restores never cross-sync; a pre-split state with
+  no mask sub-state seeds Mask from the formerly shared stack.
+  Segregation renames apply to both stacks.
