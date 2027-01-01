@@ -47,6 +47,7 @@ WORKFLOW_FILES = {"klein": "klein_gen_basic.json",           # Klein 9B generate
                   "krea2": "krea2_gen_basic.json",
                   "zengorestyle": "zengostyle_restyle_f2k4b_mkl.json",
                   "qwen21": "qwen21_gen_basic.json",
+                  "qwen21-edit": "qwen21_edit_basic.json",   # qwen 2.1 edit (TextEncodeQwenImage21 + latent switch)
                   "moss": "moss_gen_basic.json",
                   "moss-edit": "moss_edit_basic.json",      # MOSS edit (patch adapter)
                   "klein-9b-mask": "klein_9b_mask.json",    # Klein 9B inpaint/outpaint (uncrop LoRA)
@@ -88,6 +89,14 @@ WORKFLOW_FAMILIES = {
     },
     "moss": {
         "models": {"turbo": {"gen": "moss", "edit": "moss-edit"}},
+    },
+    "qwen21": {
+        # 2027-01-01: turbo model, two roles -- plain t2i/i2i (qwen21_gen_basic)
+        # and the edit graph (TextEncodeQwenImage21 + Crystools new/encode
+        # latent switch). Single reference for now: multi-source needs a
+        # _ref_image_slots extension for graphs whose references are direct
+        # TextEncodeQwenImage21 image inputs instead of ReferenceLatent chains.
+        "models": {"turbo": {"gen": "qwen21", "edit": "qwen21-edit"}},
     },
     "krea2": {
         # 2026-12-13: turbo model, two roles — plain t2i (krea2_gen_basic)
