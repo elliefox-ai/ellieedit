@@ -292,7 +292,7 @@ def _find_prompt_upstream(wf: dict, positive_link: list) -> tuple:
             if isinstance(v, str) and v.strip():
                 prompt = (nid, key)
                 break
-            if key in ("text", "string_b") and isinstance(v, str) and empty_text is None:
+            if key in ("text", "string_b", "prompt") and isinstance(v, str) and empty_text is None:
                 empty_text = (nid, key)      # remember, keep walking
         else:
             frontier += [v[0] for v in wf[nid]["inputs"].values() if is_link(v)]
